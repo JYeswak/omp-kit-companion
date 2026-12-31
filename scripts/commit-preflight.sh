@@ -3,8 +3,10 @@
 # With --message, prepare the fresh gate outside Git's index lock after these
 # checks pass. commit-msg then verifies the unchanged candidate; without a
 # message this remains cheap author feedback, not commit admission.
-# Staged checks only by default: no test run, and no brief or guard may require
-# test output. [--tests FILE...|affected] is optional and remote-only: those files
+# Staged checks by default, plus affected AFFECTED-SCAN source-scanning suites run
+# locally under SOURCE_SCAN_TEST_BUDGET_S (60 s) and named in the output; no brief
+# or guard may require a test verdict from the default run. --tests none disables
+# that run explicitly. Explicit [--tests FILE...|affected] is remote-only: those files
 # run on a Contabo worker via `rch exec --job --require-remote` in the verdict's
 # export layout (judged index archive stamped with HEAD, fresh `git init -q`,
 # long TMPDIR, the gate's suite-metrics runner under heavy); a failure is

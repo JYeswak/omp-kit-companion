@@ -2,7 +2,7 @@
 // affected-tests.ts — CIGATE1 (ompkit-v66l.27.1): select the test files a pushed diff affects.
 //
 // Usage: bun scripts/affected-tests.ts --root DIR [--changed-file PATH ...] [--explain] [--order path|distance]
-//            [--status-out FILE]
+//            [--status-out FILE] [--scan-only]
 //        bun scripts/affected-tests.ts --plan --budget-secs N --workers K [--timings FILE] [--deferred-out FILE]
 //            [--changed-file PATH ...] -- TEST...   (wall-budget plan; see planBudget)
 //        bun scripts/affected-tests.ts --root DIR --importers [--changed-file PATH ...]
@@ -39,9 +39,10 @@
 // budgeting a FULL plan as an ordinary selection.
 // Exit 0 with an empty stdout means no test is affected; 2 is a usage, unreadable-root or
 // malformed-EMBEDS error.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import process from "node:process";
+import { runSync } from "../src/kitlib/run.ts";
 
 const SOURCE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"];
 const TEST_SUFFIX = [".test.ts", ".test.tsx", ".test.mts", ".test.js", ".test.mjs", ".test.sh", "_test.py"];
@@ -455,9 +456,24 @@ const SCRIPT_TEST_PAIRS: Record<string, readonly string[]> = {
 	"scripts/check-push-identity.sh": ["tests/cli/push-identity-startup.test.ts"],
 };
 
-export function selectAffected(root: string, changed: readonly string[]): Selection {
-	const all = walk(root);
+/** Tracked index paths when ROOT is a git toplevel (else null): --scan-only ignores untracked files. */
+function trackedAtRoot(root: string): ReadonlySet<string> | null {
+	try {
+		const top = runSync(["git", "-C", root, "rev-parse", "--show-toplevel"], { deadline_s: 5000 });
+		if (top.rc !== 0) return null;
+		const topPath = Buffer.from(top.stdout).toString().trim();
+		if (topPath === "" || realpathSync(topPath) !== realpathSync(root)) return null;
+		const listed = runSync(["git", "-C", root, "ls-files", "-z"], { deadline_s: 5000 });
+		if (listed.rc !== 0) return null;
+		return new Set(Buffer.from(listed.stdout).toString().split("\0").filter((path) => path !== ""));
+	} catch { return null; }
+}
+
+export function selectAffected(root: string, changed: readonly string[], tracked?: ReadonlySet<string>): Selection {
+	const walked = walk(root);
+	const all = tracked ? walked.filter((path) => tracked.has(path)) : walked;
 	const files = new Set(all);
+	const changes = tracked ? changed.filter((path) => tracked.has(path)) : changed;
 	// importers[x] = sources whose import graph reaches x in one step; namers[x] = sources that name
 	// x as a literal path. Imports are followed transitively. A naming edge counts only as the first
 	// hop from a changed file: a test that spawns src/cli.ts runs when cli.ts itself changes, not
@@ -564,7 +580,7 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 		}
 	};
 	const callers = [...ruleTexts].filter(([, text]) => [...loaderNames].some((name) => text.includes(`${name}(`)));
-	for (const start of changed) {
+	for (const start of changes) {
 		reach(start, start, 0);
 		for (const test of [...siblingTests(start, files), ...(SCRIPT_TEST_PAIRS[start] ?? [])]) select(test, start, 1);
 		// A generated output changes with its input, so every test reaching the output is affected.
@@ -634,7 +650,7 @@ export function selectAffected(root: string, changed: readonly string[]): Select
 		}
 	}
 	// A shared runtime changed: the plan is FULL, every test is affected.
-	const full = FULL_SUITE_TRIGGERS.filter((trigger) => changed.includes(trigger));
+	const full = FULL_SUITE_TRIGGERS.filter((trigger) => changes.includes(trigger));
 	if (full.length > 0) {
 		const farthest = Math.max(0, ...distance.values()) + 1;
 		for (const test of all) select(test, `${full[0]} (shared runtime, FULL plan)`, farthest);
@@ -670,7 +686,7 @@ export function planBudget(tests: readonly string[], changed: ReadonlySet<string
 	return { run, deferred, predictedMs: Math.max(total / workers, longest) };
 }
 
-const USAGE = "usage: affected-tests.ts --root DIR [--changed-file PATH ...] [--explain] [--order path|distance] [--status-out FILE]\n" +
+const USAGE = "usage: affected-tests.ts --root DIR [--changed-file PATH ...] [--explain] [--order path|distance] [--status-out FILE] [--scan-only]\n" +
 	"       affected-tests.ts --plan [--root DIR] --budget-secs N --workers K [--timings FILE ...] [--deferred-out FILE] [--changed-file PATH ...] -- TEST...\n" +
 	"       affected-tests.ts --root DIR --importers [--changed-file PATH ...]\n";
 
@@ -680,6 +696,7 @@ function main(argv: readonly string[]): number {
 	let importersOnly = false;
 	let order = "path";
 	let plan = false;
+	let scanOnly = false;
 	let budgetSecs = Number.NaN;
 	let workers = Number.NaN;
 	const timings: string[] = [];
@@ -694,6 +711,7 @@ function main(argv: readonly string[]): number {
 		if (arg === "--explain") explain = true;
 		else if (arg === "--importers") importersOnly = true;
 		else if (arg === "--plan") plan = true;
+		else if (arg === "--scan-only") scanOnly = true;
 		else if (value === undefined) { process.stderr.write(USAGE); return 2; }
 		else if (arg === "--root") { root = value; i++; }
 		else if (arg === "--changed-file") { changed.push(value); i++; }
@@ -741,6 +759,20 @@ function main(argv: readonly string[]): number {
 	}
 	if (importersOnly) {
 		for (const importer of findImportersOfDeleted(root, changed.filter((path) => path !== ""))) process.stdout.write(`${importer}\n`);
+		return 0;
+	}
+	if (scanOnly) {
+		const tracked = trackedAtRoot(root);
+		let selection: Selection;
+		try { selection = selectAffected(root, changed.filter((path) => path !== ""), tracked ?? undefined); }
+		catch (error) {
+			process.stderr.write(`affected-tests: ${error instanceof Error ? error.message : String(error)}\n`);
+			return 2;
+		}
+		for (const test of selection.pinned) process.stdout.write(`${test}\n`);
+		if (explain) for (const test of selection.pinned) process.stderr.write(`affected: ${test} <- ${selection.reasons.get(test)} (${selection.distance.get(test)} hops)\n`);
+		if (statusOut) writeFileSync(statusOut, selection.full.length > 0 ? `FULL ${selection.full.join(",")}\n` : "SELECTED\n");
+		if (selection.pinned.length > 0) process.stderr.write(`affected-tests scan-only: ${selection.pinned.length} pinned source-scan test(s) from ${changed.length} changed paths under ${relative(process.cwd(), root) || "."}\n`);
 		return 0;
 	}
 	let selection: Selection;

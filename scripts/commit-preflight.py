@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
-"""Aggregate source staged checks and the installed pre-commit staged members.
+"""Aggregate source staged checks and installed pre-commit members.
 
---files PATH... overlays working bytes onto HEAD; no option judges the caller's
-effective staged index, including GIT_INDEX_FILE. Both use a private index and
-object directory, never writing the caller's index or object store. --message
-FILE supplies planned trailers; absent it Deploy-Step uses an empty message.
---tests FILE... (EXPORTTEST1, EXPORTPARITY1) is voluntary and remote-only: those test files
-run on a Contabo worker via `rch exec --job --require-remote` against the exact judged-tree
-export archive (native `git archive` stamped with the HEAD commit, a fresh `git init -q`
-with no history, the generated MANIFEST.tsv, and a long TMPDIR under the export's
-var/agent-tmp). A failing file is REFUSED EXPORT_TEST_FAILED naming it. Absent --tests
-no test runs, and no brief or guard may require test output. When `rch` is absent or no
-remote worker is free, the run refuses REFUSED EXPORT_REMOTE_UNAVAILABLE and never falls
-back to the Studio. Mac-only tests (Decision 45484 / J-2026-12-21-27) refuse
-REFUSED EXPORT_MAC_ONLY_REMOTE: they run in GitHub long-mac-service, never on the Studio.
---tests affected (PREFLIGHTAFFECTED1) selects the files the push gate's affected-test stage
-would run for the staged paths (scripts/affected-tests.ts) and runs those the same remote way.
-It is the recommended author step before land, on Contabo only; above the 80-file author
-threshold (shared runtime selections) use "GitHub on a throwaway branch" instead. A missing
-remote worker never blocks the commit; it is reported openly as "not run".
+--files PATH... overlays working bytes onto HEAD; no option judges the caller's effective staged
+index (GIT_INDEX_FILE respected). Both use a private index and object directory, never writing the
+caller's index or object store. --message FILE supplies planned trailers; absent it Deploy-Step
+uses an empty message. Without --tests, affected AFFECTED-SCAN suites run locally under
+SOURCE_SCAN_TEST_BUDGET_S (60 s) and the run prints which files it ran; --tests none disables that
+run. Explicit --tests FILE... (EXPORTTEST1, EXPORTPARITY1) is voluntary and remote-only: those
+files run on a Contabo worker via `rch exec --job --require-remote` against the exact judged-tree
+export archive (native `git archive` stamped with HEAD, fresh `git init -q`, MANIFEST.tsv, long
+TMPDIR under the export's var/agent-tmp); a failure is REFUSED EXPORT_TEST_FAILED naming it.
+Absent a remote worker the run refuses REFUSED EXPORT_REMOTE_UNAVAILABLE and never falls back to
+the Studio; Mac-only tests refuse REFUSED EXPORT_MAC_ONLY_REMOTE (GitHub long-mac-service).
+--tests affected (PREFLIGHTAFFECTED1) selects the push gate's affected-test files for the staged
+paths and runs those the same remote way (80-file author threshold; above it use "GitHub on a
+throwaway branch"); a missing worker is reported openly as "not run".
 """
 import argparse
 import atexit
@@ -63,7 +59,6 @@ def _report_stderr(text: str) -> None:
         sys.stderr.flush()
     except (OSError, ValueError):
         pass
-
 
 def _settle_owned(allocate: Callable[[], 'kitlib_tmp.OwnedTmp']) -> str:
     """Allocate one owned dir that every termination path can retire.
@@ -124,7 +119,6 @@ def _on_terminating_signal(signum: int, frame) -> None:
     signal.signal(signum, signal.SIG_DFL)
     os.kill(safe_pid(os.getpid()), signum)
 
-
 def install_termination_hooks() -> None:
     """Hook atexit and the kit's three signals once, from the main thread."""
     atexit.register(_retire_owned)
@@ -168,11 +162,9 @@ def load_factor(load1=None, ncpu=None) -> float:
         return 1.0
     return max(1.0, min(4.0, factor))
 
-
 def scaled_deadline(base_s: float, load1=None, ncpu=None) -> float:
     """Scale a fixed per-command bound by load_factor(); never below base."""
     return base_s * load_factor(load1, ncpu)
-
 
 def shellcheck_judge(path, staging, env):
     """Judge one staged shell file with the pinned engine, without a bind mount.
@@ -206,7 +198,6 @@ def shellcheck_judge(path, staging, env):
                                + ' was not removed and may leak (' +
                                removed.stderr.decode(errors='replace').strip() + ')')
 
-
 def command(argv, env=None, cwd=None, *, deadline_s: Optional[float] = None):
     result = run(argv, deadline_s=scaled_deadline(15) if deadline_s is None else deadline_s,
                  grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
@@ -214,7 +205,6 @@ def command(argv, env=None, cwd=None, *, deadline_s: Optional[float] = None):
     if result.timed_out or result.truncated:
         raise RuntimeError("command was not completely judged: " + str(argv))
     return result
-
 
 def typecheck_report(root: Path, env: dict) -> str:
     """The advisory typecheck message, collected instead of printed so it can run beside the members.
@@ -243,13 +233,11 @@ def typecheck_report(root: Path, env: dict) -> str:
         lines.append('typecheck: unavailable: checker did not complete (exit ' + str(result.rc) + ')' + chr(10))
     return ''.join(lines)
 
-
 def advisory_typecheck(root: Path, env: dict) -> None:
     text = typecheck_report(root, env)
     if text:
         sys.stdout.write(text)
         sys.stdout.flush()
-
 
 def required(argv, env=None):
     result = command(argv, env)
@@ -257,11 +245,9 @@ def required(argv, env=None):
         raise RuntimeError(result.stderr.decode(errors="replace") or str(argv))
     return result.stdout
 
-
 def git_read_argv(verb: str, *args: str) -> list[str]:
     """Build Git status/diff argv without optional index refreshes."""
     return ["git", "--no-optional-locks", verb, *args]
-
 
 def local_rule_schema(schema: bytes) -> bytes:
     """Admit only the staged Draft 2020-12 document, never a retrieval target."""
@@ -290,7 +276,6 @@ def local_rule_schema(schema: bytes) -> bytes:
     # Give the validator exactly the checked JSON values (no second reading of
     # duplicate keys or input encoding through a different parser).
     return json.dumps(document, allow_nan=False).encode('ascii')
-
 
 def rule_schema_advisory(scratch: Path, env: dict) -> None:
     """Report only: judge added/modified JSONL rows from the effective index."""
@@ -347,16 +332,21 @@ def rule_schema_advisory(scratch: Path, env: dict) -> None:
         label, summary = 'UNJUDGED', str(error)
     print(f'ADVISORY {label} {scope}: {summary} ({time.monotonic() - started:.3f}s)', flush=True)
 
+# Without --tests, affected AFFECTED-SCAN suites run locally under this total wall budget;
+# --tests none disables the default run, while explicit FILE|affected stays remote-only.
+SOURCE_SCAN_TEST_BUDGET_S = 60.0
 
-def affected_tests(root: Path, env: dict) -> list:
-    """PREFLIGHTAFFECTED1: `--tests affected` selects what the push gate will run, with the gate's own
-    selector (scripts/affected-tests.ts) over every staged path, so a builder sees the gate's failures
-    before the land does instead of after it."""
+def affected_tests(root: Path, env: dict, scan_only: bool = False) -> list:
+    """PREFLIGHTAFFECTED1: `--tests affected` (or the default AFFECTED-SCAN pin set when scan_only)
+    selects what the push gate will run, with the gate's own selector (scripts/affected-tests.ts)
+    over every staged path, so a builder sees the gate's failures before the land does."""
     changed = [os.fsdecode(raw) for raw in
                required(git_read_argv('diff', '--cached', '--name-only', '-z'), env).split(b'\0') if raw]
     if not changed:
         return []
     argv = ['bun', 'run', '--no-env-file', '--config=/dev/null', str(HERE / 'affected-tests.ts'), '--root', str(root)]
+    if scan_only:
+        argv.append('--scan-only')
     for path in changed:
         argv += ['--changed-file', path]
     result = run(argv, deadline_s=120, grace_s=0.2, max_output_bytes=8 * 1024 * 1024, env=env, cwd=str(root))
@@ -365,7 +355,29 @@ def affected_tests(root: Path, env: dict) -> list:
     sys.stderr.write(result.stderr.decode(errors='replace'))
     return [line for line in result.stdout.decode().splitlines() if line.strip()]
 
-
+def run_source_scan_tests(root: Path, env: dict) -> int:
+    """Run pinned AFFECTED-SCAN suites locally under SOURCE_SCAN_TEST_BUDGET_S; 0 pass, 1 refused, 2 none."""
+    try:
+        tests = affected_tests(root, env, scan_only=True)
+    except (OSError, RuntimeError) as error:
+        print('== source-scan-tests\nUNJUDGED source-scan-tests: ' + str(error), flush=True)
+        return 1
+    if not tests:
+        return 2
+    print('== source-scan-tests', flush=True)
+    print('source-scan tests run: ' + ' '.join(tests) + ' (budget ' + str(int(SOURCE_SCAN_TEST_BUDGET_S)) + 's)', flush=True)
+    started = time.monotonic()
+    result = run(['bun', 'test', *tests], cwd=str(root), env=env, deadline_s=SOURCE_SCAN_TEST_BUDGET_S, grace_s=0.2, max_output_bytes=8 << 20)
+    print((result.stdout + result.stderr).decode(errors='replace'), end='', flush=True)
+    elapsed = time.monotonic() - started
+    if result.timed_out:
+        print('REFUSED source-scan-tests: exceeded SOURCE_SCAN_TEST_BUDGET_S=' + str(int(SOURCE_SCAN_TEST_BUDGET_S)) + 's after ' + f'{elapsed:.2f}s', flush=True)
+        return 1
+    if result.rc:
+        print('REFUSED source-scan-tests (exit ' + str(result.rc) + ')', flush=True)
+        return 1
+    print(f'PASS source-scan-tests: {len(tests)} file(s) in {elapsed:.2f}s', flush=True)
+    return 0
 def note_has_added_line(stdout, env):
     """Use the native judge's selected fragment; do not reimplement bead/waiver parsing."""
     try:
@@ -385,8 +397,6 @@ def note_has_added_line(stdout, env):
         return True
     print('commit-notes-delta: REFUSED: ' + fragment + ' has no added note line in this commit; add the note for this change')
     return False
-
-
 def _ovnfs_source(root: Path, env: dict, checkout_name: Optional[str] = None) -> Optional[tuple[Path, str]]:
     """Prove the exact registered checkout and its canonical source directory."""
     which_path = env.get('PATH', os.defpath) if isinstance(env, dict) else os.defpath
@@ -443,8 +453,6 @@ def _ovnfs_source(root: Path, env: dict, checkout_name: Optional[str] = None) ->
             return None
         source = canonical, row_name
     return source
-
-
 def _ovnfs_source_hooks_dir(checkout: Optional[tuple[Path, str]], env: dict) -> Optional[tuple[Path, str]]:
     if checkout is None:
         return None
@@ -463,8 +471,6 @@ def _ovnfs_source_hooks_dir(checkout: Optional[tuple[Path, str]], env: dict) -> 
     if not sorted(chain.glob('[0-9][0-9]-omp-kit-staged-*')):
         return None
     return (hooks, name)
-
-
 def installed_checks(root: Path, env: dict, source: Optional[tuple[Path, str]] = None,
                      *, checkout_known: bool = False) -> tuple[list, int]:
     """Resolve commit's hook location, not PATH or the source checkout's scripts."""
@@ -495,11 +501,8 @@ def installed_checks(root: Path, env: dict, source: Optional[tuple[Path, str]] =
     for name in sorted(missing):
         print('UNKNOWN installed-gate:' + name + ': missing or not executable at ' + str(chain / name), flush=True)
     return [('installed-gate:' + path.name, [str(path)]) for path in members], len(missing)
-
-
 def bead_labels(message: Path, env: dict, root: Path) -> list:
     """The owning bead's labels from the message's `Bead: <id>` trailer; empty when it cannot be read.
-
     ADMITDEADLOCK1: only a storage-labelled bead may take the reclaim route below the floor. A missing
     bead, unreadable tracker or bead without labels yields no storage claim, so the ordinary refusal stands.
     """
@@ -526,18 +529,14 @@ def bead_labels(message: Path, env: dict, root: Path) -> list:
     if isinstance(labels, str):
         return [part for part in labels.split(',') if part]
     return [str(label) for label in labels] if isinstance(labels, list) else []
-
-
 def export_tests(tests: list, env: dict, root: Path, export_source: Path, workers: int = 1,
                  admission_labels: Optional[list] = None, admission_changed: Optional[list] = None,
                  alternate_root: Optional[Path] = None, author_selection: bool = False) -> int:
     """Run each test file remotely in an exact export of the judged index; return failures.
-
     --tests is voluntary and remote-only: every requested file runs on a Contabo worker via
     `rch exec --job --require-remote`, never on the Studio. workers > 1 (the `--tests affected`
     selection) runs each runner's files as one stage with that many workers, as fresh-gate's
     run_affected_tests does; workers == 1 keeps one stage per file.
-
     EXPORTPARITY1: use the same long repository var/agent-tmp layout, stamp
     the judged index with HEAD, and initialize a history-free Git root.
     PREFLIGHTNFS1: scratch lives under the registered source of an ovnfs
@@ -602,8 +601,6 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
         'commit-preflight-export', root=str(parent), owner_repo=str(export_source))))
     archive, _test_env = build_export_archive(remote_scratch, root, env, tree, tests)
     return export_tests_remote(tests, env, archive, workers, tree, author_selection)
-
-
 def fresh_gate_arguments(argv: list[str]) -> list[str]:
     """Retain the wrapper's literal prepare grammar, independent of argparse abbreviations."""
     message, mode, files = None, None, []
@@ -619,8 +616,6 @@ def fresh_gate_arguments(argv: list[str]) -> list[str]:
     if files:
         files.insert(0, '--files')
     return ['--prepare', message, *files]
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--message', type=Path)
@@ -744,7 +739,6 @@ def main():
         # ShellCheck image probe. Each gets a private index with shared append-only objects.
         check_probe = {'result': None}
         probe_lock = threading.Lock()
-
         def judge_check(item):
             slot, name, argv = item
             chunks = []
@@ -797,7 +791,6 @@ def main():
                 remedy = '; require Docker and cached engine: docker pull koalaman/shellcheck:v0.9.0' if name.startswith('shellcheck:') else ''
                 chunks.append('UNJUDGED ' + name + ': ' + str(error) + remedy + '\n')
             return name, chunks, refused
-
         if len(checks) > 1:
             with ThreadPoolExecutor(max_workers=STAGED_CHECK_WORKERS + 1) as pool:
                 typecheck = pool.submit(typecheck_report, root, env)
@@ -822,6 +815,11 @@ def main():
         else:
             advisory_typecheck(root, env)
         workers = 1
+        default_scan = args.tests is None
+        if args.tests == ['none']:
+            args.tests = []
+        scan_status = run_source_scan_tests(root, env) if default_scan else 2
+        failures += int(scan_status == 1)
         author_selection = args.tests == ['affected']
         if author_selection:
             # fresh-gate's test_workers: a quarter of the online cores, 2..4.
@@ -868,6 +866,9 @@ def main():
                 print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; {run_count} affected test file(s) run; green; no fresh gate run')
             else:
                 print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; {run_count} export test file(s) run; no fresh gate run')
+        elif default_scan and scan_status in (0, 1):
+            verdict = 'green' if scan_status == 0 else 'red'
+            print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; source-scan test file(s) run; {verdict}; no fresh gate run')
         elif workers > 1:
             # PREFLIGHTAFFECTED1: the gate selects nothing for these paths, so there is nothing to run.
             print(f'commit-preflight: {len(checks)} checks, {failures} refused/unjudged, {time.monotonic() - started:.2f}s; 0 export test file(s) run; affected selection empty')
@@ -883,8 +884,6 @@ def main():
         os.chdir(caller_cwd)
         exec_current(['sh', str(HERE / 'check-commit-gate.sh'), *prepare])
     return status
-
-
 if __name__ == '__main__':
     try:
         sys.exit(main())

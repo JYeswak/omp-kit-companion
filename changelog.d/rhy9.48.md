@@ -1,0 +1,1 @@
+- `commit-preflight` now runs affected AFFECTED-SCAN source-scanning suites locally by default under a 60 s total budget and prints which files it ran; `--tests none` disables the run, while explicit `--tests FILE` and `--tests affected` remain remote-only. `scripts/affected-tests.ts --scan-only` returns only the pinned scan suites and ignores untracked files.
