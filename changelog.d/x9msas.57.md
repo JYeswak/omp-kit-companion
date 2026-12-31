@@ -1,0 +1,1 @@
+- Automatic fleet wakes, resumes, respawns, goal swaps, and sends now honor an active wildcard fleet hold in the chief exemption registry, refusing with FLEET_HOLD_ACTIVE even while the fleet liveset is report-only. Expired or individual seat exemptions do not block other seats, and a present but unreadable, invalid, or oversized registry fails closed (ompkit-x9msas.57).

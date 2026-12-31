@@ -138,14 +138,14 @@ function readBoundSeatAgent(seat: FreshSeat): string | null {
 }
 
 /** A pane rule cannot authorize while a same-project agent rule is unresolved. */
-export function gateSeatChannelSend(policy: FleetLiveset, seat: FreshSeat, address: string) {
+export function gateSeatChannelSend(policy: FleetLiveset, seat: FreshSeat, address: string, opts: { log?: (line: string) => void } = {}) {
 	const project = livesetProject(seat.record.repo);
 	for (const row of policy.rows.values()) {
 		if (row.project !== project || row.agent === undefined) continue;
 		const agent = readBoundSeatAgent(seat);
-		return gateFleetWake(policy, { project, seat: address, agent }, { action: "send", incomplete: agent === null });
+		return gateFleetWake(policy, { project, seat: address, agent }, { action: "send", incomplete: agent === null, ...opts });
 	}
-	return gateFleetWake(policy, { project, seat: address }, { action: "send" });
+	return gateFleetWake(policy, { project, seat: address }, { action: "send", ...opts });
 }
 
 export type WriteSeatRequestResult =

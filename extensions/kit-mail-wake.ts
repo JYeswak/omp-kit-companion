@@ -391,11 +391,9 @@ export function createMailWake(deps: MailWakeDeps): MailWake {
 				requestId: null, requestPath: null, receiptPath: null, receipt: null };
 		}
 		const policy = loadFleetLiveset(env as NodeJS.ProcessEnv, home);
-		if (policy.enforcement === "enforce") {
-			const held = gateSeatChannelSend(policy, lookup, pane);
-			if (held) return { ok: false, status: "WAKE_FAILED", code: held.code, detail: `${held.code}: ${held.detail}`,
-				requestId: null, requestPath: null, receiptPath: null, receipt: null };
-		}
+		const held = gateSeatChannelSend(policy, lookup, pane, { log: () => {} });
+		if (held) return { ok: false, status: "WAKE_FAILED", code: held.code, detail: `${held.code}: ${held.detail}`,
+			requestId: null, requestPath: null, receiptPath: null, receipt: null };
 		let outcome: SeatChannelOutcome;
 		try {
 			outcome = await sendSeatChannelMessage({ stateDir, record: lookup.record, content: line, now, pollMs, deadlineMs: untilS * 1000, wait });

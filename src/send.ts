@@ -334,12 +334,10 @@ export async function proveSend(input: {
 			detail: `NO_SEAT: no fresh kit-seat record for ${input.pane} (${seat.reason}); no request file was written` };
 	}
 	const policy = loadFleetLiveset(env);
-	if (policy.enforcement === "enforce") {
-		const project = livesetProject(seat.record.repo);
-		const hold = gateFleetWake(policy, { project, seat: input.pane }, { action: "send", incomplete: project === null });
-		if (hold) {
-			return { ...metadata, status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, liveset_code: hold.code, detail: hold.detail };
-		}
+	const project = livesetProject(seat.record.repo);
+	const hold = gateFleetWake(policy, { project, seat: input.pane }, { action: "send", incomplete: project === null, log: () => {} });
+	if (hold) {
+		return { ...metadata, status: "ADMISSION_REFUSED", marker: "", sends: 0, drop_path: null, liveset_code: hold.code, detail: hold.detail };
 	}
 	const marker = `kit-send-${randomBytes(6).toString("hex")}`;
 	const outcome = await sendSeatChannelMessage({
@@ -436,10 +434,8 @@ export async function proveTernCliSend(input: {
 	if (route.route === "tmux") return refuse("TERN_ROUTE_MISMATCH", `${input.pane} is a tmux pane; zero sends`);
 	const cwd = input.cwd ?? process.cwd();
 	const policy = loadFleetLiveset(input.env);
-	if (policy.enforcement === "enforce") {
-		const held = gateFleetWake(policy, { project: livesetProject(cwd), seat: input.pane }, { action: "send", provisional: true });
-		if (held) return refuse(held.code, held.detail);
-	}
+	const heldAtEntry = gateFleetWake(policy, { project: livesetProject(cwd), seat: input.pane }, { action: "send", provisional: true, log: () => {} });
+	if (heldAtEntry) return refuse(heldAtEntry.code, heldAtEntry.detail);
 	const beads = beadAdmission(input.message, input.knownPrefixes, input.env ?? process.env, input.noBeadReason, () => [process.cwd(), cwd]);
 	if (beads.required) return refuse("BEAD_REQUIRED", beads.detail, beads.bead_ids, beads.no_bead_reason);
 	const io = input.io ?? defaultTernIo();
@@ -1272,10 +1268,8 @@ export async function deliverToTernSeat(input: TernDeliveryInput): Promise<TernD
 	if (observation.state === "DEAD") return fail("SEAT_DEAD", "seat pane is dead; zero sends");
 	const steer = steerable && observation.state === "BUSY";
 	if ((observation.state !== "IDLE" && !steer) || observation.runtimeBinding === null) {
-		if (liveset.enforcement === "enforce") {
-			const held = gateFleetWake(liveset, address, { action: "send", incomplete: true });
-			if (held) return fail(held.code, held.detail);
-		}
+		const held = gateFleetWake(liveset, address, { action: "send", incomplete: true, log: () => {} });
+		if (held) return fail(held.code, held.detail);
 		const code = observation.reason === "SESSION_CWD_MISMATCH" ? "PLANE_SEAT_UNBOUND"
 			: observation.reason === "PLANE_SEAT_UNBOUND" || observation.reason === "TERN_WINDOW_UNBOUND"
 				|| observation.reason === "SEAT_REBOUND" || observation.reason === "SEAT_CWD_MISMATCH"
@@ -1307,10 +1301,8 @@ export async function deliverToTernSeat(input: TernDeliveryInput): Promise<TernD
 		return fail("SEAT_REBOUND", `observed pane ${ob.paneId} is not configured pane ${paneId}; zero sends`);
 	}
 	const target = { ...address, project: livesetProject(observation.fg?.cwd ?? ob.cwd), agent: observedAgent };
-	if (!liveset.issue) {
-		const held = gateFleetWake(liveset, target, { action: "send" });
-		if (held) return fail(held.code, held.detail);
-	}
+	const heldAtTarget = gateFleetWake(liveset, target, { action: "send", ...(liveset.issue ? { log: () => {} } : {}) });
+	if (heldAtTarget) return fail(heldAtTarget.code, heldAtTarget.detail);
 	const sessionFile = ob.sessionFile;
 	// ompkit-774u.1.3: the same bounded view the observer decided from (whole within the cap, else head plus
 	// tail of one inode); its fingerprint covers inode, size and every byte read.
@@ -1476,12 +1468,10 @@ export async function deliverToTernSeat(input: TernDeliveryInput): Promise<TernD
 			return fail("BLOCK_UNWIREABLE", "block not a bare decimal pane id; zero sends");
 		}
 		const currentLiveset = loadFleetLiveset(input.env);
-		if (currentLiveset.enforcement === "enforce") {
-			const held = gateFleetWake(currentLiveset, target, { action: "send" });
-			if (held) {
-				try { rmSync(pendingPath, { force: true }); } catch {}
-				return fail(held.code, held.detail);
-			}
+		const heldAtEffect = gateFleetWake(currentLiveset, target, { action: "send", log: () => {} });
+		if (heldAtEffect) {
+			try { rmSync(pendingPath, { force: true }); } catch {}
+			return fail(heldAtEffect.code, heldAtEffect.detail);
 		}
 		const env = input.env ?? process.env;
 		let controlWindow = windowKey || (!env.TERN_PANE ? env.TERN_WINDOW_KEY : undefined);

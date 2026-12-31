@@ -129,11 +129,9 @@ export async function goalSwap(input: GoalSwapInput): Promise<GoalSwapResult> {
 	// liveset that marks this seat asleep or operator-only refuses here, before
 	// `/goal drop` is typed, so the drop never runs after the gate.
 	const liveset = loadFleetLiveset(env);
-	if (liveset.enforcement === "enforce") {
-		const heldByLiveset = gateFleetWake(liveset, { seat: `tern:${paneId}`, project: livesetProject(ob.cwd) },
-			{ action: "goal-swap", incomplete: livesetProject(ob.cwd) === null });
-		if (heldByLiveset !== null) return fail(heldByLiveset.code, heldByLiveset.detail, LIVESET_REMEDIATION);
-	}
+	const heldByLiveset = gateFleetWake(liveset, { seat: `tern:${paneId}`, project: livesetProject(ob.cwd) },
+		{ action: "goal-swap", incomplete: livesetProject(ob.cwd) === null, log: () => {} });
+	if (heldByLiveset !== null) return fail(heldByLiveset.code, heldByLiveset.detail, LIVESET_REMEDIATION);
 	// Composer guard before typing: a draft in the pane would swallow the drop
 	// line. Only a capture proving an empty composer admits the type.
 	const preDrop = capture(addressed("capture", paneId), windowEnv);

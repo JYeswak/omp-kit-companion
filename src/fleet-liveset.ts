@@ -1,5 +1,5 @@
 import { runSync } from "./kitlib/run.ts";
-import { readFileSync, realpathSync } from "node:fs";
+import { closeSync, fstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { parseTernJson } from "../extensions/tern-json.ts";
@@ -12,20 +12,28 @@ export const LIVESET_REMEDIATION = "Review the exact target and operator decisio
 
 type Enforcement = "report-only" | "enforce";
 type LivesetCode = "LIVESET_MISSING" | "LIVESET_UNREADABLE" | "LIVESET_INVALID" | "LIVESET_SNAPSHOT_INCOMPLETE"
-	| "LIVESET_ASLEEP" | "LIVESET_UNMAPPED" | "LIVESET_OPERATOR_ONLY" | "LIVESET_FLUSH_DISABLED";
+	| "LIVESET_ASLEEP" | "LIVESET_UNMAPPED" | "LIVESET_OPERATOR_ONLY" | "LIVESET_FLUSH_DISABLED"
+	| "FLEET_HOLD_ACTIVE";
 export type LivesetRefusal = { code: LivesetCode; detail: string };
 export type LivesetTarget = { project: string | null; agent?: string | null; seat?: string | null };
 type LivesetRow = {
 	project: string; live: boolean; reason: string; decision_id: string; wake?: "operator-only";
 } & ({ agent: string; seat?: never } | { seat: string; agent?: never });
 export type FleetLiveset = {
-	path: string; enforcement: Enforcement; rows: ReadonlyMap<string, LivesetRow>; issue: LivesetRefusal | null;
+	path: string; home: string; enforcement: Enforcement; rows: ReadonlyMap<string, LivesetRow>; issue: LivesetRefusal | null;
 };
 type Observation = LivesetTarget & { reason?: string };
 
 const CONVEYOR = /^conveyor:[A-Z][A-Z0-9_-]{0,31}$/;
 const TMUX_SEAT = /^tmux:[^:\s]+:\d+\.\d+$/;
 const AGENT = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const EXEMPT_MAX_BYTES = 1024 * 1024;
+const EXEMPT_FILENAME = "podboss-exempt.json";
+const ALARM_CLASSES = new Set([
+	"IDLE", "NO_LANES", "LOW_LANES", "SELF_BUILD", "LANE_UNANSWERED", "NO_CLOSE", "STUCK",
+	"GOAL_NOT_ACTIVE", "GOAL_NOT_PODBOSS", "UNMANAGED_AGENT", "hung", "memory", "not_saving",
+	"CLAUDE_ON_SEAT", "REFUSED_BY_PROVIDER", "CONTEXT_HIGH", "MODEL_WAIT", "ASK_WAITING", "BLIND",
+]);
 const record = (value: unknown): Record<string, unknown> | null =>
 	value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const nonblank = (value: unknown): value is string => typeof value === "string" && value.trim().length > 0;
@@ -42,7 +50,7 @@ export function loadFleetLiveset(env: NodeJS.ProcessEnv = process.env, home = en
 	const rows = new Map<string, LivesetRow>();
 	let enforcement: Enforcement = "report-only";
 	const invalid = (detail: string, code: LivesetCode = "LIVESET_INVALID"): FleetLiveset =>
-		({ path, enforcement, rows: new Map(), issue: { code, detail } });
+		({ path, home, enforcement, rows: new Map(), issue: { code, detail } });
 	let text: string;
 	try { text = readFileSync(path, "utf8"); }
 	catch (error) {
@@ -75,7 +83,77 @@ export function loadFleetLiveset(env: NodeJS.ProcessEnv = process.env, home = en
 		}
 		rows.set(address, item);
 	}
-	return { path, enforcement, rows, issue: null };
+	return { path, home, enforcement, rows, issue: null };
+}
+
+function fleetHoldPath(home: string): string {
+	return join(home, ".local", "state", "omp-kit", "chief", EXEMPT_FILENAME);
+}
+
+function parseIsoMillis(value: unknown): number | null {
+	if (typeof value !== "string") return null;
+	const date = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
+	if (!date) return null;
+	const year = Number(date[1]), month = Number(date[2]), day = Number(date[3]);
+	const calendar = new Date(Date.UTC(year, month - 1, day));
+	if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) return null;
+	const zoned = /(?:Z|[+-]\d{2}:?\d{2})$/.test(value);
+	const parsed = Date.parse(zoned ? value : `${value.replace(" ", "T")}Z`);
+	return Number.isFinite(parsed) ? parsed : null;
+}
+
+function readHoldRegistry(path: string): { kind: "absent" } | { kind: "error"; detail: string } | { kind: "text"; text: string } {
+	let fd: number;
+	try { fd = openSync(path, "r"); }
+	catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT"
+			? { kind: "absent" }
+			: { kind: "error", detail: `Cannot read fleet hold registry at ${path}` };
+	}
+	try {
+		const stats = fstatSync(fd);
+		if (!stats.isFile()) return { kind: "error", detail: `Fleet hold registry at ${path} is not a regular file` };
+		if (stats.size > EXEMPT_MAX_BYTES) return { kind: "error", detail: `Fleet hold registry at ${path} exceeds ${EXEMPT_MAX_BYTES} bytes` };
+		const limit = Math.min(EXEMPT_MAX_BYTES, Math.max(stats.size, 0));
+		const buffer = Buffer.allocUnsafe(limit + 1);
+		const bytes = readSync(fd, buffer, 0, limit + 1, 0);
+		if (bytes > EXEMPT_MAX_BYTES) return { kind: "error", detail: `Fleet hold registry at ${path} exceeds ${EXEMPT_MAX_BYTES} bytes` };
+		if (bytes > limit) return { kind: "error", detail: `Fleet hold registry at ${path} changed while reading` };
+		return { kind: "text", text: buffer.subarray(0, bytes).toString("utf8") };
+	} catch {
+		return { kind: "error", detail: `Cannot read fleet hold registry at ${path}` };
+	} finally {
+		try { closeSync(fd); } catch { /* descriptor already closed */ }
+	}
+}
+
+/** Same bounded, validated registry the chief alarms read; present-but-bad fails closed, absent is legacy no-hold. */
+function gateFleetHold(home: string, now = Date.now()): LivesetRefusal | null {
+	const path = fleetHoldPath(home);
+	const raw = readHoldRegistry(path);
+	if (raw.kind === "absent") return null;
+	const failClosed = (detail: string): LivesetRefusal => ({ code: "FLEET_HOLD_ACTIVE", detail });
+	if (raw.kind === "error") return failClosed(`${raw.detail}; automated wakes are not authorized`);
+	let parsed: unknown;
+	try { parsed = JSON.parse(raw.text); } catch {
+		return failClosed(`Invalid JSON in fleet hold registry at ${path}; automated wakes are not authorized`);
+	}
+	if (!Array.isArray(parsed)) return failClosed(`Fleet hold registry at ${path} must be a JSON list; automated wakes are not authorized`);
+	let active: { until: string; decision: string } | null = null;
+	for (const [index, value] of parsed.entries()) {
+		const row = record(value);
+		const classes = row?.classes;
+		const validClasses = classes === "*" || (Array.isArray(classes)
+			&& classes.every(entry => typeof entry === "string" && ALARM_CLASSES.has(entry)));
+		if (!row || typeof row.seat !== "string" || typeof row.decision !== "string" || typeof row.until !== "string" || !validClasses)
+			return failClosed(`Invalid fleet hold registry row ${index + 1} at ${path}; automated wakes are not authorized`);
+		const untilMs = parseIsoMillis(row.until);
+		if (untilMs === null) return failClosed(`Invalid fleet hold registry row ${index + 1} at ${path}; automated wakes are not authorized`);
+		if (untilMs <= now) continue;
+		if (row.seat.toLowerCase() === "*" && active === null) active = { until: row.until, decision: row.decision };
+	}
+	if (active === null) return null;
+	return { code: "FLEET_HOLD_ACTIVE", detail: `Operator fleet hold active until ${active.until}: ${active.decision}` };
 }
 
 function matches(policy: FleetLiveset, target: LivesetTarget) {
@@ -90,6 +168,8 @@ export function gateFleetWake(policy: FleetLiveset, target: LivesetTarget, opts:
 	action: string; provisional?: boolean; incomplete?: boolean; flush?: boolean;
 	log?: (line: string) => void;
 }): LivesetRefusal | null {
+	const hold = gateFleetHold(policy.home || process.env.HOME || homedir());
+	if (hold) return hold;
 	const { agent, seat } = matches(policy, target);
 	const label = `${[target.agent, target.seat].filter(Boolean).join(" / ") || "unknown seat"} in ${target.project ?? "unknown project"}`;
 	const decision: LivesetRefusal | null = policy.issue

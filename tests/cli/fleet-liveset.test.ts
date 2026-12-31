@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import type { proveTernCliSend as Send } from "../../src/send.ts";
@@ -9,9 +9,19 @@ import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
 const CLI = process.env.CLI_SOURCE ?? join(import.meta.dir, "../../src/cli.ts");
 // The planted-negative command swaps the defining module for its parent copy.
 const SEND = process.env.SEND_SOURCE ?? "../../src/send.ts";
+const WAKE_MODULE = process.env.FLEETCTL_WAKE_MODULE ?? "../../src/fleet-liveset.ts";
 const project = "/fixture/project";
 const row = (address: { agent: string } | { seat: string }, live = true, repo = project) =>
 	({ ...address, project: repo, live, reason: "fixture decision", decision_id: "fixture-1" });
+const exemptPath = (home: string) => join(home, ".local", "state", "omp-kit", "chief", "podboss-exempt.json");
+const setExemptions = (home: string, content: unknown) => {
+	const path = exemptPath(home);
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, typeof content === "string" ? content : JSON.stringify(content));
+};
+const wakeModule = async () => await import(WAKE_MODULE) as typeof import("../../src/fleet-liveset.ts");
+const activeRow = (seat: string, until = "2999-01-01T00:00:00Z") =>
+	({ seat, classes: "*", decision: "fixture operator fleet pause", until });
 
 function fixture() {
 	const dir = ownedTmp("fleet-liveset");
@@ -234,5 +244,89 @@ test("liveset-tmux-required-missing: a required tmux seat with no tmux binary fa
 		const result = await cli({ ...f.env, PATH: f.bin });
 		expect(result.rc).toBe(1);
 		expect(result.body.errors[0].code).toBe("LIVESET_SNAPSHOT_INCOMPLETE");
+	} finally { await f.close(); }
+});
+
+test("FLEETCTL1 a separate individual exemption does not create a global hold", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ seat: "tern:1" }, false)]);
+		setExemptions(f.env.HOME, [{ seat: "NeighborSeat", classes: ["NO_LANES"], decision: "individual only", until: "2999-01-01T00:00:00Z" }]);
+		const mod = await wakeModule();
+		const log: string[] = [];
+		const advisory = mod.gateFleetWake(mod.loadFleetLiveset(f.env), { project, seat: "tern:1" }, { action: "send", log: line => log.push(line) });
+		expect(advisory).toBeNull();
+		expect(log.length).toBe(1);
+		expect(log[0]).toContain("WOULD_REFUSE LIVESET_ASLEEP");
+		f.set([row({ seat: "tern:1" }, false)], "enforce");
+		expect(mod.gateFleetWake(mod.loadFleetLiveset(f.env), { project, seat: "tern:1" }, { action: "send" }))
+			.toMatchObject({ code: "LIVESET_ASLEEP" });
+	} finally { await f.close(); }
+});
+
+test("FLEETCTL1 fleet hold blocks automatic wakes even during liveset advisory mode", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ seat: "tern:1" })]);
+		setExemptions(f.env.HOME, [activeRow("*")]);
+		const mod = await wakeModule();
+		const policy = mod.loadFleetLiveset(f.env);
+		expect(policy.enforcement).toBe("report-only");
+		expect(mod.gateFleetWake(policy, { project, seat: "tern:1" }, { action: "send" }))
+			.toMatchObject({ code: "FLEET_HOLD_ACTIVE" });
+		const wake = await advisorySend(f);
+		expect(wake.rc).toBe(0);
+		expect(wake.result).toMatchObject({ status: "REFUSED", code: "FLEET_HOLD_ACTIVE", sends: 0, drop_path: null });
+		expect(existsSync(f.dropDir)).toBe(false);
+	} finally { await f.close(); }
+});
+
+test("FLEETCTL1 expired wildcard hold does not block and absent registry keeps legacy behavior", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ seat: "tern:1" })], "enforce");
+		const mod = await wakeModule();
+		expect(existsSync(exemptPath(f.env.HOME))).toBe(false);
+		expect(mod.gateFleetWake(mod.loadFleetLiveset(f.env), { project, seat: "tern:1" }, { action: "send" })).toBeNull();
+		setExemptions(f.env.HOME, [activeRow("*", "2000-01-01T00:00:00Z")]);
+		expect(mod.gateFleetWake(mod.loadFleetLiveset(f.env), { project, seat: "tern:1" }, { action: "send" })).toBeNull();
+	} finally { await f.close(); }
+});
+
+test("FLEETCTL1 invalid or oversized hold registry fails closed", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ seat: "tern:1" })], "report-only");
+		const mod = await wakeModule();
+		const cases = [
+			"{not json",
+			JSON.stringify({ seat: "*" }),
+			JSON.stringify([{ seat: "*", classes: ["NOT_A_CLASS"], decision: "bad class", until: "2999-01-01T00:00:00Z" }]),
+			JSON.stringify([{ seat: "*", classes: "*", decision: "bad date", until: "not-a-date" }]),
+			"x".repeat(2 * 1024 * 1024),
+		];
+		for (const content of cases) {
+			setExemptions(f.env.HOME, content);
+			expect(mod.gateFleetWake(mod.loadFleetLiveset(f.env), { project, seat: "tern:1" }, { action: "send" }),
+				content.slice(0, 40)).toMatchObject({ code: "FLEET_HOLD_ACTIVE" });
+		}
+		const path = exemptPath(f.env.HOME);
+		rmSync(path, { force: true });
+		mkdirSync(path, { recursive: true });
+		expect(mod.gateFleetWake(mod.loadFleetLiveset(f.env), { project, seat: "tern:1" }, { action: "send" }))
+			.toMatchObject({ code: "FLEET_HOLD_ACTIVE" });
+	} finally { await f.close(); }
+});
+
+test("FLEETCTL1 a hold installed after load blocks at the recheck gate", async () => {
+	const f = fixture();
+	try {
+		f.set([row({ seat: "tern:1" })]);
+		const mod = await wakeModule();
+		const policy = mod.loadFleetLiveset(f.env);
+		expect(mod.gateFleetWake(policy, { project, seat: "tern:1" }, { action: "send" })).toBeNull();
+		setExemptions(f.env.HOME, [activeRow("*")]);
+		expect(mod.gateFleetWake(policy, { project, seat: "tern:1" }, { action: "send" }))
+			.toMatchObject({ code: "FLEET_HOLD_ACTIVE" });
 	} finally { await f.close(); }
 });
