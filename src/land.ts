@@ -4014,16 +4014,13 @@ function trackerRun(repo: string, args: string[]): { rc: number | null; out: str
 		return { rc: null, out: "", err: error instanceof Error ? error.message : String(error) };
 	}
 }
-/** The `Bead:` trailer values of one commit, in order, each once. */
+/** The bead ids named by one commit's trailers: `Bead:` values, or when there are none, `Refs:` values the repository's tracker knows. */
 function landedBeads(repo: string, sha: string): string[] {
-	const read = git(repo, ["log", "-1", "--format=%(trailers:key=Bead,valueonly,unfold)", sha]);
+	const beaded = git(repo, ["log", "-1", "--format=%(trailers:key=Bead,valueonly,unfold)", sha]);
+	const fromRefs = beaded.code === 0 && beaded.out.trim() === "";
+	const read = fromRefs ? git(repo, ["log", "-1", "--format=%(trailers:key=Refs,valueonly,unfold)", sha]) : beaded;
 	if (read.code !== 0) return [];
-	const beads: string[] = [];
-	for (const line of read.out.split("\n")) {
-		const bead = line.trim().split(/\s+/)[0] ?? "";
-		if (bead !== "" && !beads.includes(bead)) beads.push(bead);
-	}
-	return beads;
+	return read.out.split("\n").map((line) => line.trim().split(/\s+/)[0] ?? "").filter((bead, index, all) => bead !== "" && all.indexOf(bead) === index && (!fromRefs || (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(bead) && trackerRun(repo, ["show", bead, "--json", "--no-auto-import", "--no-auto-flush"]).rc === 0)));
 }
 
 /** What the tracker comment says about the review: the reviewer label and the diff the review bound, only when land --review produced them. */
@@ -4104,7 +4101,7 @@ export function readBreakGlassRows(repo: string, sinceMs: number): BreakGlassRow
 	return rows;
 }
 
-/** After a published break-glass land: record one break_glass row per Bead trailer and move each bead to in_review. A refused move is
+/** After a published break-glass land: record one break_glass row per bead trailer and move each bead to in_review; a commit naming no bead warns LAND_NO_BEAD_TRAILER. A refused move is
  * reported in `data.tracker`; nothing here changes the land's own code or verdict. */
 function afterLand(repo: string, result: CliResult): CliResult {
 	const data = result.data as Record<string, unknown> | null;
@@ -4115,7 +4112,7 @@ function afterLand(repo: string, result: CliResult): CliResult {
 	if (landed === null || commit === null) return result;
 	try {
 		const beads = landedBeads(repo, commit);
-		if (beads.length === 0) return result;
+		if (beads.length === 0) return { ...result, warnings: [...(result.warnings ?? []), `LAND_NO_BEAD_TRAILER: ${landed} names no bead in a Bead: or tracker Refs: trailer; no break-glass row was recorded`] };
 		const actor = typeof data.owner === "string" && data.owner !== "" ? data.owner : process.env.AGENT_NAME ?? "omp-kit-land";
 		const at = new Date().toISOString();
 		const ledger = appendBreakGlassRows(repo, beads.map((bead) => ({ bead, sha: landed, actor, at })));

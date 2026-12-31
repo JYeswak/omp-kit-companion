@@ -1,0 +1,1 @@
+- A break-glass `omp-kit land` now attributes its bead from a `Refs:` trailer that names a tracker id when the commit has no `Bead:` trailer, records the break-glass row and moves that bead to `in_review`; a land whose commit names no bead returns the warning `LAND_NO_BEAD_TRAILER` naming the published sha instead of staying silent. What may land is unchanged. (`ompkit-fvtku`)

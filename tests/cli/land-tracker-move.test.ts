@@ -50,8 +50,8 @@ interface LandFixture {
 	env: { OVNFS_COPY_ROOT: string };
 }
 
-/** A work clone of a bare origin with one reviewed commit (its message carries `Bead: <bead>`) built on the origin tip. */
-function setup(bead: string): LandFixture {
+/** A work clone of a bare origin with one reviewed commit carrying `trailers` (default `Bead: <bead>`) built on the origin tip. */
+function setup(bead: string, trailers: string[] = [`Bead: ${bead}`]): LandFixture {
 	const id = globalThis.fixtureNumber++;
 	const bare = join(scratch, `tracker-move-origin-${id}.git`);
 	const work = join(scratch, `tracker-move-work-${id}`);
@@ -69,7 +69,7 @@ function setup(bead: string): LandFixture {
 	git(work, ["switch", "-q", "-c", "reviewed"]);
 	writeFileSync(join(work, "reviewed.txt"), "reviewed bytes\n");
 	git(work, ["add", "--", "reviewed.txt"]);
-	git(work, ["commit", "-m", "feat(land): reviewed exact-parent commit [test]", "-m", `Bead: ${bead}`]);
+	git(work, ["commit", "-m", `feat(land): reviewed exact-parent commit [test]${trailers.length === 0 ? "" : `\n\n${trailers.join("\n")}`}`]);
 	const reviewed = git(work, ["rev-parse", "HEAD"]).trim();
 	git(work, ["switch", "-q", "main"]);
 	const fakeBin = join(scratch, `tracker-move-bin-${id}`);
@@ -102,8 +102,8 @@ async function landIn(cwd: string, env: NodeJS.ProcessEnv, flags: [string, strin
 
 type Tracker = { beads: string[]; moved: { bead: string; from: string; to: string; via: string[] }[]; unchanged: { bead: string; status: string }[]; refused: { bead: string; detail: string }[]; break_glass: { recorded: number } };
 
-/** Land the fixture's reviewed commit as a break-glass land against the harness tracker, optionally as the pipeline's own land. */
-async function breakGlassLand(h: Harness, fixture: LandFixture, extra: Record<string, string> = {}) {
+/** Land the fixture's reviewed commit as a break-glass land against the harness tracker and return the whole result. */
+async function breakGlassResult(h: Harness, fixture: LandFixture, extra: Record<string, string> = {}) {
 	h.registerTracker(fixture.work, [fixture.bead]);
 	const env = commandEnvironment(fixture.work, fixture.hold, { amDir: fixture.fakeBin, gitEnv: fixture.env });
 	env.PIPELINE_BR = join(h.bin, "br");
@@ -112,6 +112,12 @@ async function breakGlassLand(h: Harness, fixture: LandFixture, extra: Record<st
 	expect(result.code, JSON.stringify(result)).toBe(0);
 	expect(result.data.overall).toBe("PUSHED");
 	expect(remoteHead(fixture.work)).toBe(fixture.reviewed);
+	return result;
+}
+
+/** Land the fixture's reviewed commit as a break-glass land against the harness tracker, returning its data. */
+async function breakGlassLand(h: Harness, fixture: LandFixture, extra: Record<string, string> = {}) {
+	const result = await breakGlassResult(h, fixture, extra);
 	return result.data as Record<string, unknown> & { tracker?: Tracker };
 }
 
@@ -133,6 +139,60 @@ test("LANDSTATUS1 a land of a Bead-trailer commit moves an open bead to in_revie
 	const rows = readFileSync(ledgerFile(fixture.work), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { bead: string; sha: string; actor: string });
 	expect(rows).toHaveLength(1);
 	expect(rows[0]).toMatchObject({ bead: "kit-ls1", sha: fixture.reviewed, actor: "DarkFern" });
+});
+
+test("LANDBEADTRAILER1 a Bead trailer wins over a tracker Refs trailer, recording only the Bead value", async () => {
+	const h = await makeHarness();
+	h.mkBead("kit-rt1", { status: "open" });
+	const fixture = setup("kit-rt1", ["Bead: kit-rt1", "Refs: kit-rt-other"]);
+	h.registerTracker(fixture.work, ["kit-rt-other"]);
+	const data = await breakGlassLand(h, fixture);
+	expect(data.tracker?.beads).toEqual(["kit-rt1"]);
+	expect(data.tracker?.moved).toEqual([{ bead: "kit-rt1", outcome: "moved", from: "open", to: "in_review", via: ["in_progress"] }]);
+	const rows = readFileSync(ledgerFile(fixture.work), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { bead: string; sha: string });
+	expect(rows).toEqual([expect.objectContaining({ bead: "kit-rt1", sha: fixture.reviewed })]);
+});
+
+test("LANDBEADTRAILER1 a Refs trailer naming a tracker id moves that bead and records one break-glass row", async () => {
+	const h = await makeHarness();
+	h.mkBead("kit-rt2", { status: "open" });
+	const fixture = setup("kit-rt2", ["Refs: kit-rt2"]);
+	const data = await breakGlassLand(h, fixture);
+	expect(data.tracker?.beads).toEqual(["kit-rt2"]);
+	expect(data.tracker?.moved).toEqual([{ bead: "kit-rt2", outcome: "moved", from: "open", to: "in_review", via: ["in_progress"] }]);
+	expect(statusOf(h, "kit-rt2")).toBe("in_review");
+	const rows = readFileSync(ledgerFile(fixture.work), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { bead: string; sha: string });
+	expect(rows).toEqual([expect.objectContaining({ bead: "kit-rt2", sha: fixture.reviewed })]);
+});
+
+test("LANDBEADTRAILER1 a Refs trailer value that is not a tracker id records no bead and no break-glass row", async () => {
+	const h = await makeHarness();
+	h.mkBead("kit-rt3", { status: "open" });
+	const fixture = setup("kit-rt3", ["Refs: cfs-not-a-tracker-id", "Refs: not a bead id"]);
+	const result = await breakGlassResult(h, fixture);
+	const data = result.data as Record<string, unknown> & { tracker?: Tracker };
+	expect(data.tracker).toBeUndefined();
+	expect(statusOf(h, "kit-rt3")).toBe("open");
+	expect(existsSync(ledgerFile(fixture.work))).toBe(false);
+	const missing = (result.warnings ?? []).filter((line) => line.startsWith("LAND_NO_BEAD_TRAILER"));
+	expect(missing).toHaveLength(1);
+	expect(missing[0]).toContain(fixture.reviewed);
+});
+
+test("LANDBEADTRAILER1 a land whose commit names no bead trailer warns LAND_NO_BEAD_TRAILER naming the sha and still publishes", async () => {
+	const h = await makeHarness();
+	h.mkBead("kit-rt4", { status: "open" });
+	const fixture = setup("kit-rt4", []);
+	const result = await breakGlassResult(h, fixture);
+	const data = result.data as Record<string, unknown> & { tracker?: Tracker };
+	expect(result.data.overall).toBe("PUSHED");
+	expect(remoteHead(fixture.work)).toBe(fixture.reviewed);
+	expect(data.tracker).toBeUndefined();
+	expect(statusOf(h, "kit-rt4")).toBe("open");
+	expect(existsSync(ledgerFile(fixture.work))).toBe(false);
+	const missing = (result.warnings ?? []).filter((line) => line.startsWith("LAND_NO_BEAD_TRAILER"));
+	expect(missing).toHaveLength(1);
+	expect(missing[0]).toContain(fixture.reviewed);
 });
 
 test("LANDSTATUS1 a rework bead goes straight to in_review, an in_review bead is left alone", async () => {
