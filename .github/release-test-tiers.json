@@ -395,6 +395,7 @@
     "tests/cli/checkout-preservation-empty-patch.test.ts": 60,
     "tests/cli/checkout-private-tips.test.ts": 61,
     "tests/cli/checkout-reap-owner-seat.test.ts": 59,
+    "tests/cli/checkout-reap-scope.test.ts": 66,
     "tests/cli/checkout-reap.test.ts": 4241,
     "tests/cli/checkout-settle.test.ts": 356,
     "tests/cli/checkout-storage-lifecycle.test.ts": 238,
