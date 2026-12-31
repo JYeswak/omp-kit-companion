@@ -1712,7 +1712,7 @@ test("a fixture install never takes over a foreign label, and --replace does it 
     console.info("skip: launchd labels exist only on macOS");
     return;
   }
-  const prodBefore = realLaunchctlPath("com.omp-kit.omp-watch"); const realLaunchd = { OMP_KIT_LAUNCHD_ALLOW_REAL: "1" };
+  const prodBefore = realLaunchctlPath("com.omp-kit.omp-watch"); const realLaunchd = { OMP_KIT_LAUNCHD_ALLOW_REAL: "1", PATH: `/bin:${process.env.PATH ?? ""}` };
   const first = fixture();
   const second = fixture();
   try {
