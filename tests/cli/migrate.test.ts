@@ -6,10 +6,14 @@ import { applyMigration, planMigration, planMigrationMutation, unifiedDiff } fro
 import { ensureOmpSource, ompSourceCacheRoot } from "../../src/omp-source-cache.ts";
 import { run } from "../../src/kitlib/run.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
+import { mutableFixtureRoot } from "./fixture-process.ts";
 afterAll(cleanupAllOwnedTmp);
 const repoRoot = resolve(import.meta.dir, "../..");
 const entry = join(repoRoot, "src/cli.ts");
 const repoRules = join(repoRoot, "rules");
+// The mutation engine pins every directory by birth time and refuses a
+// symlinked ancestor; an ovnfs checkout or a /var alias can fail both.
+const scratch = mutableFixtureRoot(join(repoRoot, "var/agent-tmp"));
 const fixtures: string[] = [];
 let OMP_BIN_DIR = "";
 let OMP_SOURCE_CACHE = "";
@@ -32,7 +36,7 @@ function certifiedOmpVersion(): string {
  * is this fixture in a checkout and in a history-less archive alike.
  */
 async function stageKitRelease(ompSrc: string): Promise<void> {
-	const base = ownedTmp("migrate-kit", { root: join(repoRoot, "var/agent-tmp") }).path;
+	const base = ownedTmp("migrate-kit", { root: scratch }).path;
 	KIT_ROOT = join(base, "releases", "vMigrateTest");
 	const tmp = join(base, "tmp");
 	mkdirSync(tmp, { mode: 0o700 });
@@ -97,10 +101,10 @@ interface Fixture {
 }
 
 function workspace(): string {
-	// Fresh clones have no var/agent-tmp; mkdtemp below requires its parent to exist.
-	// Repo scratch, not tmpdir(): /var is a symlink on macOS and the mutation
-	// guards refuse symlinked path components.
-	const root = ownedTmp("migrate", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
+	// mutableFixtureRoot resolves the repo scratch (or falls back to a real-disk
+	// temp root) so clean exports and ovnfs checkouts avoid symlinked ancestors
+	// and birthtime-0 mounts the mutation guards refuse.
+	const root = ownedTmp("migrate", { root: scratch }).path;
 	fixtures.push(root);
 	return root;
 }
@@ -348,7 +352,7 @@ test("without an installed plugin the plan reports absence and apply refuses", a
 });
 
 test("applyMigration refuses without a plugin even when called directly", () => {
-	const root = ownedTmp("migrate-unit", { root: join(import.meta.dir, "../../var/agent-tmp") }).path;
+	const root = ownedTmp("migrate-unit", { root: scratch }).path;
 	fixtures.push(root);
 	const home = join(root, "home");
 	mkdirSync(join(home, ".agents", "rules"), { recursive: true });

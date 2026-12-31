@@ -12,8 +12,8 @@ import { kitUpdateJobOverall, pollPublishedRelease } from "../../src/kit-update-
 import { serviceLabel } from "../../src/service.ts";
 import { RELEASE_SERVICE_ASSETS } from "../../src/release-assets.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp";
-import { run as runBounded } from "../../src/kitlib/run";
-const repoRoot = resolve(import.meta.dir, "../..");
+import { run as runBounded } from "../../src/kitlib/run"; import { ompSourceCacheRoot } from "../../src/omp-source-cache.ts";
+const repoRoot = resolve(import.meta.dir, "../.."); const sharedOmpSourceCache = ompSourceCacheRoot(process.env); if (sharedOmpSourceCache && !process.env.OMP_KIT_OMP_SRC_CACHE) process.env.OMP_KIT_OMP_SRC_CACHE = sharedOmpSourceCache;
 import { sha, binary, manifest, tar, fixture, input, RECONCILE_PROFILES,
 reconcilePluginLink, preparePartialReconcile, runPartialReconcile,
 buildCompiledReleaseFixture, hostPlatform, runCandidateFullTest, scratch,
