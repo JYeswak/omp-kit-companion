@@ -79,6 +79,16 @@ export function taskAddressesSeat(forValue: string, agent: string, actor: string
 	return actor.toLowerCase().endsWith(`+${low}`);
 }
 
+/**
+ * A re-emitted message.posted event is stale when its numeric message id is at or below the
+ * stored feed cursor. Task transitions and edits keep their own freshness rules.
+ */
+export function staleBoardMessage(event: BoardEvent, cursor: string): boolean {
+	if (event.type !== "message.posted") return false;
+	if (!/^[0-9]+$/.test(event.messageId) || !/^[0-9]+$/.test(cursor)) return false;
+	return BigInt(event.messageId) <= BigInt(cursor);
+}
+
 /** Margin over the server-side hold for the TCP and JSON round trip. */
 const REQUEST_MARGIN_S = 10;
 

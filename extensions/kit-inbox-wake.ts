@@ -8,7 +8,7 @@ import type { Incarnation } from "../src/kitlib/proc.ts";
 import { run } from "../src/kitlib/run.ts";
 import { restartHoldActive } from "../src/restart-hold.ts";
 export { RESTART_HOLD_MAX_AGE_MS, inflightMarkerPath, resolveHoldSession, restartHoldActive, restartSentinelDir } from "../src/restart-hold.ts";
-import { STALE_BLOCKED_MS, WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, WAKE_STALE_BLOCKED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, boardTaskNow, isChiefSeat, staleAssignedReady, threadReadReceipt } from "../src/board-events.ts";
+import { STALE_BLOCKED_MS, WAKE_ASSIGNED_READY, WAKE_AWAITED_ANSWER, WAKE_CREATOR_COMPLETED, WAKE_STALE_BLOCKED, type BoardClient, type BoardEvent, DEFAULT_MAIL_BACKEND, boardActor, boardClientFromEnv, boardEventsAfter, boardHead, boardSeedOwned, boardTaskNow, isChiefSeat, staleAssignedReady, staleBoardMessage, threadReadReceipt } from "../src/board-events.ts";
 import { gateFleetWake, livesetProject, loadFleetLiveset } from "../src/fleet-liveset.ts";
 import { ternPaneId } from "../src/plane-tern.ts";
 
@@ -533,6 +533,7 @@ export default async function kitInboxWake(pi: InboxWakeApi, deps: InboxWakeDeps
 			const fresh = got.events.filter(e => {
 				const key = boardKey(e);
 				if (key === "" || delivered.has(key) || queued.has(key)) return false;
+				if (staleBoardMessage(e, saved.cursor)) return false;
 				queued.add(key); // also reject duplicates inside this batch
 				return true;
 			});
