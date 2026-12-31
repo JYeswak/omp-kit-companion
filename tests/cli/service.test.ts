@@ -1274,20 +1274,20 @@ test("REAP1 whole scheduled scratch job preempts a synchronous owner read and re
   // The worker execs this stub (its lsof snapshot) before its first INSPECT, and macOS assesses a newly
   // written executable on its first exec (0.18-0.55 s measured in this worker, 1.3 s under load, over 5 s
   // at load 30+ on 32 cores; ~20 ms after, from any process). Finish that one-time exec before the
-  // 600 ms cap, which must time the worker's owner read, not the stub's first launch.
+  // cap, which must time the worker's owner read, not the stub's first launch.
   const warm = runSync([lsof], { deadline_s: fixtureDeadlineS(5) });
   expect({ rc: warm.rc, timedOut: warm.timed_out }).toEqual({ rc: 1, timedOut: false });
-  const started = Date.now();
+  const started = Date.now(); const capMs = Math.round(2000 * fixtureLoad().factor);
   const result = cli(["service", "run", "scratch-reaper"], home, {
-    OMP_KIT_SCRATCH_ROOTS: root, TMPDIR: home, OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_RUN_CAP_MS: "600",
+    OMP_KIT_SCRATCH_ROOTS: root, TMPDIR: home, OMP_KIT_LOAD_OVERRIDE: "0/1", OMP_KIT_RUN_CAP_MS: String(capMs),
     PATH: `${bin}:${process.env.PATH ?? ""}`,
   });
-  // The 600 ms cap preempts the blocked owner read; the rest is the CLI's own start, which load slows.
-  expect(Date.now() - started).toBeLessThan(3000 * fixtureLoad().factor);
+  // The cap preempts the blocked owner read; the rest is the CLI's own start, which load slows.
+  expect(Date.now() - started).toBeLessThan((capMs + 3000) * fixtureLoad().factor);
   expect(result.code).toBe(1);
   expect(result.envelope.data.status).toBe("TIMEOUT");
   expect(result.envelope.data.interruptedAction).toMatchObject({ action: "INSPECT", path: blocked });
-  expect(result.envelope.data.receipt).toMatchObject({ status: "TIMEOUT", exit: 1, cap_ms: 600 });
+  expect(result.envelope.data.receipt).toMatchObject({ status: "TIMEOUT", exit: 1, cap_ms: capMs });
   expect(result.envelope.errors[0].code).toBe("TIMEOUT");
   expect(existsSync(join(blocked, ".owner"))).toBe(true);
   expect(readFileSync(join(untouched, "keep"), "utf8")).toBe("not ours to reclaim");
@@ -1712,24 +1712,24 @@ test("a fixture install never takes over a foreign label, and --replace does it 
     console.info("skip: launchd labels exist only on macOS");
     return;
   }
-  const prodBefore = realLaunchctlPath("com.omp-kit.omp-watch");
+  const prodBefore = realLaunchctlPath("com.omp-kit.omp-watch"); const realLaunchd = { OMP_KIT_LAUNCHD_ALLOW_REAL: "1" };
   const first = fixture();
   const second = fixture();
   try {
-    const installed = cli(["service", "install", "omp-watch", "--apply", "--yes"], first.home);
+    const installed = cli(["service", "install", "omp-watch", "--apply", "--yes"], first.home, realLaunchd);
     expect(installed.envelope.data.label).toBe(testLabel);
     expect(installed.code, JSON.stringify(installed.envelope.errors)).toBe(0);
     expect(realLaunchctlPath(testLabel).path).toContain(join(first.home, "Library", "LaunchAgents", `${testLabel}.plist`));
-    const refused = cli(["service", "install", "omp-watch", "--apply", "--yes"], second.home);
+    const refused = cli(["service", "install", "omp-watch", "--apply", "--yes"], second.home, realLaunchd);
     expect(refused.code).toBe(1);
     expect(refused.envelope.errors[0].code).toBe("LABEL_LOADED_ELSEWHERE");
     expect(refused.envelope.errors[0].message).toContain(first.home);
     expect(refused.envelope.errors[0].message).toContain(second.home);
-    const replaced = cli(["service", "install", "omp-watch", "--apply", "--yes", "--replace"], second.home);
+    const replaced = cli(["service", "install", "omp-watch", "--apply", "--yes", "--replace"], second.home, realLaunchd);
     expect(replaced.code).toBe(0);
     expect(realLaunchctlPath(testLabel).path).toContain(join(second.home, "Library", "LaunchAgents", `${testLabel}.plist`));
   } finally {
-    Bun.spawnSync(["launchctl", "bootout", `gui/${process.getuid?.() ?? 501}/${testLabel}`], { stdout: "pipe", stderr: "pipe" });
+    runSync(["launchctl", "bootout", `gui/${process.getuid?.() ?? 501}/${testLabel}`], { deadline_s: fixtureDeadlineS(5), env: { ...(process.env as Record<string, string>), ...realLaunchd } });
   }
   expect(realLaunchctlPath(testLabel).code).not.toBe(0);
   expect(realLaunchctlPath("com.omp-kit.omp-watch")).toEqual(prodBefore);
