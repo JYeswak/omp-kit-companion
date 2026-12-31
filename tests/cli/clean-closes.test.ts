@@ -122,7 +122,10 @@ async function fixture(options: { verified?: boolean; commentPlanted?: boolean }
 	const cli = (since: string) => run([process.execPath, join(ROOT, "src/cli.ts"), "beads", "clean-closes", "--project", project, "--since", since, "--json"], {
 		cwd: ROOT, env, deadline_s: fixtureDeadlineS(90), max_output_bytes: 8 << 20,
 	});
-	return { root, project, env, db, br, cli };
+	const human = (since: string) => run([process.execPath, join(ROOT, "src/cli.ts"), "beads", "clean-closes", "--project", project, "--since", since], {
+		cwd: ROOT, env, deadline_s: fixtureDeadlineS(90), max_output_bytes: 8 << 20,
+	});
+	return { root, project, env, db, br, cli, human };
 }
 
 test("CLEANCLOSE1 control: four closes - one clean, each other bead named under its clause", async () => {
@@ -194,6 +197,34 @@ test("CLEANCLOSE1 verify close: recorded omp-kit verify outcomes and non-bun fai
 	// Free prose with a number and "failed" is not a test summary.
 	expect(mod.showsPlantedFailure("2 failed attempts earlier, final run passed")).toBe(false);
 	expect(mod.showsPlantedFailure("CLOSED after 1 failed retry, then verified")).toBe(false);
+}, fixtureDeadlineS(120) * 1000);
+
+const PLANT_ABSENT_EVIDENCE = "Unhandled error between tests\nerror: Cannot find module '/tmp/w/src/clean-closes.plant-absent.ts'\n 0 pass\n 1 fail\n 1 error";
+// Compact verifier summary of the same import failure: a nonzero fail count with no `(fail)` line.
+const PLANT_ABSENT_COMPACT = "error: Cannot find module '/tmp/w/src/clean-closes.plant-absent.ts'\n 1 fail / 1 error";
+
+test("CLEANCLOSE1 plant-absent: a new-module import failure at the planted parent counts as pinned; zero-match and bare rc1 stay vacuous", () => {
+	expect(mod.showsPlantedFailure(PLANT_ABSENT_EVIDENCE)).toBe(true);
+	expect(mod.showsPlantedFailure(PLANT_ABSENT_COMPACT)).toBe(true);
+	const bead = { id: "x", status: "closed", close_reason: "export 0123456789abcdef0123456789abcdef01234567", assignee: "Author", acceptance_criteria: CLEAN_ACCEPTANCE };
+	const gates = [{ gate: "min_reviewers", provider: "reviewer:VerifyX", passed: true, recorded_by: "VerifyX" }];
+	expect(mod.classifyClose(bead, gates, [{ text: PLANT_ABSENT_EVIDENCE }])).toEqual({ clean: true, clause: null });
+	expect(mod.classifyClose(bead, gates, [{ text: PLANT_ABSENT_COMPACT }])).toEqual({ clean: true, clause: null });
+	// A zero-match filter and a bare non-zero exit stay vacuous; a different missing module is not the plant-absent path.
+	expect(mod.showsPlantedFailure("error: Cannot find module '/tmp/w/src/clean-closes.plant-absent.ts'\n 0 pass\n 0 fail")).toBe(false);
+	expect(mod.showsPlantedFailure("error: Cannot find module '/tmp/w/src/other.ts'\n 0 pass\n 0 fail")).toBe(false);
+	expect(mod.showsPlantedFailure("error: Cannot find module '/tmp/w/src/clean-closes.plant-absent.ts'\n 0 pass")).toBe(false);
+	expect(mod.showsPlantedFailure("bun test ./x.test.ts -> rc 1")).toBe(false);
+}, fixtureDeadlineS(60) * 1000);
+
+test("CLEANCLOSE1 summary: human mode prints the one-line clean X of Y closed since summary", async () => {
+	const f = await fixture();
+	const out = await f.human("2026-12-17");
+	expect(out.rc, new TextDecoder().decode(out.stdout) + new TextDecoder().decode(out.stderr)).toBe(0);
+	const line = new TextDecoder().decode(out.stdout).trim();
+	expect(line).toBe("clean 1 of 5 closed since 2026-12-17T00:00:00.000Z: 1 no-verifier, 1 unpinned, 1 vacuous, 1 reopened");
+	const data = JSON.parse(new TextDecoder().decode((await f.cli("2026-12-17")).stdout)).data;
+	expect(data.text).toBe(line);
 }, fixtureDeadlineS(120) * 1000);
 
 test("CLEANCLOSE1 reads the export: a stale issues.jsonl cannot inflate the count", async () => {
