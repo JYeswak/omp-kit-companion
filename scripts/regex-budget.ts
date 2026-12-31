@@ -9,9 +9,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { judgeReference, REFERENCE_RATIO_CLAMP, type ReferenceVerdict } from "../src/regex-budget-classifier.ts";
-export { judgeReference, REFERENCE_RATIO_CLAMP } from "../src/regex-budget-classifier.ts";
-export type { ReferenceVerdict } from "../src/regex-budget-classifier.ts";
+import { judgeReference, judgeTracking, MIN_WRITE_EDIT_TRACKING_BASELINE_MS, REFERENCE_RATIO_CLAMP, type ReferenceVerdict, type TrackingRow, type TrackingVerdict } from "../src/regex-budget-classifier.ts";
+export { judgeReference, judgeTracking, REFERENCE_RATIO_CLAMP, TRACKING_BAND } from "../src/regex-budget-classifier.ts";
+export type { ReferenceVerdict, TrackingRow, TrackingVerdict } from "../src/regex-budget-classifier.ts";
 import { run } from "../src/kitlib/run.ts";
 import { OMP_SRC, loadRuleFile, loadRules } from "./rule-class.ts";
 import type { LoadedRule } from "./rule-class.ts";
@@ -33,15 +33,6 @@ export const DEFAULT_WRITE_EDIT_STREAM_FILE = path.join(KIT, "scripts/fixtures/r
  * beside the conditions so the stream budget follows how fast this host runs regexes right now. */
 export const DEFAULT_REFERENCE_FILE = path.join(KIT, "scripts/fixtures/rx-reference-conditions.json");
 const DEFAULT_MANAGER_REFERENCE_FILE = path.join(KIT, "scripts/fixtures/rx-manager-reference-conditions.json");
-/** Tracking guard: when scaling is what lets a stream pass, the unchanged rules' own slowdown (now / calibration-run
- * per-rule medians) and the reference ratio may differ by at most this factor, else INCONCLUSIVE. Measured under
- * `taskpolicy -c background`: reference vs rule mix 4.50 vs 4.00 (1.13x live), 4.50 vs 3.86 (1.17x write/edit),
- * 4.78 vs 4.21 (1.14x live) and 5.54 vs 4.00 (1.385x live, the largest). 1.385 x about 1.15 headroom = 1.6. The
- * verdict stays total/ratio against the base budget, so a reference that slows more than the rules can loosen it by
- * at most this factor. */
-export const TRACKING_BAND = 1.6;
-/** Fewer matched baseline milliseconds than this cannot verify tracking (about a quarter of the live stream). */
-const MIN_TRACKING_BASELINE_MS = 100;
 /** Reference sweeps per gate sample (~190 ms each on the calibration host); spread evenly over the sample's workers. */
 const REFERENCE_SWEEPS_PER_SAMPLE = 8;
 /** Exit code for INCONCLUSIVE; callers already defer to CI on 75. */
@@ -293,43 +284,6 @@ export function failsStreamBudget(totalMs: number, budgetMs: number = STREAM_BUD
 	return !Number.isFinite(totalMs) || !Number.isFinite(budgetMs) || totalMs > budgetMs;
 }
 
-export type TrackingRow = { rule: string; condition_index: number; pattern_sha256: string; ms: number };
-export type TrackingVerdict = {
-	/** NOT_NEEDED: the stream passes without scaling (or fails anyway), so the reference bought nothing. */
-	status: "OK" | "NOT_NEEDED" | "DIVERGED" | "UNVERIFIED";
-	reason?: "REFERENCE_TRACKING_DIVERGED" | "REFERENCE_TRACKING_UNVERIFIED";
-	message?: string;
-	/** Matched conditions' current medians over their calibration-run medians; null without a usable match. */
-	mix_ratio: number | null;
-	matched_conditions: number;
-	matched_baseline_ms: number;
-	band: number;
-};
-
-/** Compare the unchanged rules' own slowdown with the reference ratio. Conditions match the calibration baseline only
- * by rule, index and pattern hash, so new or edited (possibly slow) rules never count as host slowdown. */
-export function judgeTracking(now: readonly TrackingRow[], baseline: readonly TrackingRow[] | undefined, referenceRatio: number | null, needed: boolean): TrackingVerdict {
-	const baselineMs = new Map((baseline ?? []).map(row => [row.rule + "#" + row.condition_index + "#" + row.pattern_sha256, row.ms]));
-	let nowMs = 0;
-	let matchedBaselineMs = 0;
-	let matched = 0;
-	for (const row of now) {
-		const base = baselineMs.get(row.rule + "#" + row.condition_index + "#" + row.pattern_sha256);
-		if (base === undefined || !Number.isFinite(row.ms) || !Number.isFinite(base)) continue;
-		nowMs += row.ms;
-		matchedBaselineMs += base;
-		matched++;
-	}
-	const mixRatio = matchedBaselineMs > 0 ? nowMs / matchedBaselineMs : null;
-	const verdict = { mix_ratio: mixRatio, matched_conditions: matched, matched_baseline_ms: matchedBaselineMs, band: TRACKING_BAND };
-	if (!needed) return { status: "NOT_NEEDED", ...verdict };
-	if (mixRatio === null || mixRatio <= 0 || matchedBaselineMs < MIN_TRACKING_BASELINE_MS || referenceRatio === null || !(referenceRatio > 0))
-		return { status: "UNVERIFIED", reason: "REFERENCE_TRACKING_UNVERIFIED", message: "scaling decides this stream but only " + matchedBaselineMs.toFixed(1) + "ms of calibrated rules matched (need " + MIN_TRACKING_BASELINE_MS + "ms)", ...verdict };
-	const divergence = Math.max(mixRatio / referenceRatio, referenceRatio / mixRatio);
-	if (divergence > TRACKING_BAND)
-		return { status: "DIVERGED", reason: "REFERENCE_TRACKING_DIVERGED", message: "rule-mix ratio " + mixRatio.toFixed(2) + " and reference ratio " + referenceRatio.toFixed(2) + " differ " + divergence.toFixed(2) + "x (band " + TRACKING_BAND + "x)", ...verdict };
-	return { status: "OK", ...verdict };
-}
 
 /** Return the median only when at least five finite timings were observed. */
 export function medianMs(samples: readonly number[]): number {
@@ -802,22 +756,29 @@ function referenceSection(loaded: LoadedReference, sampleRefMs: Array<number | n
 	};
 }
 
-/** Tracking evidence for one stream; it is needed only when the scaled budget, not the base budget, lets the stream pass. */
-function streamTracking(measurements: readonly ConditionMeasurement[], field: "stream_ms" | "write_edit_ms", baseline: readonly TrackingRow[] | undefined, reference: ReferenceVerdict, totalMs: number, baseBudgetMs: number, manager?: ManagerReference): TrackingVerdict {
+/** Tracking evidence for one stream; it is needed whenever the base budget would reject the stream. */
+function streamTracking(measurements: readonly ConditionMeasurement[], field: "stream_ms" | "write_edit_ms", baseline: readonly TrackingRow[] | undefined, reference: ReferenceVerdict, totalMs: number, baseBudgetMs: number, manager?: ManagerReference, minimumBaselineMs?: number): TrackingVerdict {
 	const rows = measurements.flatMap(measurement => {
 		const ms = measurement[field];
 		// The layers have different cost models: manager never consumes sweep rows (nor vice versa).
 		return typeof ms === "number" && measurement.pattern_sha256 && (measurement.stream_mode === "manager") === Boolean(manager) ? [{ rule: measurement.rule, condition_index: measurement.condition_index, pattern_sha256: measurement.pattern_sha256, ms }] : [];
 	});
-	const needed = reference.status === "OK" && totalMs > baseBudgetMs && totalMs <= baseBudgetMs * reference.scale;
+	const needed = reference.status === "OK" && totalMs > baseBudgetMs;
 	const ratio = manager && reference.ref_now_ms !== null ? reference.ref_now_ms / manager.sweepMs : reference.ratio;
-	return judgeTracking(rows, manager?.baseline ?? baseline, ratio, needed);
+	return judgeTracking(rows, manager?.baseline ?? baseline, ratio, needed, minimumBaselineMs);
 }
 
 /** clamp(ratio, 1, REFERENCE_RATIO_CLAMP). A missing ratio keeps the base budget. */
 function clampedReferenceRatio(ratio: number | null | undefined): number {
 	if (typeof ratio !== "number" || !Number.isFinite(ratio)) return 1;
 	return Math.min(REFERENCE_RATIO_CLAMP, Math.max(1, ratio));
+}
+
+/** When unchanged rules verify the host slowdown, the larger of the reference and rule-mix ratios scales the
+ * budget; the mix is already checked against the reference by TRACKING_BAND. */
+function trackingBudgetScale(reference: ReferenceVerdict, tracking: TrackingVerdict): number {
+	if (tracking.status !== "OK" || tracking.mix_ratio === null || !Number.isFinite(tracking.mix_ratio)) return reference.scale;
+	return Math.max(reference.scale, clampedReferenceRatio(tracking.mix_ratio));
 }
 
 /** Timeouts are an unfinished measurement, not a named rule failure. A lint row or any other failure code is named. */
@@ -929,6 +890,8 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 	const sampleRef = referenceTimings.length ? referenceTimings.reduce((sum, value) => sum + value, 0) / referenceTimings.length : null;
 	const referenceReport = referenceSection(reference, [sampleRef]);
 	const after = loadavg();
+	const streamTrackingVerdict = streamTracking(measurements, "stream_ms", reference.baseline?.live, referenceReport, streamTotal, STREAM_BUDGET_MS);
+	const writeEditTrackingVerdict = streamTracking(measurements, "write_edit_ms", reference.baseline?.write_edit, referenceReport, writeEditTotal, WRITE_EDIT_STREAM_BUDGET_MS, undefined, MIN_WRITE_EDIT_TRACKING_BASELINE_MS);
 	const stream: StreamSection = {
 		complete: streamComplete,
 		file: streamFile,
@@ -936,11 +899,11 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 		chunk_bytes: 16,
 		deltas: Math.max(0, ...measurements.map(measurement => measurement.stream_deltas ?? 0)),
 		total_ms: streamTotal,
-		budget_ms: STREAM_BUDGET_MS * referenceReport.scale,
+		budget_ms: STREAM_BUDGET_MS * trackingBudgetScale(referenceReport, streamTrackingVerdict),
 		sample_total_ms: [streamTotal],
 		sample_load1: [before[0] ?? Number.NaN],
 		by_rule: byRule.sort((left, right) => right.ms - left.ms),
-		tracking: streamTracking(measurements, "stream_ms", reference.baseline?.live, referenceReport, streamTotal, STREAM_BUDGET_MS),
+		tracking: streamTrackingVerdict,
 	};
 	const writeEdit: StreamSection = {
 		complete: writeEditComplete,
@@ -949,11 +912,11 @@ async function runGateSample(rulesDir: string, streamFile: string, writeEditStre
 		chunk_bytes: 16,
 		deltas: writeEditByRule.length ? (measurements.find(measurement => measurement.write_edit_deltas !== undefined)?.write_edit_deltas ?? 0) : 0,
 		total_ms: writeEditTotal,
-		budget_ms: WRITE_EDIT_STREAM_BUDGET_MS * referenceReport.scale,
+		budget_ms: WRITE_EDIT_STREAM_BUDGET_MS * trackingBudgetScale(referenceReport, writeEditTrackingVerdict),
 		sample_total_ms: [writeEditTotal],
 		sample_load1: [before[0] ?? Number.NaN],
 		by_rule: writeEditByRule.sort((left, right) => right.ms - left.ms),
-		tracking: streamTracking(measurements, "write_edit_ms", reference.baseline?.write_edit, referenceReport, writeEditTotal, WRITE_EDIT_STREAM_BUDGET_MS),
+		tracking: writeEditTrackingVerdict,
 	};
 	return {
 		status: gateStatus(namedFailed, ruleFailed, referenceReport, stream, writeEdit),
@@ -1072,26 +1035,28 @@ function summarizeRepeatedReports(reports: readonly GateReport[], reference: Loa
 	const namedFailed = hasNamedFailure(first.lint_violations.length, measurements);
 	const ruleFailed = first.rules_loaded === 0 || !streamComplete || !writeEditComplete || first.lint_violations.length > 0 || measurements.some(measurement => measurement.status !== "MEASURED" || measurement.failures.length > 0);
 	const manager = first.engine.stream_model === "omp-manager" && referenceReport.status === "OK" &&
-		total_ms > STREAM_BUDGET_MS && total_ms <= STREAM_BUDGET_MS * referenceReport.scale ? loadManager() : undefined;
+		total_ms > STREAM_BUDGET_MS ? loadManager() : undefined;
+	const streamTrackingVerdict = streamTracking(measurements, "stream_ms", reference.baseline?.live, referenceReport, total_ms, STREAM_BUDGET_MS, manager);
+	const writeEditTrackingVerdict = streamTracking(measurements, "write_edit_ms", reference.baseline?.write_edit, referenceReport, write_edit_total_ms, WRITE_EDIT_STREAM_BUDGET_MS, undefined, MIN_WRITE_EDIT_TRACKING_BASELINE_MS);
 	const stream: StreamSection = {
 		...first.stream,
 		complete: streamComplete,
 		total_ms,
-		budget_ms: STREAM_BUDGET_MS * referenceReport.scale,
+		budget_ms: STREAM_BUDGET_MS * trackingBudgetScale(referenceReport, streamTrackingVerdict),
 		sample_total_ms,
 		sample_load1,
 		by_rule: streamByRule,
-		tracking: streamTracking(measurements, "stream_ms", reference.baseline?.live, referenceReport, total_ms, STREAM_BUDGET_MS, manager),
+		tracking: streamTrackingVerdict,
 	};
 	const writeEdit: StreamSection = {
 		...first.write_edit,
 		complete: writeEditComplete,
 		total_ms: write_edit_total_ms,
-		budget_ms: WRITE_EDIT_STREAM_BUDGET_MS * referenceReport.scale,
+		budget_ms: WRITE_EDIT_STREAM_BUDGET_MS * trackingBudgetScale(referenceReport, writeEditTrackingVerdict),
 		sample_total_ms: write_edit_sample_total_ms,
 		sample_load1: write_edit_sample_load1,
 		by_rule: writeEditByRule,
-		tracking: streamTracking(measurements, "write_edit_ms", reference.baseline?.write_edit, referenceReport, write_edit_total_ms, WRITE_EDIT_STREAM_BUDGET_MS),
+		tracking: writeEditTrackingVerdict,
 	};
 	return {
 		...first,

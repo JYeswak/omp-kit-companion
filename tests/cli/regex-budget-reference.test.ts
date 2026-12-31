@@ -78,6 +78,18 @@ test("REGEXREF1 seam: the heavy plant on a host with a slowed reference FAILs by
 	} finally { cleanup(fixture.dir); }
 }, fixtureDeadlineS(60) * 1000);
 
+test("REGEXREF1 seam: unchanged rules slower than the reference within the band scale by their own tracked slowdown", async () => {
+	const fixture = seamFixture(0);
+	try {
+		const report = await seamGate(fixture, 4, 5.5);
+		expect(report.stream.total_ms).toBeGreaterThan(STREAM_BUDGET_MS * report.reference.scale!);
+		expect(report.stream.total_ms).toBeLessThanOrEqual(report.stream.budget_ms);
+		expect(report.stream.tracking).toMatchObject({ status: "OK", mix_ratio: 5.5 });
+		expect(report.status).toBe("PASS");
+		expect(gateExitCode(report)).toBe(0);
+	} finally { cleanup(fixture.dir); }
+}, fixtureDeadlineS(60) * 1000);
+
 test("REGEXREF1 seam: unchanged rules at reference ratio 5 PASS the scaled budget with tracking OK where the absolute judge refuses", async () => {
 	const fixture = seamFixture(0);
 	try {

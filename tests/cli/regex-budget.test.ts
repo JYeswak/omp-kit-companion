@@ -632,6 +632,7 @@ test("REGEXREF1 tracking guard: a reference that stops tracking the unchanged ru
 	expect(judgeTracking(planted, baseline, 4, true)).toMatchObject({ status: "OK", mix_ratio: 4, matched_conditions: 2 });
 	expect(judgeTracking(tracked, undefined, 4, true)).toMatchObject({ status: "UNVERIFIED", reason: "REFERENCE_TRACKING_UNVERIFIED" });
 	expect(judgeTracking([{ ...baseline[1]!, ms: 240 }], baseline, 4, true)).toMatchObject({ status: "UNVERIFIED", matched_baseline_ms: 60 });
+	expect(judgeTracking([{ ...baseline[1]!, ms: 240 }], baseline, 4, true, 50)).toMatchObject({ status: "OK", matched_baseline_ms: 60 });
 	expect(judgeTracking(tracked, baseline, null, true).status).toBe("UNVERIFIED");
 });
 
