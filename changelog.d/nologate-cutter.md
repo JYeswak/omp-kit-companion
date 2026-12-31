@@ -1,0 +1,1 @@
+- The release cutter reports a legacy installed heavy's numeric `LOAD1` deferral once on stderr and continues, while disk, unknown, mixed and other non-zero admission probe failures still stop the cut.
