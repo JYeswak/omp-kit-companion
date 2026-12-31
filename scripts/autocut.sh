@@ -529,7 +529,7 @@ if [ -z "${AUTOCUT_RELEASE_LOCAL:-}" ]; then
 	git -C "$cut_root" switch -q -C main "$source_sha" || die "cannot check out $source_sha in the cut clone"
 fi
 run_cut() (
-	export TMPDIR="$WORK" OMP_KIT_RELEASE_DEFER_ADVANCE=1 OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha"
+	export TMPDIR="$WORK" OMP_KIT_RELEASE_DEFER_ADVANCE=1 OMP_KIT_RELEASE_EXPECTED_SOURCE="$source_sha" OMP_KIT_RELEASE_ROUTE=autocut OMP_KIT_RELEASE_ACTOR="${AGENT_NAME:-unknown}"
 	[ -z "$hotfix" ] || set -- "$@" --hotfix-decision "$hotfix"
 	if [ -n "${AUTOCUT_RELEASE_LOCAL:-}" ]; then
 		# shellcheck disable=SC2086 # fixture command may carry its interpreter
