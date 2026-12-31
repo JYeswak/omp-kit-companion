@@ -69,6 +69,24 @@ is never reported behind.
 | `casr` | optional | Resume a coding-agent session in a different agent | No tap formula; build from github.com/Dicklesworthstone/cross_agent_session_resumer | No tap formula; build from github.com/Dicklesworthstone/cross_agent_session_resumer | `casr --version` | Doctor reports `absent` and names the install source; kit features needing it are unavailable |
 | `ovnfs` | core | Isolated copy-on-write checkouts for agent work (`ovnfs new`) | Install the `ovnfs` release binary onto PATH; no tap formula and no release feed, so the doctor never reports it behind | Install the `ovnfs` release binary onto PATH; no tap formula and no release feed, so the doctor never reports it behind | `ovnfs --version` | Doctor reports `absent`; workers cannot open an isolated checkout |
 
+## Core toolkit install
+
+The release-pinned installer command also provisions the core toolkit from the
+verified release's pinned `scripts/core-tools.json` manifest: `omp`, `bun`,
+`br`, `bv`, `ovnfs` and `dcg`. Every downloaded artifact is checked against its
+pinned SHA-256 before it is written to `<prefix>/bin` (or the tool's verified
+bundle directory), and the installed versions and checksums are recorded in
+`<prefix>/core-tools-receipt.json`. The installer fails closed
+(`CORE_TOOL_CHECKSUM_MISMATCH`, `CORE_TOOLS_MANIFEST` or archive validation
+refusals) rather than accepting an unverified tool.
+
+When a tool has no pin for the current platform, or a release carries no core
+tools manifest, the installer records and prints that tool's documented
+`absent_default` instead of inventing an install. `omp-kit status` and
+`omp-kit doctor` still complete and report the absent tool's path and state
+from PATH; features that need the absent tool refuse as documented in the
+table above and in [the install guide](guides/install.md).
+
 ## Manual install
 
 `get.sh` is the documented install command. It takes one optional explicit

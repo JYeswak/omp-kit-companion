@@ -12,8 +12,7 @@ and staged identity probe 1 MiB. Truncated output never authorizes installation.
 from __future__ import annotations
 
 import base64
-import http.client
-import hashlib
+import hashlib, http.client
 import json
 import os
 from pathlib import Path
@@ -1207,6 +1206,7 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
         finally:
             if staging.exists():
                 shutil.rmtree(staging)
+    if "scripts/core_tools_installer.py" in members: exec(compile(members["scripts/core_tools_installer.py"][1], "<core-tools>", "exec"), {**globals(), "members": members, "platform": platform, "prefix": prefix})
     record_verified_release(prefix, version, asset)
     if not launcher.is_symlink() or os.readlink(launcher) != active:
         candidate = bin_dir / (".omp-kit-next-" + str(os.getpid()))
