@@ -67,7 +67,10 @@ if [ -z "${BASH_VERSION:-}" ] || (set -o | grep -q '^posix[[:space:]]*on'); then
 	exit 2
 fi
 set -euo pipefail
-
+if [ -z "${OMP_KIT_RELEASE_ROUTE:-}" ]; then
+	if [ -n "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then OMP_KIT_RELEASE_ROUTE=copied; else OMP_KIT_RELEASE_ROUTE=direct; fi
+fi
+export OMP_KIT_RELEASE_ROUTE
 # RELSCRIPTCOPY1 (ompkit-1ra0d.187): a landing that edits this file while a release runs used to kill
 # the running release with a bash syntax error, because bash reads this file incrementally. Copy the
 # runner and its supervisor into the caller's owned scratch, then use the supervisor's runner mode so
@@ -85,7 +88,6 @@ if [ -z "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then
 	fi
 fi
 unset _rlc_dir _rlc_copy _rlc_helper || true
-
 REPO="${OMP_KIT_REPO:-JYeswak/omp-kit-companion}"
 # Read-only probe exercises the same bootstrap as an actual cut, before any mutation.
 if [ "${1:-}" = --check-env ]; then
@@ -98,7 +100,6 @@ NOTARY_PROFILE="${OMP_KIT_NOTARY_PROFILE:-omp-kit-notary}"
 KEYCHAIN="${OMP_KIT_SIGNING_KEYCHAIN:-$HOME/Library/Keychains/uds-signing.keychain-db}"
 KEYCHAIN_PASSWORD="${OMP_KIT_SIGNING_KEYCHAIN_PASSWORD:-$HOME/.config/uds/signing-keychain.pw}"
 INSTALL_PREFIX="${OMP_KIT_INSTALL_PREFIX:-$HOME/.local/opt/omp-kit}"
-
 # Only explicit caller-owned bookkeeping prepares files in the caller's checkout, even if install refuses.
 ADVANCE_PENDING=0
 advance_after_refusal() {
@@ -165,13 +166,11 @@ release_cutter_lock_acquire() { # DIR PID SEAT VERSION SOURCE
 	export OMP_KIT_RELEASE_CUTTER_HELD="$_lock"
 	return 0
 }
-
 release_cutter_lock_release() { # DIR
 	[ -n "${1:-}" ] || return 0
 	/bin/rm -f "$1/owner" 2>/dev/null || true
 	/bin/rmdir "$1" 2>/dev/null || echo "release-local: WARNING: could not remove the release cutter lease at $1; a later cutter reclaims it when this pid is dead" >&2
 }
-
 DRY_RUN=0
 ADVANCE_ONLY=0
 PREPARE_ONLY=0
@@ -254,7 +253,6 @@ fi
 if [ -z "${TMPDIR:-}" ] || [ ! -d "$TMPDIR" ]; then die "export TMPDIR to an owned scratch directory first"; fi # tempsafe: requires the caller's owned scratch, creates nothing
 # ONECUTTER1 (ompkit-fl3o9): the one machine-wide cutter lease lives in kitlib-tmp.sh (sourced below,
 # before acquisition) so the copied release runner stays self-contained.
-
 # Cancel safety: every external step runs bounded, with stdin from /dev/null, as a waited background child that
 # the exit work kills; the keychain re-locks and the build tree is removed on every exit path. kitlib owns the
 # EXIT/HUP/INT/TERM traps: the build tree is its owned dir and cleanup runs first, as kitlib atexit work.
@@ -269,6 +267,7 @@ CHILD=''
 PACKAGE_PENDING=0
 UNLOCKED=0
 STARTED=$(date +%s)
+CUT_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 STAGE_LOG="$WORK/stages"
 : >"$STAGE_LOG"
 if [ -n "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then
@@ -301,7 +300,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-
 prefix, work, archive = map(Path, sys.argv[1:])
 kit = (prefix / "bin" / "omp-kit").resolve(strict=True)
 release = kit.parents[1]
@@ -420,7 +418,6 @@ for sha, paths in rewrites.items():
     print(f"Supersedes: {sha} by {bead}: release metadata ({scope})")
 ' "$ROOT" "$@"
 }
-
 # Only the installed admission member needs an out-of-lock prepared record.
 # Other commit members continue to judge inline in repositories without it.
 release_commit_preflight() {
@@ -430,7 +427,6 @@ release_commit_preflight() {
 	[ -x "$hooks/hooks.d/commit-msg/55-omp-kit-commit-gate" ] || return 0
 	(cd "$ROOT" && bounded 900 sh scripts/commit-preflight.sh --message "$message" --files "$@")
 }
-
 # Reconcile only the updater's narrowly classified false PARTIALs: live-browser state, or the kit's own live writers.
 # Genuine failed tests or foreign operator writes remain blocking failures.
 #
@@ -656,7 +652,6 @@ install_release() {
 	say "installed $VERSION; every profile link aligned"
 	if [ -n "$manifest_findings" ]; then say "INSTALLED_WITH_FINDINGS: $manifest_findings"; fi
 }
-
 # RELEASEPREP1: one owned private exact-stage handoff. Prepare writes unsigned packages, release notes and both rule
 # proofs beside their identity digests. The cutter consumes those bytes only after hosted qualification is green
 # and every identity and digest still matches.
@@ -725,7 +720,6 @@ doc = {"schema_version": 1, "source_sha": source, "source_tree": tree, "version"
 (handoff / "identity.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n")
 PY
 }
-
 # Shared with the normal post-push readback. Recovery checks before rebuilding
 # and again immediately before creating a draft, so a moved tag never gets assets.
 verify_release_tag() {
@@ -733,7 +727,6 @@ verify_release_tag() {
 	{ [ "$(jq -r .object.type "$WORK/tag.json")" = commit ] && [ "$(jq -r .object.sha "$WORK/tag.json")" = "$SOURCE" ]; } ||
 		die "remote v$VERSION does not name $SOURCE"
 }
-
 # ------------------------------------------------------------------------------------ DRAFTRESUME1 (ompkit-00wac) helpers
 # DRAFTRESUME1: the signed bytes a draft is built from must outlive the run that made them, so an interrupted
 # upload is completed by uploading only the missing assets instead of rebuilding. v0.2.200 stranded as a
@@ -763,7 +756,6 @@ draft_source_check() {
 		"$VERSION" "$1" "$2"
 	return 1
 }
-
 # PLAN <draft.json> <checkpoint-dir>: one line per expected asset naming the action, or a named refusal.
 #   skip <name>    the draft already holds these exact bytes (digest matches the checkpoint)
 #   upload <name>  the draft does not hold it and the checkpoint does
@@ -806,7 +798,6 @@ for name in names:
 PY
 }
 # ------------------------------------------------------------------------------------ end DRAFTRESUME1 helpers
-
 # ---------------------------------------------------------------------------------------------- 1. preflight
 # Advance-only bypasses all prepare/build/sign/publish/verify/install stages.
 if [ "$ADVANCE_ONLY" = 0 ]; then
@@ -927,7 +918,6 @@ MODE="$(bounded 30 sh "$ROOT/scripts/release-preflight.sh" signing "$ROOT" "$SOU
 bounded 30 sh "$ROOT/scripts/release-preflight.sh" attestation "$ROOT" "$SOURCE" "$VERSION" "$ROOT" ||
 	die "source release.yml has no attest-local job (LOCAL-RELEASE-V1)"
 say "source $SOURCE (origin/main $MAIN) version $VERSION base $BASE_TAG mode $MODE"
-
 stage source
 SRC="$WORK/src"
 mkdir -p "$SRC" "$WORK/tmp" "$WORK/build"
@@ -950,7 +940,6 @@ substep verdict.signing-preflight
 if [ "${PREPARE_ONLY:-0}" = 1 ]; then
 	say "prepare-only: skipping the signing preflight and the keychain; a stage never unlocks the signing keychain"
 else
-
 [ -f "$KEYCHAIN" ] || die "signing keychain $KEYCHAIN not found"
 # The password is read in-process by devid_release.py and never reaches argv, stdout or a log.
 bounded 60 python3 "$ROOT/scripts/devid_release.py" keychain-unlock --keychain "$KEYCHAIN" --password-file "$KEYCHAIN_PASSWORD" >/dev/null ||
@@ -981,7 +970,6 @@ bounded 120 xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" --keyc
 say "identity $SHA1 ($AUTHORITY); notary profile $NOTARY_PROFILE proven"
 substep ''
 fi
-
 # -------------------------------------------------------------------------------------------------- 2. build
 stage build
 if [ -n "${HANDOFF_DIR:-}" ] && [ "${PREPARE_ONLY:-0}" = 0 ]; then
@@ -1035,7 +1023,6 @@ for platform in "${SHIP[@]}"; do
 		--platform "$platform" --archive-dir "$WORK/build/$platform" >/dev/null || die "$platform archive differs from its index entry"
 	check_packaged_config "$WORK/build/$platform/omp-kit-v$VERSION-$platform.tar.gz"
 done
-
 if [ "$PREPARE_ONLY" = 1 ]; then
 	stage prepare-handoff
 	(cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" ${history_args[@]+"${history_args[@]}"} \
@@ -1051,7 +1038,6 @@ if [ "$PREPARE_ONLY" = 1 ]; then
 	say "prepared unsigned handoff at $HANDOFF_DIR (hosted qualification $CI_STATE); stopping before sign, tag, draft and install"
 	exit 0
 fi
-
 # --------------------------------------------------------------------------------------------------- 3. sign
 stage sign
 DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
@@ -1098,7 +1084,6 @@ cmp -s "$WORK/out/release-index.json" "$WORK/out/release-index.verified.json" ||
 say "verified: $(jq -c '.signed' "$WORK/verify.json")"
 security lock-keychain "$KEYCHAIN" </dev/null || echo "release-local: WARNING: could not re-lock $KEYCHAIN" >&2
 UNLOCKED=0
-
 # ----------------------------------------------------------------------------------------------- 4. checksum
 stage checksum
 DIST="$WORK/dist"
@@ -1117,7 +1102,6 @@ if [ "${USED_HANDOFF:-0}" != 1 ]; then
 (cd "$ROOT" && bounded 300 sh "$SRC/scripts/release-notes.sh" source --base-tag "$BASE_TAG" --head "$SOURCE" --version "$VERSION" ${history_args[@]+"${history_args[@]}"} \
 	--output "$WORK/release-notes.md") || die "release-notes.sh source failed"
 fi
-
 # ----------------------------------------------------------------- 4b. rule gate
 # The kit-update postcheck runs this same ttsr coverage gate and bundled selftest
 # against the installed pack. Refuse here, before the tag, in both dry-run and
@@ -1131,7 +1115,6 @@ fi
 [ "$(jq -er '.status' "$WORK/rule-gate.json")" = PASS ] ||
 	die "ttsr coverage gate FAIL on the release source: $(jq -c '.failures' "$WORK/rule-gate.json")"
 say "rule gate PASS: $(jq -c '.counts' "$WORK/rule-gate.json")"
-
 if [ "${USED_HANDOFF:-0}" != 1 ]; then
 bounded 600 bun "$SRC/scripts/ttsr-harness.ts" --selftest >"$WORK/rule-selftest.stdout" 2>"$WORK/rule-selftest.stderr" ||
 	die "ttsr-harness --selftest failed on the release source; refusing release (see $WORK/rule-selftest.stderr)"
@@ -1139,7 +1122,6 @@ fi
 say "rule selftest PASS"
 # End the resume skip: receipt() and the dry run below run on every path.
 fi
-
 receipt() {
 	local phase=$1 url=${2:-} run_id=${3:-}
 	stage ''
@@ -1166,7 +1148,6 @@ open(out, "w", encoding="utf-8").write(text)
 print(text, end="")
 PY
 }
-
 if [ "$DRY_RUN" = 1 ]; then
 	# shellcheck disable=SC2012 # display-only listing of dist filenames
 	say "dry run: would tag v$VERSION -> $SOURCE, draft with $(ls "$DIST" | tr '\n' ' '), dispatch release.yml mode=local-attest at v$VERSION"
@@ -1187,7 +1168,6 @@ if [ "$repro_rc" != 0 ] || [ "$repro_result" != IDENTICAL ]; then
 fi
 say "repro check IDENTICAL on studio,contabo-3"
 fi # normal release preparation
-
 # NEXTVERRACE1 (ompkit-9xe2j): the advance's commit gate outlasts the conveyor's landing interval, so hosted main is usually
 # newer than the advance's parent by now. scripts/next-version-advance.sh re-parents the advance onto the new tip when
 # every commit since its parent is disjoint from the advance's paths, and refuses MAIN_MOVED on any overlap. It is read
@@ -1203,7 +1183,6 @@ next_version_reparent_if_moved() {
 	. "$helper" || die "cannot load $helper; retry: $resume"
 	next_version_reparent
 }
-
 # NEXTVER1 (ompkit-2rlnr): the advance reads hosted main back before it reports success, and prints the one line the
 # publish receipt parses: the commit that carries the advance marker, with both package fields at the next version.
 report_next_version_on_main() {
@@ -1218,7 +1197,6 @@ report_next_version_on_main() {
 	fi
 	printf 'NEXT_VERSION_ON_MAIN: v%s next=%s sha=%s\n' "$VERSION" "$next" "$sha"
 }
-
 # NEXTVERAUTO1 (ompkit-e9b76): a hosted-main advance run is never published by a plain push. Its commit is produced a
 # second time by an independent --advance-only --caller-commit-next-version run in a disposable clone of hosted main
 # at the advance's own parent (ADVANCERACE1, ompkit-4ym6p), and the two diffs must hash equal (the reproduction is
@@ -1322,7 +1300,6 @@ print((((doc.get("data") or {}).get("pr") or {}).get("url") or ""))' "$WORK/adva
 	printf 'NEXT_VERSION_PR_PENDING %s\n' "$pr_url"
 	exit 3
 }
-
 # NEXTVERSION1 (ompkit-d8qic; Maven release:prepare "prepare for next development iteration"): after vVERSION is
 # public, shared main moves to the next patch in one commit that also promotes the vVERSION CHANGELOG section and
 # stamps README's release line to vVERSION (the latest published release), so the next cut tags an already-green
@@ -1506,7 +1483,6 @@ Agent: $agent" >"$message"
 	git -C "$ROOT" merge-base --is-ancestor "$NEXT_SHA" refs/remotes/origin/main || die "next-version commit $NEXT_SHA is not on origin/main"
 	say "next version $next committed to main: $NEXT_SHA"
 }
-
 # Retry a non-fast-forward from current hosted main, not around its hooks.
 advance_from_hosted_main() {
 	local origin runner attempt clone rc
@@ -1533,7 +1509,6 @@ advance_from_hosted_main() {
 	done
 	die "could not advance v$VERSION after three fresh-main attempts"
 }
-
 # ADVANCEONLY1: publication admission is read-only until every required asset and
 # archive attestation is present. The normal release's consumer verification is
 # deliberately not repeated here; this entrypoint changes only next-version metadata.
@@ -1766,7 +1741,6 @@ DARWIN="omp-kit-v$VERSION-darwin-arm64-none.tar.gz"
 NOTARY_ID=''
 say "resumed v$VERSION from its draft: tag -> $SOURCE, draft assets verify as the signed bytes"
 fi
-
 # VERSIONSRC1 (ompkit-fp72.135.1.14): the tagged source must state the
 # release version in package.json; a mismatch refuses the tag, never a
 # silent mislabel.
@@ -1796,7 +1770,6 @@ bounded 300 git -C "$ROOT" fetch --quiet origin "tag" "v$VERSION" ||
 	die "tag published but local launch-check tag fetch failed"
 if [ "${RESUME_FROM_TAG:-0}" = 1 ]; then say "adopted v$VERSION -> $SOURCE (existing tag unchanged)"
 else say "tagged v$VERSION -> $SOURCE"; fi
-
 # --------------------------------------------------------------------------------------------------- 6. draft
 stage draft
 substep draft.create-and-upload
@@ -1887,10 +1860,35 @@ while :; do
 	sleep 3
 done
 substep attest.log-download
-bounded 5 gh run view "$RUN_ID" --repo "$REPO" --job "$ATTEST_JOB_ID" --log >"$WORK/attest.log" || true
+# The existing bounded readback also captures the optional hosted publication timestamp; both misses are ignored.
+bounded 5 sh -c '
+	gh run view "$1" --repo "$2" --job "$3" --log >"$4" 2>/dev/null || true
+	gh release view "v$5" --repo "$2" --json tagName,isDraft,publishedAt >"$6" 2>/dev/null || true
+' sh "$RUN_ID" "$REPO" "$ATTEST_JOB_ID" "$WORK/attest.log" "$VERSION" "$WORK/publication.json" || true
 grep -E 'CONSUMER_VERIFY=|PUBLISHED ' "$WORK/attest.log" | sed 's/^.*\(CONSUMER_VERIFY=\|PUBLISHED \)/\1/' || true
 substep ''
-
+# RELEASERECORD1: the common post-attest publication seam. The durable row is appended before verification,
+# activation, advance or wake can fail; the Board sender is detached and a record failure is reported separately.
+record_rc=0
+record_route="${OMP_KIT_RELEASE_ROUTE:-}"
+case "$record_route" in
+	autocut|direct|copied) ;;
+	*) if [ -n "${OMP_KIT_RELEASE_LOCAL_COPIED:-}" ]; then record_route=copied; else record_route=direct; fi ;;
+esac
+record_actor="${OMP_KIT_RELEASE_ACTOR:-${AGENT_NAME:-unknown}}"; [[ "$record_actor" =~ ^[A-Za-z][A-Za-z0-9-]{0,31}$ ]] || record_actor=unknown
+record_controller=''; if [ -f "${BASH_SOURCE[0]:-}" ]; then record_controller="$(shasum -a 256 "${BASH_SOURCE[0]}" 2>/dev/null | awk '{print $1}')" || record_controller=''; fi; [[ "$record_controller" =~ ^[0-9a-f]{64}$ ]] || record_controller=unknown
+record_published_at=''
+record_release_view=''
+[ ! -f "$WORK/publication.json" ] || record_release_view=$(cat "$WORK/publication.json" 2>/dev/null || true)
+if printf '%s' "$record_release_view" | jq -e --arg tag "v$VERSION" '.tagName == $tag and .isDraft == false and (.publishedAt | type) == "string" and (.publishedAt | fromdateiso8601) > 0' >/dev/null 2>&1; then record_published_at=$(printf '%s' "$record_release_view" | jq -r .publishedAt); fi
+record_root="${ROOT:-}"; record_log=''
+if [ -n "$record_root" ]; then record_log=$(git -C "$record_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true); if [ -n "$record_log" ]; then record_log="$record_log/omp-kit/autocut.log"; else record_log="$record_root/.git/omp-kit/autocut.log"; fi; fi
+record_payload=$(jq -cn --arg repo "$REPO" --arg version "$VERSION" --arg source "$SOURCE" --arg actor "$record_actor" --arg route "$record_route" --arg controller "$record_controller" --arg cut_start "${CUT_STARTED_AT:-}" --arg published "$record_published_at" \
+	'{repo:$repo, version:$version, source:$source, actor:$actor, route:$route, controller_sha256:$controller, cut_start:$cut_start, published_at:($published | if . == "" then null else . end)}') || record_payload=''
+if [ -n "$record_root" ]; then
+	if [ -n "$record_payload" ]; then OMP_KIT_RELEASE_RECORD_JSON="$record_payload" bounded 5 python3 -B "$record_root/scripts/release-verdict-start.py" --release-publish-record "$record_root" "$record_log" || record_rc=$?; else record_rc=2; fi
+	[ "$record_rc" = 0 ] || printf 'release-local: PUBLISH_RECORD_FAILED: helper exited %s (publish outcome unchanged)\n' "$record_rc" >&2
+fi
 # -------------------------------------------------------------------------------------------------- 8. verify
 stage verify
 PUB="$WORK/public"
