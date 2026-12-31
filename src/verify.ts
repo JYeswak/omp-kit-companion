@@ -196,6 +196,7 @@ export interface Box { index: number; item: number; letter: string | null; check
 export interface BoxReplay {
 	index: number; letter: string | null; command: string | null; expected: string | null;
 	rc: number | null; pass: boolean | null; detail: string;
+	deferred?: boolean; // LIVEREADBACKNOTRUN1: rc 77 NOT_RUN refusal deferred to its authorized executor, not failed
 	output?: { path: string; bytes: number; complete: boolean };
 	/** SELFREPLAYGATE1: sha256 of the box's raw stdout followed by stderr; absent when the box did not run. */
 	outputSha256?: string;
@@ -210,7 +211,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "LABEL_IS_AUTHOR" | "PARENT_IS_AUTHOR" | "ACTOR_IS_AUTHOR" | "SESSION_IS_AUTHOR" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "NOT_ALLOWLISTED" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "WITNESS_UNJUDGED" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "LABEL_IS_AUTHOR" | "PARENT_IS_AUTHOR" | "ACTOR_IS_AUTHOR" | "SESSION_IS_AUTHOR" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "NOT_ALLOWLISTED" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "WITNESS_UNJUDGED" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "NOT_RUN" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -2280,18 +2281,28 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 			return { ...refuse("ENVIRONMENT", `${tag(box)} ${detail}`), replays };
 		}
 		const out = text(r.stdout) + text(r.stderr);
+		const outputSha256 = createHash("sha256").update(r.stdout).update(r.stderr).digest("hex");
+		const notRun = r.rc === 77 ? out.split(/\r?\n/).find(line => /\bNOT_RUN\b/.test(line))?.trim() ?? null : null;
+		if (notRun !== null) {
+			const detail = `DEFERRED NOT_RUN: ${notRun}`;
+			replays.push({ index: box.index, letter: box.letter, command, expected, rc: r.rc, pass: null, detail, outputSha256, deferred: true });
+			log.push(`${tag(box)} DEFERRED ${command} -> ${detail}; rc ${r.rc}; output_sha256 ${outputSha256} (${Date.now() - started} ms)`);
+			continue;
+		}
 		const v = judgeReplay(expected, r, out, command, input.repo);
 		const excerpt = v.pass ? "" : childExcerpt(r.rc, r.timed_out, out);
-		const outputSha256 = createHash("sha256").update(r.stdout).update(r.stderr).digest("hex");
 		replays.push({ index: box.index, letter: box.letter, command, expected, rc: r.rc, pass: v.pass, detail: v.detail + excerpt, outputSha256 });
 		log.push(`${tag(box)} ${v.pass ? "PASS" : "FAIL"} ${command} -> ${v.detail}; rc ${r.rc}; output_sha256 ${outputSha256}${excerpt} (${Date.now() - started} ms)${r.timed_out ? " TIMEOUT" : ""}`);
 	}
 	const failed = replays.filter(r => r.pass === false);
+	const deferred = replays.filter(r => r.deferred === true);
 	const family = input.family ?? "unknown (set --family)";
 	if (failed.length > 0) {
 		acts.push(direct
 			? ["br", "comments", "add", parent.id, `REWORK ${parent.id}: live readback failed ${failed.map(f => `${tag(f)} ${f.detail}`).join("; ")}\n${log.join("\n")}`, "--actor", input.actor]
 			: ["br", "reopen", parent.id, "--reason", `REWORK ${parent.id}: live readback ${child.id} failed ${failed.map(f => `${tag(f)} ${f.detail}`).join("; ")}\n${log.join("\n")}`, "--actor", input.actor]);
+	} else if (deferred.length > 0) {
+		acts.push(["br", "comments", "add", child.id, `DEFERRED ${parent.id}: live readback ${child.id} deferred ${deferred.map(f => `${tag(f)} \`${f.command}\`: ${f.detail}`).join("; ")}\n${log.join("\n")}`, "--actor", input.actor]);
 	} else {
 		if (isUiLabelList(child.labels)) {
 			const design = await checkTrackerDesignClose(input.repo, child.id, { cwd: trackerCwd, env });
@@ -2308,25 +2319,23 @@ async function readbackInTracker(input: LiveReadbackInput, bound: LiveTracker): 
 		else acts.push(["br", "gate", "report", child.id, "--gate", MIN_REVIEWERS_GATE, "--provider", `reviewer:${input.actor}`, "--status", "pass", "--to", "closed", "--actor", input.actor]);
 		acts.push(["br", "close", child.id, "--reason", `live readback of ${parent.id} by ${input.actor} (family: ${family}) on the installed kit: ${replays.map(r => `${tag(r)} ${r.command} -> ${r.detail}`).join("; ")}`, "--transition-comment", `CLOSED ${child.id} by ${input.actor} (family: ${family})${lesson === null ? "" : `\n${lesson}`}\n${log.join("\n")}`, "--actor", input.actor]);
 	}
-	const code: VerifyResult["code"] = input.dryRun ? "DRY_RUN" : failed.length > 0 ? "REWORK" : "CLOSED";
+	const code: VerifyResult["code"] = input.dryRun ? "DRY_RUN" : failed.length > 0 ? "REWORK" : deferred.length > 0 ? "NOT_RUN" : "CLOSED";
 	if (input.dryRun) return { ok: failed.length === 0, code, bead: input.bead, export: "installed", replays, log: log.join("\n"), acts };
-	return await finishReadbackClose({ env, trackerCwd, childId: child.id, childCreatedAt: child.createdAt ?? null, bead: input.bead, actor: input.actor, code, failed: failed.length > 0, replays, log, preparedLesson, lesson, acts, gate: MIN_REVIEWERS_GATE }, permit => executeActs(acts, trackerCwd, env, failed.length > 0 ? undefined : { bead: child, actor: input.actor }, permit), recordCloseLesson);
+	const settled = failed.length > 0 || deferred.length > 0;
+	return await finishReadbackClose({ env, trackerCwd, childId: child.id, childCreatedAt: child.createdAt ?? null, bead: input.bead, actor: input.actor, code, failed: settled, replays, log, preparedLesson, lesson, acts, gate: MIN_REVIEWERS_GATE }, permit => executeActs(acts, trackerCwd, env, settled ? undefined : { bead: child, actor: input.actor }, permit), recordCloseLesson);
 }
 
 /** Open LIVEREADBACK targets across the configured fleet (or just the given repository when it is not in the fleet). */
 export async function discoverLiveReadbacks(input: Omit<LiveReadbackInput, "bead">): Promise<{ ok: boolean; fleet: boolean; targets: FleetLiveReadbackTarget[]; log: string }> {
 	return discoverFleetLiveReadbacks(input, bindLiveTracker);
 }
-
 /** `omp-kit verify --live-readback --all` (CLOSEPASS1 [c]): liveReadback over every open LIVEREADBACK child, in id order, across the allowlisted fleet. */
 export async function liveReadbackAll(input: Omit<LiveReadbackInput, "bead">): Promise<{ ok: boolean; visited: string[]; results: VerifyResult[]; log: string }> {
 	return runFleetLiveReadback(input, { bind: bindLiveTracker, visit: readbackInTracker });
 }
-
 export function verifyProject(flag: unknown): string { return resolve(typeof flag === "string" && flag.trim() ? flag : process.cwd()); }
 
 const MIGRATION_LIMIT = 5_000;
-
 // F04 (ompkit-tz1p6[b]): historical diagnostics and explicit owner dispositions
 // are obligations of these specific boxes, not general rules about a command's rc.
 // Match the inventory's original command and outcome so replacing an obligation
@@ -2340,7 +2349,6 @@ const MIGRATION_ROWS: Readonly<Partial<Record<string, { letter: string; command:
 	"ompkit-au2e6.7.6": { letter: "b", command: /^python3 tests\/observe\/heldout_gate\.py .+ --mutant count-every-retry(?:\s|$)/, output: /^heldout: REJECT commit-refusals regression\b/, reason: "owner disposition: establish the heldout mutant's intended rc" },
 	"ompkit-fp72.135.3.16": { letter: "b", command: /^omp-kit preflight close\b/, output: /^five close findings\b/, reason: "owner disposition: establish the preflight fixture's intended rc" },
 };
-
 function grepAbsence(command: string): boolean {
 	// A single-input grep -c must be the last stage of a simple pipeline.
 	// A list, conditional, negation, or later stage may give a different status.
@@ -2358,7 +2366,6 @@ function grepAbsence(command: string): boolean {
 	return name?.text === "grep" && mode?.text === "-c" && !!pattern?.text
 		&& !pattern.text.startsWith("-") && files.length <= 1 && files.every(file => !file.text.startsWith("-"));
 }
-
 function migrationReason(bead: string, box: Box): string | null {
 	const command = commandOf(box.body);
 	const expected = expectedOf(box.body);
@@ -2376,17 +2383,14 @@ function migrationReason(bead: string, box: Box): string | null {
 		return "grep -c prints 0 and exits 1 when no lines match";
 	return null;
 }
-
 type MigrationItem = { bead: string; box: string; repo: string; reason: string };
 type MigrationIssue = { id: string; status: string; acceptance_criteria?: string | null };
-
 function migrationIssue(value: unknown): value is MigrationIssue {
 	return !!value && typeof value === "object"
 		&& "id" in value && typeof value.id === "string" && !!value.id
 		&& "status" in value && typeof value.status === "string"
 		&& (!("acceptance_criteria" in value) || value.acceptance_criteria === null || typeof value.acceptance_criteria === "string");
 }
-
 function migrationIssues(value: unknown): MigrationIssue[] | null {
 	if (Array.isArray(value)) return value.length < MIGRATION_LIMIT && value.every(migrationIssue) ? value : null;
 	if (!value || typeof value !== "object" || !("issues" in value) || !Array.isArray(value.issues)
@@ -2394,7 +2398,6 @@ function migrationIssues(value: unknown): MigrationIssue[] | null {
 		|| !("total" in value) || value.total !== value.issues.length || !value.issues.every(migrationIssue)) return null;
 	return value.issues;
 }
-
 /** Static F04 inventory: no acceptance command or tracker write is ever issued here. */
 /** `verify sweep`: classify EVERY acceptance box of every in-review bead. Verification is exhaustive rather
  * than sampled (ompkit-verify-sweep-dtwaa): a sampled pass found two undecidable boxes in five beads, and the
@@ -2407,7 +2410,6 @@ export interface SweepBoxRow {
 	kind: "DECIDABLE" | "UNPARSEABLE" | "PENDING_LIVE";
 	reason: string;
 }
-
 export interface SweepSummary {
 	beads: number;
 	boxes: number;
@@ -2417,7 +2419,6 @@ export interface SweepSummary {
 	no_boxes: string[];
 	findings: SweepBoxRow[];
 }
-
 export async function verifySweep(trackers: readonly string[]): Promise<
 	{ ok: true; summary: SweepSummary } | { ok: false; database: string; reason: string }
 > {
@@ -2466,7 +2467,6 @@ export async function verifySweep(trackers: readonly string[]): Promise<
 	}
 	return { ok: true, summary };
 }
-
 export async function verifyMigrationCount(trackers: readonly string[]): Promise<
 	{ ok: true; items: MigrationItem[] } | { ok: false; database: string; reason: string }
 > {

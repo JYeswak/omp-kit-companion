@@ -6019,7 +6019,7 @@ registerCommandHandler("verify", async request => {
 		}
 		if (!request.argument) return refusal("MISSING_ARGUMENT", "A LIVEREADBACK bead id is required", "Use omp-kit verify CHILD --live-readback, or --live-readback --all.");
 		const live = await liveReadback({ bead: request.argument, repo, trackerRepo, actor, family, lesson, dryRun, ...(lessonClass === undefined ? {} : { lessonClass }), ...(lessonTarget === undefined ? {} : { lessonTarget }) });
-		return { code: live.code === "CLOSED" || live.code === "DRY_RUN" ? 0 : live.code === "REWORK" ? 1 : 2, data: { overall: live.code, bead: live.bead, export: live.export, replays: live.replays, acts: live.acts, log: live.log, ...(live.rollback === undefined ? {} : { rollback: live.rollback }) }, verification: live.code === "DRY_RUN" || live.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
+		return { code: live.code === "CLOSED" || live.code === "DRY_RUN" ? 0 : live.code === "REWORK" ? 1 : live.code === "NOT_RUN" ? EXIT_CODES.not_run : 2, data: { overall: live.code, bead: live.bead, export: live.export, replays: live.replays, acts: live.acts, log: live.log, ...(live.rollback === undefined ? {} : { rollback: live.rollback }) }, verification: live.code === "DRY_RUN" || live.replays.length === 0 ? "NOT_RUN" : "PERFORMED" };
 	}
 	if (!request.argument) return refusal("MISSING_ARGUMENT", "A bead id is required", "Use omp-kit verify BEAD --export SHA.");
 	const exportSha = request.flags.get("--export");

@@ -427,6 +427,7 @@ async function defaultRunLiveReadback(bead: string, ref: LoopCloseLiveRef | unde
 		readOnlyAllowlist: true,
 	});
 	if (result.code === "NOT_ALLOWLISTED") return { ok: false, detail: result.log };
+	if (result.code === "NOT_RUN") return { ok: true, detail: result.log };
 	return { ok: result.ok };
 }
 

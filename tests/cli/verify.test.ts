@@ -6,16 +6,16 @@ import { delimiter, dirname, join } from "node:path";
 import type * as VerifyModule from "../../src/verify.ts";
 // The module path is runtime-selected so an F04 acceptance box can point this file at the PARENT's
 // verify.ts through scripts/plant-parent.sh and show the strict-judge cases fail without the change:
-// without that, a green `bun test tests/cli/verify.test.ts` proves nothing about this bead.
+// without that, a green `bun test tests/cli/verify.test.ts` proves nothing about this bead; LIVEREADBACKNOTRUN1 uses LIVEREADBACK_VERIFY_MODULE.
 const { expectedOf, judge, judgeReplay, LIVE_READBACK_LABEL, liveReadback, liveReadbackAll, parseBoxes, verifyBead } =
-	(await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule; const { preflightBead } = await import(process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts");
+	(await import(process.env.LIVEREADBACK_VERIFY_MODULE ?? process.env.VERIFY_MODULE ?? "../../src/verify.ts")) as typeof VerifyModule; const { preflightBead } = await import(process.env.PREFLIGHT_MODULE ?? "../../src/preflight.ts");
 import { run } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { inspectVerifyLedger, resolveVerifyStateRoot } from "../../src/verify-ledger.ts";
 import { createParentTracker, runUnpinnedInitControl } from "./tracker-init-parent.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { approveFixture, verifyFixture, brun, createBead, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
+import { approveFixture, verifyFixture, brun, createBead, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts"; import "./livereadback-notrun-part.ts";
 // This bounds fixture Git initialization/publication and verification subprocesses, not a product
 // latency contract. The floor is 30 s: measured 2026-12-10, a 15 s floor with the factor at 1 (the
 // 1-minute load average was still cold when this file registered) let REPLAYBR1 AC1 fail at
