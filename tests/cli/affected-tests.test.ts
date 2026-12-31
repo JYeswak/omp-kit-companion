@@ -36,6 +36,11 @@ function select(dir: string, changed: string[], script = selector): { code: numb
 	return { code: result.rc ?? -1, tests: decoder.decode(result.stdout).split("\n").filter(Boolean), err: decoder.decode(result.stderr) };
 }
 
+function scanOnly(dir: string, changed: string[], script = selector): { code: number; tests: string[]; err: string } {
+	const result = runSync([process.execPath, "run", "--no-env-file", "--config=/dev/null", script, "--root", dir, "--scan-only", ...changed.flatMap((path) => ["--changed-file", path])], { deadline_s: fixtureDeadlineS(120) });
+	return { code: result.rc ?? -1, tests: decoder.decode(result.stdout).split("\n").filter(Boolean), err: decoder.decode(result.stderr) };
+}
+
 const FILES: Record<string, string> = {
 	"src/leaf.ts": "export const leaf = 1;\n",
 	"src/mid.ts": 'import { leaf } from "./leaf.js";\nexport const mid = leaf + 1; // see docs/guide.md\n',
@@ -597,6 +602,29 @@ test("TREESCAN1 planted: without the scope declaration the same new src file sel
 		// No import or naming edge reaches a brand-new file, so dropping the declaration drops the
 		// suite: this is the PIPELINE1 miss replayed, and the control above fails on this tree.
 		expect(select(dir, ["src/new.ts"]).tests).toEqual([]);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("TREESCAN1 scan-only control: declared scan suite is pinned and unrelated suite omitted", () => {
+	const dir = tree({ ...SCANNED, "src/brief.ts": "export const brief = 1;\n" });
+	try {
+		const selected = scanOnly(dir, ["src/brief.ts"]);
+		expect(selected.code).toBe(0);
+		expect(selected.tests).toEqual(["tests/cli/ownership-registry.test.ts"]);
+		expect(selected.err).toContain("affected-tests scan-only: 1 pinned source-scan test(s)");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("TREESCAN1 scan-only planted: without the declaration the suite is not pinned", () => {
+	const dir = tree({ ...SCANNED, "src/brief.ts": "export const brief = 1;\n", "tests/cli/ownership-registry.test.ts": 'import { old } from "../../src/old.ts";\nold;\n' });
+	try {
+		const selected = scanOnly(dir, ["src/brief.ts"]);
+		expect(selected.code).toBe(0);
+		expect(selected.tests).toEqual([]);
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
