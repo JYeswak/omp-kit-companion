@@ -47,6 +47,7 @@ const FILES: Record<string, string> = {
 	"tests/cli/via-cli.test.ts": 'import "../../src/cli.ts";\n',
 	"tests/cli/spawn-cli.test.ts": 'const cli = resolve(import.meta.dir, "../../src/cli.ts");\n',
 	"tests/cli/runner.test.ts": 'import { script } from "../../src/runner.ts";\nscript;\n',
+	"tests/cli/tool-gating.test.ts": "export const guard = 1;\n",
 	"tests/cli/docs.test.ts": 'readFileSync("docs/guide.md");\n',
 	"tests/cli/helper.ts": 'export const help = 1;\n',
 	"tests/cli/uses-helper.test.ts": 'import { help } from "./helper.ts";\nhelp;\n',
@@ -63,7 +64,7 @@ test("imports are followed transitively; a test that names a file runs only when
 		expect(leaf.code).toBe(0);
 		expect(leaf.tests).toEqual(["tests/cli/leaf.test.ts", "tests/cli/via-cli.test.ts"]);
 		expect(leaf.err).toContain("affected: tests/cli/via-cli.test.ts <- src/leaf.ts");
-		expect(select(dir, ["src/cli.ts"]).tests).toEqual(["tests/cli/spawn-cli.test.ts", "tests/cli/via-cli.test.ts"]);
+		expect(select(dir, ["src/cli.ts"]).tests).toEqual(["tests/cli/spawn-cli.test.ts", "tests/cli/tool-gating.test.ts", "tests/cli/via-cli.test.ts"]);
 		// A script a source names is a dependency of that source and of the tests importing it; a shell
 		// suite naming "$ROOT/scripts/tool.sh" runs too.
 		expect(select(dir, ["scripts/tool.sh"]).tests).toEqual(["tests/cli/runner.test.ts", "tests/cli/tool.test.sh"]);
@@ -325,7 +326,7 @@ function selectWithStatus(dir: string, changed: string[]): { code: number; tests
 	} finally { holder.cleanup(); }
 }
 const ALL_FILES_TESTS = ["tests/cli/docs.test.ts", "tests/cli/leaf.test.ts", "tests/cli/runner.test.ts", "tests/cli/spawn-cli.test.ts",
-	"tests/cli/tool.test.sh", "tests/cli/uses-helper.test.ts", "tests/cli/via-cli.test.ts", "tests/scripts/runner_test.py"];
+	"tests/cli/tool-gating.test.ts", "tests/cli/tool.test.sh", "tests/cli/uses-helper.test.ts", "tests/cli/via-cli.test.ts", "tests/scripts/runner_test.py"];
 
 test("EMBEDDEP1 a planted shared-runtime change (scripts/pysafe.py) is a FULL plan: every test file, status FULL", () => {
 	const dir = tree({ ...FILES, "scripts/pysafe.py": "def run():\n    return 0\n" });
@@ -335,7 +336,7 @@ test("EMBEDDEP1 a planted shared-runtime change (scripts/pysafe.py) is a FULL pl
 		// No fixture test reaches pysafe.py: a path walk alone selects nothing here.
 		expect(full.tests).toEqual(ALL_FILES_TESTS);
 		expect(full.status).toBe("FULL scripts/pysafe.py\n");
-		expect(full.err).toContain("affected-tests: FULL plan: scripts/pysafe.py is a shared runtime, so all 8 test files are affected");
+		expect(full.err).toContain("affected-tests: FULL plan: scripts/pysafe.py is a shared runtime, so all 9 test files are affected");
 		expect(selectWithStatus(dir, ["src/leaf.ts"]).status).toBe("SELECTED\n");
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
