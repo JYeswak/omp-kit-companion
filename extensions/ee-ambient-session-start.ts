@@ -9,7 +9,7 @@ import {
   readHookState, updateHookState, contentText, uniqueStrings, isClientRepo, errorType, isSubstantiveAgentMessage,
   writeTargetPaths, findRepoRoot, repoRelativePath, directoryOfFile, hookWorkspaceArgs, buildHookHeader,
   packItems, recallItems, searchItems, cassSearchItems, cassArchiveMissing, utf8Encoder, utf8Bytes, truncateUtf8,
-  buildHookMemoryBlock, learningReminder, resolveAmbientSettings, resolveHookSettings,
+  buildHookMemoryBlock, learningReminder, resolveAmbientSettings as resolveCoreAmbientSettings, resolveHookSettings,
   buildEeAmbientArgv, buildAmbientHeader, redactSensitive, hasSecretResidue, cleanForSearch, sanitizeAgentMessage,
   errorCore, buildHookPackArgv, buildHookRecallArgv, buildHookSearchArgv, buildCassSearchArgv, defaultCassArchive,
   type JsonObject, type BeforeAgentStartEvent, type SpawnedChild, type SpawnProcess, type AdapterOptions,
@@ -19,6 +19,12 @@ import {
   type AmbientSettings, type EeRunner,
 } from "./ee-ambient-core.ts";
 import { incarnationSync, probeIncarnationSync, safePid, type Incarnation } from "../src/kitlib/proc.ts";
+
+// EE_WORKSPACE selects the shared store: ee's --workspace flag overrides it, so omit the flag when set.
+export function resolveAmbientSettings(env: Record<string, string | undefined>): AmbientSettings {
+  const settings = resolveCoreAmbientSettings(env);
+  return text(env.EE_WORKSPACE) ? { ...settings, workspaceFromEnv: true } : settings;
+}
 
 function canonicalMemoryId(value: unknown): string | undefined {
   return typeof value === "string" && /^mem_[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/.test(value) ? value : undefined;

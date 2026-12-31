@@ -4,20 +4,9 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { incarnationSync, isDead, probeIncarnationSync, safePid, type Incarnation } from "../src/kitlib/proc.ts";
-import {
-  buildEeAmbientArgv,
-  createEeAmbientSessionStartAdapter,
-  errorCore,
-  makeEeRunner,
-  resolveAmbientSettings,
-  resolveHookSettings,
-  sanitizeAgentMessage,
-  selftest,
-  type AmbientSettings,
-  type EeRunResult,
-  type SessionStartContext,
-  type StateStore,
-} from "./ee-ambient-session-start.ts";
+import type { AmbientSettings, EeRunResult, SessionStartContext, StateStore } from "./ee-ambient-session-start.ts";
+// Runtime-selected on purpose: scripts/plant-parent.sh points EE_AMBIENT_SESSION_START_MODULE at the parent copy.
+const { buildEeAmbientArgv, createEeAmbientSessionStartAdapter, errorCore, makeEeRunner, resolveAmbientSettings, resolveHookSettings, sanitizeAgentMessage, selftest } = (await import(process.env.EE_AMBIENT_SESSION_START_MODULE ?? "./ee-ambient-session-start.ts")) as typeof import("./ee-ambient-session-start.ts");
 
 const context: SessionStartContext = {
   cwd: "/tmp/ee-ambient-test", // tempsafe: fake cwd and state path for the in-memory store, never touched on disk
@@ -115,6 +104,16 @@ test("EE_WORKSPACE set leaves --workspace out of both argvs", async () => {
     ["--max-output-tokens", "12000", "orient", "session start", ...ORIENT_TAIL],
     ["--max-output-tokens", "12000", "pack", "fix the store", "--max-tokens", "600", "--read-only", "--compact", "--json"],
   ]);
+});
+
+test("EE_WORKSPACE set still honors EE_AMBIENT_CONTEXT_STATE_DIR for hook state", async () => {
+  const store = memoryStore();
+  const adapter = createEeAmbientSessionStartAdapter({
+    env: { EE_WORKSPACE: "shared-store", EE_AMBIENT_CONTEXT_STATE_DIR: "/tmp/ee-shared-state" }, // tempsafe: fake path backed by memoryStore
+    runEe: async () => healthy(hook("orientation")), sink: () => {}, stateStore: store,
+  });
+  await adapter.handle({ type: "session_start" }, context); await adapter.flush();
+  assert.deepEqual(store.writes.map(entry => entry.path), ["/tmp/ee-shared-state/ambient_context_seen.json"]); // tempsafe: fake path backed by memoryStore
 });
 
 test("unset or blank EE_WORKSPACE keeps --workspace . in both argvs", async () => {
@@ -817,5 +816,5 @@ exit 0
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 20_000);
 

@@ -208,7 +208,6 @@ export function resolveAmbientSettings(env: Record<string, string | undefined>):
     budget: explicitBudget(env.EE_AMBIENT_CONTEXT_BUDGET) ?? (verbosity === "verbose" ? VERBOSE_BUDGET : DEFAULT_BUDGET),
     enabled,
     verbosity,
-    ...(text(env.EE_WORKSPACE) ? { workspaceFromEnv: true } : {}),
   };
 }
 
