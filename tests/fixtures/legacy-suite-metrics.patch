@@ -359,7 +359,7 @@
 -              f"ceiling_s={ceiling} contention_allowance={allowance} added_ms={elapsed}", flush=True)
 +        print(f"LOADGATE1 {'GREEN' if code == 0 else 'RED'} file={path} concurrency={args.workers} load1={load1:.2f} "
 +              f"env={env_mode} load1_end={os.getloadavg()[0]:.2f} ceiling_s={ceiling} contention_allowance={allowance} "
-+              f"added_ms={elapsed} scratch={scratch_basis}", flush=True)
++              f"added_ms={elapsed} scratch={scratch_basis} copies={args.workers}", flush=True)
          if code != 0:
 -            print(f"FRESH-GATE: RED: LOADGATE1 file={path} concurrency={args.workers} load1={load1:.2f} env={env_mode}; "
 -                  "native failing case output above", file=sys.stderr)

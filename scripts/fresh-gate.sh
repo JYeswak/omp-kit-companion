@@ -1128,7 +1128,7 @@ run_affected_tests() {
 		heavy_step load-tests python3 "$SCRIPT_DIR/suite-metrics.py" load \
 			--cwd "$ARCHIVE_DIR" --tree "$metric_tree" --records "$WORK/load-metrics-$(date +%s)-$$" \
 			--policy-root "$SCRIPT_DIR/.." --changed-files "$WORK/budget-changed-files" $load_selection \
-			>"$WORK/load-tests.out" 2>&1 || { tests_rc=$?; tests_step="load-tests"; }
+			>"$WORK/load-tests.out" 2>&1 || { tests_rc=$?; tests_step="load-tests"; cp "$WORK/load-tests.out" "$WORK/load-tests.failure.log" 2>/dev/null || :; }
 		sed -e 's/^FINDING/FNDG /' -e 's/REFUSED/RFSD/g' -e 's/commit-notes/CMT-NOTES/g' "$WORK/load-tests.out"
 		load_queued_after=$(awk '{ s += $1 } END { printf "%d", s }' "$WORK/queued.secs")
 		echo "$(($(date +%s) - load_started - (load_queued_after - load_queued_before)))" >>"$WORK/tests.secs"
@@ -1398,7 +1398,7 @@ PYEOF
 			echo "FRESH-GATE: UNJUDGED: step=$verdict_step file=$verdict_file signal=$verdict_signal rc=$tests_rc; no failing test was named, so nothing lands on this run and no rework is charged; rerun the gate" >&2
 			return 77
 		elif [ "$verdict_step" = "load-tests" ] && [ "$verdict_file" != "none" ]; then
-			echo "FRESH-GATE: RED: affected tests did not pass (exit $tests_rc); the push is refused; step=$verdict_step file=$verdict_file" >&2
+			echo "FRESH-GATE: RED: affected tests did not pass (exit $tests_rc); the push is refused; step=$verdict_step file=$verdict_file artifact=$WORK/load-tests.failure.log" >&2
 		else
 			echo "FRESH-GATE: RED: affected tests did not pass (exit $tests_rc); the push is refused" >&2
 		fi
