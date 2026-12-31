@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { deflateSync } from "node:zlib";
 import { dirname, join } from "node:path";
 import type * as CheckoutReap from "../../src/checkout-reap.ts";
-import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { copyHostile, makeDirsWritable, ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { RunResult } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import * as reapService from "../../src/checkout-reap-service.ts";
@@ -178,7 +178,7 @@ export function runReap(fx: ReapFx, names: string[], options: ReapRunOptions = {
 		stamps: { stamps: options.stamps ?? [], invalid: [] },
 		...(options.realPreserve ? {} : { preserve: options.preserve ?? ((row) => preservedResult(join(fx.archiveRoot, row.name), [UNLANDED_OID])) }),
 		...(options.realPreserve && options.baseCommit ? { baseCommit: options.baseCommit } : {}),
-		remove: (name, fence) => { removed.push({ name, fence }); return options.remove ? options.remove(name, fence) : true; },
+		remove: (name: string, fence: RemoveFence) => { removed.push({ name, fence }); return options.remove ? options.remove(name, fence) : true; },
 		installedServices: 1,
 		alarm: (message) => { alarms.push(message); options.alarm?.(message); },
 	};
@@ -335,6 +335,9 @@ export function receiptControl(): boolean {
 		{ ...receipt, cursor: "Bad Name!" },
 		{ ...receipt, extra: true },
 		{ ...receipt, scan_scope: { ...receipt.scan_scope, idle_days: 2 } },
+		{ ...receipt, scan_scope: { ...receipt.scan_scope, scope: "snapshots" } },
+		{ ...receipt, scan_scope: { ...receipt.scan_scope, deferred: receipt.scan_scope.checkouts + 1 } },
+		{ ...receipt, kept: [{ name: "bad-path", reason: "rm-failed", errno: "not-an-errno" }] },
 		{ ...receipt, own_work_list: "none" },
 		{ ...receipt, own_work_list: [{ name: "bad", reason: "own-work-list" }] },
 		{ ...receipt, own_work_list: [{ ...receipt.own_work_list[0]!, reason: "other" }] },
@@ -535,7 +538,58 @@ export function reaperInstaller(mutation: InstallerMutation = "none"): boolean {
 	return readFileSync(ourPlist, "utf8") === priorPlist && readFileSync(scratchPlist, "utf8") === scratchBody;
 }
 
+/** Installed checkout-scope receipt: candidates are real, deferred never equals the listed count. */
+export function checkoutScopeControl(): boolean {
+	const fx = reapFixture(["scope-row"]);
+	const run = runReap(fx, fx.names);
+	const r = run.result;
+	if (!r.ok || r.receipt === null) return false;
+	if (reapService.reaperArgvRefusal([...reapService.REAPER_SCOPE_ARGV]) !== null) return false;
+	if (r.receipt.scan_scope.scope !== "checkouts") return false;
+	if (r.receipt.scan_scope.checkouts !== 1 || r.receipt.candidates.length === 0) return false;
+	if (r.receipt.scan_scope.deferred === r.receipt.scan_scope.checkouts) return false;
+	if (r.receipt.scan_scope.deferred !== r.receipt.pending.length) return false;
+	return r.receipt.removed.join(",") === "scope-row" && reapService.validateReapReceipt(r.receipt).length === 0;
+}
+
+/** One 0o555 checkout refuses removal with its path/errno while its neighbour is still removed.
+ * The read-only fixture lives only under a native ownedTmp root (never the ovnfs checkout), and every
+ * exit path makes it writable again before cleanup so a failed or killed run cannot park an ovnfs delete. */
+export function removeFailureControl(): boolean {
+	const fx = reapFixture(["ro-checkout", "ok-checkout"]);
+	const roOwned = ownedTmp("reap-ro", { bead: "ompkit-se3q1" });
+	const roDeep = join(roOwned.path, "ro-checkout", "ro", "deep");
+	let result = false;
+	try {
+		if (copyHostile(roOwned.path)) return false;
+		const parsed = reap.parseRemoveFailure(`io: checkout ro-checkout: unlinkat ${roDeep}: permission denied\n`);
+		if (parsed.path !== roDeep || parsed.errno !== "EACCES") return false;
+		mkdirSync(roDeep, { recursive: true, mode: 0o700 });
+		writeFileSync(join(roDeep, "leaf"), "x\n");
+		chmodSync(roDeep, 0o555);
+		chmodSync(dirname(roDeep), 0o555);
+		const run = runReap(fx, fx.names, {
+			remove: (name) => name === "ro-checkout" ? { ok: false, path: roDeep, errno: "EACCES" } : true,
+		});
+		const r = run.result;
+		if (!r.ok || r.receipt === null) return false;
+		if (r.receipt.removed.join(",") !== "ok-checkout") return false;
+		const refused = r.receipt.kept.find((row) => row.name === "ro-checkout");
+		if (refused === undefined || refused.reason !== "rm-failed") return false;
+		if (refused.errno !== "EACCES" || refused.path !== roDeep) return false;
+		if (!r.receipt.refusals.some((row) => row.name === "ro-checkout" && row.errno === "EACCES" && row.path === roDeep)) return false;
+		result = reapService.validateReapReceipt(r.receipt).length === 0;
+	} finally {
+		makeDirsWritable(roOwned.path);
+		roOwned.cleanup();
+		result = result && !existsSync(roOwned.path);
+	}
+	return result;
+}
+
 export const REAPER_CONTROLS: [string, () => boolean][] = [
+	["checkout-scope", checkoutScopeControl],
+	["remove-failure", removeFailureControl],
 	["lease/identity", leaseControl],
 	["owner-live", ownerLiveControl],
 	["fingerprint", fingerprintControl],

@@ -14,10 +14,13 @@ export const REAP_IDLE_DAYS_MAX = 90;
 const NAME_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const OID_PATTERN = /^[0-9a-f]{40}$/;
 
-export type ReapRefusal = { name: string; reason: string };
+export type ReapRefusal = { name: string; reason: string; path?: string; errno?: string };
 
 export type ReapScanScope = {
+	scope: "checkouts";
 	checkouts: number;
+	/** Listed rows the run did not attempt (stopped on batch or deadline/budget); never zero-filled as classified. */
+	deferred: number;
 	idle_days: number;
 	batch_size: number;
 	cursor: string | null;
@@ -102,9 +105,11 @@ export const REAP_RECEIPT_JSON_SCHEMA = {
 		finished_at: { type: "string", minLength: 1 },
 		duration_ms: { type: "integer", minimum: 0 },
 		scan_scope: {
-			type: "object", additionalProperties: false, required: ["checkouts", "idle_days", "batch_size", "cursor"],
+			type: "object", additionalProperties: false, required: ["scope", "checkouts", "deferred", "idle_days", "batch_size", "cursor"],
 			properties: {
+				scope: { const: "checkouts" },
 				checkouts: { type: "integer", minimum: 0 },
+				deferred: { type: "integer", minimum: 0 },
 				idle_days: { type: "integer", minimum: REAP_IDLE_DAYS_FLOOR, maximum: REAP_IDLE_DAYS_MAX },
 				batch_size: { type: "integer", minimum: 1, maximum: REAP_BATCH_SIZE_MAX },
 				cursor: { type: ["string", "null"], pattern: "^[a-z0-9][a-z0-9._-]{0,63}$" },
@@ -131,7 +136,12 @@ export const REAP_RECEIPT_JSON_SCHEMA = {
 	definitions: {
 		refusal: {
 			type: "object", additionalProperties: false, required: ["name", "reason"],
-			properties: { name: { type: "string", minLength: 1 }, reason: { type: "string", minLength: 1 } },
+			properties: {
+				name: { type: "string", minLength: 1 },
+				reason: { type: "string", minLength: 1 },
+				path: { type: "string", minLength: 1 },
+				errno: { type: "string", minLength: 2, pattern: "^[A-Z][A-Z0-9_]{1,31}$" },
+			},
 		},
 		ownWork: {
 			type: "object", additionalProperties: false, required: OWN_WORK_REQUIRED,
@@ -195,12 +205,20 @@ function isOwnWorkList(value: unknown): value is ReapOwnWorkRow[] {
 }
 
 function isRefusalList(value: unknown): value is ReapRefusal[] {
-	return Array.isArray(value) && value.every((row) => isObject(row) && exactKeys(row, ["name", "reason"])
-		&& typeof row.name === "string" && row.name.length > 0 && typeof row.reason === "string" && row.reason.length > 0);
+	return Array.isArray(value) && value.every((row) => {
+		if (!isObject(row)) return false;
+		const keys = Object.keys(row);
+		if (!keys.every((key) => key === "name" || key === "reason" || key === "path" || key === "errno")) return false;
+		if (!keys.includes("name") || !keys.includes("reason")) return false;
+		if (typeof row.name !== "string" || row.name.length === 0 || typeof row.reason !== "string" || row.reason.length === 0) return false;
+		if (row.path !== undefined && (typeof row.path !== "string" || row.path.length === 0)) return false;
+		if (row.errno !== undefined && (typeof row.errno !== "string" || !/^[A-Z][A-Z0-9_]{1,31}$/.test(row.errno))) return false;
+		return true;
+	});
 }
 
 const RECEIPT_KEYS = REAP_RECEIPT_JSON_SCHEMA.required;
-const SCOPE_KEYS = ["checkouts", "idle_days", "batch_size", "cursor"] as const;
+const SCOPE_KEYS = ["scope", "checkouts", "deferred", "idle_days", "batch_size", "cursor"] as const;
 
 /** Executable twin of REAP_RECEIPT_JSON_SCHEMA: every field, type and invariant the JSON schema states. */
 export function validateReapReceipt(value: unknown): string[] {
@@ -218,10 +236,13 @@ export function validateReapReceipt(value: unknown): string[] {
 	for (const key of ["run_id", "release_id", "instance_id", "started_at", "finished_at"] as const)
 		if (typeof value[key] !== "string" || value[key].length === 0) errors.push(`${key} must be a non-empty string`);
 	if (!Number.isInteger(value.duration_ms) || (value.duration_ms as number) < 0) errors.push("duration_ms must be a non-negative integer");
-	if (!isObject(value.scan_scope) || !exactKeys(value.scan_scope, SCOPE_KEYS)) errors.push("scan_scope must have exactly checkouts, idle_days, batch_size, cursor");
+	if (!isObject(value.scan_scope) || !exactKeys(value.scan_scope, SCOPE_KEYS)) errors.push("scan_scope must have exactly scope, checkouts, deferred, idle_days, batch_size, cursor");
 	else {
 		const scope = value.scan_scope;
+		if (scope.scope !== "checkouts") errors.push("scan_scope.scope must be checkouts");
 		if (!Number.isInteger(scope.checkouts) || (scope.checkouts as number) < 0) errors.push("scan_scope.checkouts must be a non-negative integer");
+		if (!Number.isInteger(scope.deferred) || (scope.deferred as number) < 0) errors.push("scan_scope.deferred must be a non-negative integer");
+		else if (Number.isInteger(scope.checkouts) && (scope.deferred as number) > (scope.checkouts as number)) errors.push("scan_scope.deferred must not exceed scan_scope.checkouts");
 		if (!Number.isInteger(scope.idle_days) || (scope.idle_days as number) < REAP_IDLE_DAYS_FLOOR || (scope.idle_days as number) > REAP_IDLE_DAYS_MAX)
 			errors.push(`scan_scope.idle_days must be ${REAP_IDLE_DAYS_FLOOR}..${REAP_IDLE_DAYS_MAX} (72 h floor)`);
 		if (!Number.isInteger(scope.batch_size) || (scope.batch_size as number) < 1 || (scope.batch_size as number) > REAP_BATCH_SIZE_MAX) errors.push("scan_scope.batch_size must be 1..1000");
