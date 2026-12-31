@@ -1,0 +1,1 @@
+- The installed journey now places the real readable OMP profile prerequisite beside `omp-kit test --integrations --profile claude --json`: stock HOME refuses with typed `UNKNOWN_PROFILE`, and a provisioned disposable profile under `$HOME/.omp/profiles/<name>/agent/config.yml` returns the per-profile matrix.

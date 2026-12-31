@@ -71,14 +71,22 @@ omp-kit test --json                       # bundled pack, G1-G3
 omp-kit test --full --json                # plus the isolated live stage
 ```
 
-For installed live proofs, set `OMP_KIT_CASE_CWD` to the absolute workspace
-and `OMP_KIT_TEST_WORK_ROOT` to a directory under its `var/agent-tmp/`. The
-directory and regular `.owner` marker must be yours, and `repo=` must name the
-workspace. Runtime state stays inside that root; an invalid root is refused.
+For installed live proofs, point `OMP_KIT_CASE_CWD` at the absolute workspace
+and `OMP_KIT_TEST_WORK_ROOT` under its `var/agent-tmp/`. The directory and its
+regular `.owner` marker must be yours with `repo=` naming the workspace;
+runtime state stays inside that root and an invalid root is refused.
 
 `omp-kit test --integrations --profile claude --json` runs the packaged matrix.
 Inspect its verdicts, `realOmpIntegrity` and limitations before claiming
 profile coverage.
+
+The command needs a readable OMP profile. A bare HOME refuses with typed
+`UNKNOWN_PROFILE` (`$HOME/.omp/profiles/claude/agent/config.yml` unreadable):
+the diagnosis, never suppressed or defaulted. Provision with
+`omp-kit apply extensions --profiles NAME[,NAME] --plan` (`--profiles all`, or
+`--include-default` for the default profile), or write a minimal disposable profile
+as an empty `extensions:` list in that file; the same command then returns the
+matrix. A bare HOME is not coverage.
 
 ### Guarded apply, receipts, undo
 
@@ -95,9 +103,8 @@ omp-kit undo RUN_ID --yes                 # restore one verified receipt
 `RUN_ID` is the `id` field of a receipt row in `omp-kit audit --json`.
 
 Receipts live under the private state root (`$XDG_STATE_HOME/omp-kit`, else
-`~/.local/state/omp-kit`, mode 0700). `undo` refuses while another receipt or
-update is pending, refuses an already-undone receipt, and refuses when a
-postimage changed after the apply.
+`~/.local/state/omp-kit`, mode 0700). `undo` refuses while another receipt or update is pending, an already-undone receipt, or a postimage changed after the
+apply.
 
 ### Doctor
 
@@ -105,10 +112,10 @@ Read-only findings: `OK|DEGRADED|DRIFT|UNVERIFIED|FAIL|NOT_RUN`; next steps in t
 
 ### Secrets scan
 
-`doctor --scope secrets` hashes readable Infisical values and reports only
-locations and vault names. It checks shell/config files, LaunchAgents and tmux.
-An unreachable vault or missing infisical-helpers `lib.sh` means `UNVERIFIED`
-with `files_scanned` 0, not `PASS`.
+`doctor --scope secrets` hashes readable Infisical values, reporting only
+locations and vault names across shell/config files, LaunchAgents and tmux. An
+unreachable vault or missing infisical-helpers `lib.sh` means `UNVERIFIED` with
+`files_scanned` 0, not `PASS`.
 
 ```sh
 omp-kit doctor --scope secrets --json
@@ -119,7 +126,7 @@ cp scripts/pre-commit-secret-scan.sh "$(git rev-parse --git-path hooks)/pre-comm
 The pre-commit hook blocks on a staged match (exit 1), warns if unavailable
 (exit 3 or no `omp-kit`) and honors `OMP_KIT_BIN`.
 
-CodeQL and OpenSSF Scorecard alerts are [advisory](https://github.com/JYeswak/omp-kit-companion/security/code-scanning); neither is required to merge.
+CodeQL and OpenSSF Scorecard alerts are [advisory](https://github.com/JYeswak/omp-kit-companion/security/code-scanning), never merge-blocking.
 
 ### Guard extensions
 
@@ -127,13 +134,13 @@ The repo is an OMP plugin. `package.json` declares 18 extensions; guards include
 
 | Extension | Hooks | Behavior |
 |---|---|---|
-| `kit-seat-identity.ts` | load, session start | Every session gets a readable seat name. Legacy names import once; corrupt stores get a new name. |
+| `kit-seat-identity.ts` | load, session start | Every session gets a readable seat name; legacy names import once, corrupt stores get a new name. |
 | `kit-guard-optin.ts` | `tool_call` | Loads the guard from `KIT_GUARD_SRC` for repos with `.omp/kit-guard.json`; a missing guard blocks every tool call |
-| `fleet-guard.ts` | `tool_call` | Always refuses in-place `plutil` and system-temp writes. Opt-in: home writes, source copies, branches/worktrees, writes without exclusive reservations, mail-guard bypasses and overlong reservations |
-| `kit-save-guard.ts` | session and tool hooks | Opt-in only: tracks session writes, reprompts at most twice for unsaved work, then warns. Never commits, stashes or pushes |
+| `fleet-guard.ts` | `tool_call` | Always refuses in-place `plutil` and system-temp writes; opt-in for home writes, source copies, branches/worktrees, unreserved writes, mail-guard bypasses and overlong reservations |
+| `kit-save-guard.ts` | session and tool hooks | Opt-in only: tracks session writes, reprompts twice for unsaved work, then warns; never commits, stashes or pushes |
 | `kit-flywheel-guard.ts` | session and native tool hooks | Re-reads held work; refuses self-closes and stranded work |
 | `kit-agent-mail-guard.ts` | `tool_call`, `tool_result` | Opt-in: refuses mail not sent as the seat, off-list subjects, untyped `ack_required`, long or secret bodies, bulk reads |
-| `kit-composer-state.ts` | session and turn hooks | TUI only: emptiness, SHA-256 and code-point count, never text. `OMP_KIT_COMPOSER_STATE=off` disables; `=on` enables without a registry. |
+| `kit-composer-state.ts` | session and turn hooks | TUI only: emptiness, SHA-256 and code-point count, never text; `OMP_KIT_COMPOSER_STATE=off` disables, `=on` enables without a registry. |
 | `kit-inbox-wake.ts` | session start, poll | Wakes opted-in fleet seats on new Board mail by default |
 | `kit-callback.ts` | `agent_end` | Sends terminal callbacks via `kit-seat` |
 | `secret-output-guard.ts` | `tool_call`, `tool_execution_end` | Redacts secret-shaped output; preserves safe metadata |
@@ -159,13 +166,13 @@ Existing profile entries are preserved; use their original receipt to undo them.
 - **omp-kit-native:** use kit verbs for fleet work; report missing verbs.
 - **omp-native:** `omp ttsr list/test/scan`, plugin links and read-only settings.
 - **jeff-planning-enhanced:** plan, review, beads and `omp-kit planning score`.
-- **fleet-restart:** use Tern's native session lifecycle. Restart doesn't reload
-  OMP extensions or resume paused goals. Check links read-only with
+- **fleet-restart:** use Tern's native session lifecycle (restart reloads no
+  extensions, resumes no paused goals). Check links read-only with
   `skills/fleet-restart/scripts/fleet_restart.py align --version X.Y.Z`.
 - **fleet-round:** `skills/fleet-round/scripts/fleet-round.ts` checks evidence;
   unobservable claims stay UNKNOWN.
-- **backend-foundations:** decide 24 backend foundations, then verify them
-  with signed owner approval using `omp-kit backend`.
+- **backend-foundations:** decide 24 backend foundations, then verify with
+  signed owner approval via `omp-kit backend`.
 - **frontend-foundations:** decide the 30 foundations, then run `omp-kit frontend`.
 
 ```sh
@@ -175,9 +182,9 @@ bun skills/fleet-round/scripts/fleet-round.ts check --config fleet.json --projec
 omp-kit planning score --json
 ```
 
-`planning score` is diagnostic. Use `planning convert --admit` to check the
-landed graph, and the [planning protocol](skills/jeff-planning-enhanced/SKILL.md#native-admission)
-to bind an approved receipt to goal dispatch.
+`planning score` is diagnostic; `planning convert --admit` checks the landed
+graph, and the [planning protocol](skills/jeff-planning-enhanced/SKILL.md#native-admission)
+binds an approved receipt to goal dispatch.
 
 ### Fleet operations
 
@@ -201,27 +208,26 @@ omp-kit fleet flush-pending --json           # plan: queued bands, frozen turns
 }
 ```
 
-Use the exact, case-sensitive agent name or `seat` address (`tern:<block-id>`,
-`tmux:<session>:<window>.<pane>`, or local `conveyor:<lane>`) and an absolute
-project path. `live: false` records an explicit sleep decision. The optional
-`"wake": "operator-only"` counts a live seat without authorizing
-automated wakes. Unlisted targets are not authorized in enforce mode.
-Missing, unwanted or unknown seats and incomplete reads exit 1. The check
-never starts or stops seats.
+Name the exact case-sensitive agent or `seat` address (`tern:<block-id>`,
+`tmux:<session>:<window>.<pane>`, local `conveyor:<lane>`) with an absolute
+project path. `live: false` records an explicit sleep decision;
+`"wake": "operator-only"` counts a live seat without authorizing automated
+wakes. Unlisted targets are unauthorized in enforce mode. Missing, unwanted or
+unknown seats and incomplete reads exit 1; the check never starts or stops seats.
 
-After reviewing the report, set `enforcement` to `"enforce"` to turn
-would-refuse notices into wake refusals. A missing or unparseable file cannot
-select enforcement. Fleet flush remains disabled until enforcement is on.
+Set `enforcement` to `"enforce"` to turn would-refuse notices into wake
+refusals. A missing or unparseable file selects no enforcement, and fleet flush
+stays disabled until it is on.
 
-`send` verifies delivery through `ntm` or `tern:<block>` with `--window-key EP`.
-Undelivered messages are retained: `PENDING_SUBMIT`, `NOT_DELIVERED`,
-`REPLACED_UNPROVEN`; `--ack-pending` clears a hold.
+`send` verifies delivery via `ntm`/`tern:<block>` (`--window-key EP`).
+Undelivered messages stay retained (`PENDING_SUBMIT`, `NOT_DELIVERED`,
+`REPLACED_UNPROVEN`) until `--ack-pending` clears a hold.
 
 ### Reviewed installed-template imports
 
-The import gate uses Node and TypeScript to reject dangling imports and parser
-failures. Installed templates need a reviewed digest-bound mapping, not an
-exemption. See [commit import hooks](docs/commit-imports.md) for activation and verification.
+The import gate rejects dangling imports and parser failures; installed
+templates need a reviewed digest-bound mapping, not an exemption. See
+[commit import hooks](docs/commit-imports.md).
 
 ### Service jobs and kit updates
 
@@ -232,13 +238,11 @@ Launchd/systemd: `omp-watch`; every 60 s: `scratch-pressure`,
 `fleet-lessons`, `tool-update`; daily: `cc-compress`, `cc-retain`, `skill-mine`, `imessage-brief`, `loop-close`; weekly: `gate-rationalize`; daemon: `cc`.
 Install previews diffs, keeps backups, and retires definitions.
 
-Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or `LOOP_CLOSE_REPO`).
-It only appends notes/descriptions, runs fleet readbacks with read-only allowlisted
-replays, and reports refusals in its receipt.
-
-`loop-close` reports quiet refusal codes in `quietCodes`, with a finding if the
-ledger was unavailable or truncated. Inactivity is diagnostic only: the job
-does not file or update retirement tickets.
+Configure `loop-close` with `loopClose.repo` in `fleet-watch.json` (or
+`LOOP_CLOSE_REPO`). It only appends notes/descriptions, runs read-only
+allowlisted replays, and reports refusals and quiet codes in its receipt, with
+a finding if the ledger was unavailable or truncated. Inactivity is diagnostic
+only: it files no tickets.
 
 ```sh
 omp-kit service list --json
@@ -274,16 +278,15 @@ Moved to [docs/comparison.md](docs/comparison.md).
 ## Installation
 
 - **To install:** `curl`, Python 3.9+ and Git; the installer adds `gh` 2.69+
-  when absent. Check `curl --version`, `python3 --version`, `git --version` and
-  `gh --version`; `gh` is installed, not logged in. Linux builds need GNU libc.
-- **For your first rule check:** an existing OMP (`omp --version`) and Bun
-  (`bun --version`) on PATH. If Bun is missing, [install Bun](https://bun.sh/docs/installation),
-  open a new shell (or add `$HOME/.bun/bin` to PATH) and check `bun --version`
-  before running the example. The installer does not install either runtime.
+  when absent. Check `curl --version` and each other tool's; `gh` is installed,
+  not logged in. Linux builds need GNU libc.
+- **For your first rule check:** OMP (`omp --version`) and Bun (`bun --version`)
+  on PATH. If Bun is missing, [install it](https://bun.sh/docs/installation),
+  open a new shell (or add `$HOME/.bun/bin` to PATH) and re-check before running
+  the example. The installer installs neither runtime.
 
 Installer and kit updates require verified Sigstore/SLSA provenance from the
-GitHub Actions issuer and this repository's release workflow, for the
-selected tag's exact source commit. There is no hash-only activation.
+GitHub Actions issuer and this repository's release workflow, for the tag's exact source commit; no hash-only activation.
 Tool list with install and verify commands: [docs/setup.md](docs/setup.md).
 
 ### 1. Pinned release installer (recommended)
@@ -352,9 +355,9 @@ omp plugin install "github:JYeswak/omp-kit-companion#v$KIT_VERSION"
 omp plugin list
 ```
 
-Fleet tool/save guards need the nearest repo's `.omp/fleet.json` with `{"enabled":true}`. See
-[docs/usage.md](docs/usage.md) for rule ranking, and `omp-kit migrate --plan`
-to move legacy copies onto plugin layering.
+Fleet tool/save guards need the nearest repo's `.omp/fleet.json` with `{"enabled":true}`; see
+[docs/usage.md](docs/usage.md) for rule ranking and `omp-kit migrate --plan`
+for legacy copies.
 
 ### 3. From source
 
@@ -366,18 +369,18 @@ bun src/cli.ts --help
 omp plugin link "$PWD" && omp plugin list
 ```
 
-A source checkout reports `kit` and `manifest` as `FAIL` because it is not a
-verified release (see [Limitations](#limitations)). Contributor checks are in
+A source checkout reports `kit` and `manifest` as `FAIL` (not a verified
+release; see [Limitations](#limitations)). Contributor checks are in
 [AGENTS.md](AGENTS.md).
 
 ## How it works
 
 ### Release and update flow
 
-Autocut needs green GitHub CI and a main-role full-suite PASS for the exact SHA.
-`scripts/release-local.sh` builds and signs; GitHub verifies the draft before
-publication. `kit-update` (`OMP_KIT_UPDATE_POLL=github`) polls every 300 s and
-relinks only after a successful postcheck. See [docs/release-procedure.md](docs/release-procedure.md).
+Autocut needs green GitHub CI and a main-role full-suite PASS for the exact SHA;
+`scripts/release-local.sh` builds and signs, GitHub verifies the draft, and
+`kit-update` (`OMP_KIT_UPDATE_POLL=github`) relinks after a successful postcheck.
+See [docs/release-procedure.md](docs/release-procedure.md).
 
 ### What a check proves
 
@@ -650,8 +653,8 @@ report without writing.
 
 [Configuration reference and examples](docs/architecture-and-configuration.md#configuration).
 
-See [docs/fleet-watch.md](docs/fleet-watch.md) for `fleet-watch.json`:
-coordinator routes and operator settings. `project status` reads `mail-wake.jsonl` in the kit state root.
+See [docs/fleet-watch.md](docs/fleet-watch.md) for `fleet-watch.json` routes and
+operator settings; `project status` reads `mail-wake.jsonl` in the state root.
 
 Turn on automatic updates (the environment is captured into the job file):
 
@@ -666,8 +669,8 @@ whatever `HOME` is; never use a scratch `HOME`.
 ## Removal
 
 Undo in reverse: `omp-kit undo RUN_ID --yes`, then
-`omp-kit service uninstall JOB --apply --yes` bootouts each job and moves its
-plist to backup (`--purge-logs` deletes logs). Undo restores the TTSR values. Remove the
+`omp-kit service uninstall JOB --apply --yes` (bootouts each job, moves its
+plist to backup; `--purge-logs` deletes logs). Undo restores TTSR values. Remove the
 plugin (step 2): `omp plugin uninstall omp-kit-companion`. Then `rm -rf
 "$HOME/.local/opt/omp-kit"` and the `$HOME/.local/bin/omp-kit` copy if
 present. Receipts stay under the state root (`$XDG_STATE_HOME/omp-kit`, else
