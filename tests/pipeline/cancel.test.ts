@@ -299,16 +299,16 @@ test("serve never spends a slot on a deferred ledger whose cancel is pending; th
 	installFakes(h);
 	h.mkBead("kit-cancel9");
 	h.mkBead("kit-cancel10");
-	const load = { PIPELINE_FAKE_LOAD1: "120", PIPELINE_FAKE_NCPU: "32" };
-	const deferred = await h.run("run", { "--bead": "kit-cancel9", "--repo": h.repo, "--parent": h.parent, "--result-dir": h.resultDir, "--board-channel": "testchan" }, load);
-	expect(deferred.data["state"]).toBe("DEFERRED:admit:load");
+	const diskWait = { PIPELINE_DISK_NEED_BYTES: "1024", PIPELINE_FAKE_FREE_BYTES: "0" };
+	const deferred = await h.run("run", { "--bead": "kit-cancel9", "--repo": h.repo, "--parent": h.parent, "--result-dir": h.resultDir, "--board-channel": "testchan" }, diskWait);
+	expect(deferred.data["state"]).toBe("DEFERRED:admit:disk");
 	const path = join(h.resultDir, "kit-cancel9.json");
 	writeFileSync(`${path}.cancel`, `${JSON.stringify({ reason: "line first", by: "TestSeat", attempt: ledgerOf(h, "kit-cancel9").attempt })}\n`);
 	h.setReady(["kit-cancel9", "kit-cancel10"]);
 	rmSync(join(h.dir, "block-ovnfs"), { force: true });
 	await h.run("serve", { "--repo": h.repo, "--result-dir": h.resultDir, "--board-channel": "testchan", "--once": true, "--max-concurrent": "1" });
 	expect(ledgerOf(h, "kit-cancel10").state).toBe("CLOSED");
-	expect(ledgerOf(h, "kit-cancel9").state).toBe("DEFERRED:admit:load");
+	expect(ledgerOf(h, "kit-cancel9").state).toBe("DEFERRED:admit:disk");
 }, fixtureDeadlineS(180) * 1000);
 
 test("pipeline cancel refuses without a reason, for a missing ledger, and for a terminal one, naming each and changing nothing", async () => {

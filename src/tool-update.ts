@@ -421,9 +421,6 @@ export function extractBinary(asset: Buffer): Buffer {
 export type ToolUpdateInput = {
 	home: string;
 	mode: "plan" | "apply";
-	deferSwapOnHighLoad?: boolean;
-	load1?: number;
-	ncpu?: number;
 	runner?: OvnfsRun;
 };
 
@@ -432,7 +429,6 @@ export type ToolUpdateResult =
 	| { status: "MANAGED_EXTERNALLY"; exitCode: 0; installed: string; target: string }
 	| { status: "UPDATE_AVAILABLE"; exitCode: 0; installed: string; latest: string; asset: string; daemon: string; skill: string }
 	| { status: "UPDATED"; exitCode: 0; installed: string; latest: string; checkouts: number; pid: number; skill: string; prev: string; swap: "SWAPPED" | "BINARY_ONLY"; drift?: { before: number; after: number } }
-	| { status: "DEFERRED_LOAD"; exitCode: 0; installed: string; latest: string; checkouts: number; detail: string }
 	| { status: "REFUSED"; exitCode: 2; code: string; reason: string }
 	| { status: "FAILED"; exitCode: 1; code: string; reason: string; blockerLines: string[]; uppers: BlockedUpper[]; restored: boolean; loaded: boolean };
 
@@ -522,13 +518,6 @@ export async function runToolUpdate(input: ToolUpdateInput): Promise<ToolUpdateR
 	const beforeCheckouts = beforeStatus.checkouts;
 	const live = await readCheckoutNames(bin, stateDir, runner);
 	const liveNames = live.ok ? live.names : [];
-	if (input.deferSwapOnHighLoad === true) {
-		const load1 = input.load1 ?? loadavg()[0] ?? 0;
-		const ncpu = input.ncpu ?? availableParallelism();
-		if (Number.isFinite(load1) && Number.isFinite(ncpu) && ncpu > 0 && load1 > 2.5 * ncpu) {
-			return { status: "DEFERRED_LOAD", exitCode: 0, installed, latest: latest.version, checkouts: beforeCheckouts, detail: `SKIPPED-SWAP load1 ${load1} exceeds 2.5x cores (${ncpu}); binary and skill are new, the daemon swap is deferred to the next quiet tick` };
-		}
-	}
 	const restart = await runner(withState(bin, stateDir, ["restart"]), { deadline_s: 60 });
 	if (restart.rc !== 0 || restart.timed_out) {
 		const tail = readServeTail(stateDir);
@@ -606,7 +595,6 @@ function toolUpdateResult(result: ToolUpdateResult): CliResult {
 		case "MANAGED_EXTERNALLY": return { code: 0, data: { overall: "MANAGED_EXTERNALLY", tool: "ovnfs", ...result, text: `ovnfs ${result.installed} is managed by Tern (${result.target}); update it in Tern` }, verification: "UNVERIFIED" };
 		case "UPDATE_AVAILABLE": return { code: 0, data: { overall: "UPDATE_AVAILABLE", tool: "ovnfs", ...result, text: `ovnfs ${result.installed} -> ${result.latest} available` }, verification: "UNVERIFIED" };
 		case "UPDATED": return { code: 0, data: { overall: "UPDATED", tool: "ovnfs", ...result, text: `ovnfs ${result.installed} -> ${result.latest} ${result.swap}${result.swap === "SWAPPED" && result.drift !== undefined ? `; checkout count ${result.drift.before} -> ${result.drift.after} during swap, all pre-swap checkouts present` : ""}` }, verification: "UNVERIFIED" };
-		case "DEFERRED_LOAD": return { code: 0, data: { overall: "DEFERRED_LOAD", tool: "ovnfs", ...result, text: result.detail }, verification: "UNVERIFIED" };
 		case "REFUSED": return { code: 2, data: { overall: "REFUSED", tool: "ovnfs", ...result }, errors: [{ code: result.code, message: result.reason, remediation: "No file was replaced; read the reason and retry." }], verification: "UNVERIFIED" };
 		case "FAILED": return { code: 1, data: { overall: "FAILED", tool: "ovnfs", ...result }, errors: [{ code: result.code, message: result.reason, remediation: "The previous binary was restored; inspect serve.log uppers and remove the orphan upper after deciding." }], verification: "UNVERIFIED" };
 	}

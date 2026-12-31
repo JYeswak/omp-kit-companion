@@ -271,16 +271,12 @@ export interface AdmissionVerdict {
 }
 
 /**
- * Adapter for the pipeline's claim/admission seam. A measured fixture makes OS load advisory;
- * without measured readings the portable legacy load gate still waits on a high load.
+ * Adapter for the pipeline's claim/admission seam. OS load is always advisory: measured
+ * capacity and destination fit decide, whether or not the host has measured readings.
  */
 export function resourceFitAdmission(obs: AdmissionObservations): AdmissionVerdict {
 	const load = { load1: obs.load1, ncpu: obs.ncpu };
 	const measured = measuredHostFromEnv(obs.env, load);
-	if (measured === null) {
-		const advisory = loadAdvisory(load.load1, load.ncpu);
-		if (advisory.high) return { admitted: false, code: "admit:load", detail: `load ${load.load1} at or above ${LOAD_ADVISORY_FACTOR}x${load.ncpu} cores; refusing to spawn`, defer: true };
-	}
 	const decision = evaluateResourceFit({
 		need: { bytes: obs.needBytes },
 		destination: { path: obs.destination, freeBytes: obs.freeBytes, capacityBytes: obs.capacityBytes },

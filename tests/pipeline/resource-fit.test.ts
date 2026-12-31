@@ -138,7 +138,7 @@ test("conveyor resource_fit P_F24", () => {
 
 	const base = { load1: 120, ncpu: 32, needBytes: 1, freeBytes: 1_000, capacityBytes: 10_000, destination: "volume/local" };
 	expect(resourceFitAdmission({ ...base, env: healthyEnv })).toMatchObject({ admitted: true, code: "admit:ok", defer: false });
-	expect(resourceFitAdmission({ ...base, env: {} })).toMatchObject({ admitted: false, code: "admit:load", defer: true });
+	expect(resourceFitAdmission({ ...base, env: {} })).toMatchObject({ admitted: true, code: "admit:ok", defer: false });
 });
 
 test("conveyor resource_fit P_H08", () => {

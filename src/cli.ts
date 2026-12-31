@@ -3414,7 +3414,7 @@ async function runLockedConfiguredJob(home: string, jobsDir: string, job: Servic
 	}
 }
 
-/** OVNFSTRACK1: one tool-update tick. Holds the run lock, never the global load gate: high load defers only the daemon swap (binary + skill still land). */
+/** OVNFSTRACK1: one tool-update tick. Holds the run lock; load is recorded on the receipt, never a gate. */
 async function runToolUpdateService(home: string, jobsDir: string, job: ServiceJobDef): Promise<CliResult> {
 	const off = readJobOff(join(home, ".local", "state", "omp-kit", `${job.name}.off`));
 	if (off.disabled) return { code: 0, data: { overall: "OK", job: job.name, status: "OFF", ...(off.reason ? { reason: off.reason } : {}) }, verification: "UNVERIFIED" };
@@ -3442,8 +3442,8 @@ async function runToolUpdateService(home: string, jobsDir: string, job: ServiceJ
 			ncpu = cpus().length;
 		}
 		const started = new Date().toISOString();
-		const result = await runToolUpdate({ home, mode: "apply", deferSwapOnHighLoad: true, load1, ncpu });
-		const installedVersion = result.status === "UPDATED" || result.status === "DEFERRED_LOAD" ? result.latest : (result.status === "CURRENT" ? result.installed : null);
+		const result = await runToolUpdate({ home, mode: "apply" });
+		const installedVersion = result.status === "UPDATED" ? result.latest : (result.status === "CURRENT" ? result.installed : null);
 		const lookupUnavailable = result.status === "REFUSED" && result.code === TOOL_UPDATE_LOOKUP_CODE;
 		const receipt = { load1, ncpu, started_at: started, finished_at: new Date().toISOString(), exit: lookupUnavailable ? 0 : result.exitCode, omp_version: null, status: lookupUnavailable ? "LOOKUP_UNAVAILABLE" : result.status, installed_ovnfs_version: installedVersion, result };
 		if (!recordJobReceipt(home, job.name, receipt)) return unavailable;

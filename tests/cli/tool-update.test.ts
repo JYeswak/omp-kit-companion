@@ -378,6 +378,22 @@ test("OVNFSTRACK1: publisher fetch sends identity and never prints the token", (
 	}
 }, fixtureDeadlineS(30) * 1000);
 
+test("OVNFSTRACK1 planted: service tick swaps under high load instead of deferring the daemon swap", async () => {
+	const fx = setupFixture({ installed: "1.0.0", latest: "1.0.1", failRestart: false, checksumOk: true, serveLines: ["2026/11/11 mounted at x"], lsNames: ["live1"] });
+	try {
+		const env = cliEnv(fx, { OMP_KIT_LOAD_OVERRIDE: "500/1" });
+		const result = runFixture([process.execPath, "src/cli.ts", "service", "run", "tool-update", "--json"], {
+			cwd: root, floor_s: fixtureDeadlineS(60), env,
+		});
+		const envelope = JSON.parse(new TextDecoder().decode(result.stdout)) as { data: Record<string, unknown> };
+		expect(result.rc, new TextDecoder().decode(result.stderr)).toBe(0);
+		expect(envelope.data["overall"]).toBe("OK");
+		expect(envelope.data).toMatchObject({ status: "UPDATED", swap: "SWAPPED" });
+		expect(envelope.data["receipt"]).toMatchObject({ load1: 500, ncpu: 1, status: "UPDATED" });
+		expect(String(binVersion(fx, fx.bin))).toContain("v1.0.1");
+	} finally { cleanupAll(); }
+}, fixtureDeadlineS(120) * 1000);
+
 test("OVNFSTRACK1: service tick treats offline lookup as a quiet no-op", async () => {
 	const fx = setupFixture({ installed: "1.0.0", latest: "1.0.1", failRestart: false, checksumOk: true, serveLines: ["ok"], lsNames: ["live1"] });
 	try {
