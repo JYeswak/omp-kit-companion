@@ -19,6 +19,17 @@ const log = process.env.LOG;
 let n = 0;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+// EDITDIALECT1 (ompkit-nkg83x): omp 19.5 made `sloppy` (`@@:open path`) the default edit input and rejects a
+// hashline payload ("Missing file target"). A tool turn may carry `argsByDialect.sloppy`; it is sent when the
+// tool definition omp advertised in this request names `@@:open`, so the fixture follows what the omp under
+// test says it accepts instead of a version number. `args` stays the hashline (pre-19.5) payload.
+function argsFor(tool, advertised) {
+	const sloppy = tool.argsByDialect?.sloppy;
+	if (sloppy === undefined) return tool.args;
+	const spec = advertised.find(t => (t.function?.name ?? t.name) === tool.name);
+	const text = spec?.function?.description ?? spec?.description ?? "";
+	return typeof text === "string" && text.includes("@@:open") ? sloppy : tool.args;
+}
 function send(res, delta, finish = null) {
 	if (res.destroyed) return;
 	res.write(
@@ -56,7 +67,7 @@ const server = http.createServer((req, res) => {
 			}
 		}
 		if (turn.tool) {
-			const a = JSON.stringify(turn.tool.args);
+			const a = JSON.stringify(argsFor(turn.tool, parsed.tools));
 			if (turn.firstArgsOnHeader) {
 				const ps = pieces(a, size);
 				send(res, {
