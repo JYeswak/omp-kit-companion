@@ -199,16 +199,11 @@ jobs:
         env:
           OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
         run: |
-          # decision: keep the TypeScript ratchet advisory on shard 1 and overlap provisioning; reason: it uses the locally installed locked compiler and is outside the required test gate; who: PeachLeopard; when: 2026-12-12
-          set --
-          if [[ "${{ matrix.shard == 1 }}" == true ]]; then
-            set -- bun run --no-env-file --config=/dev/null scripts/check-typecheck.ts
-          fi
           PREP_LEFT=scripts/ci-prep-pinned-tools.sh \
             PREP_RIGHT=scripts/ci-prep-bubblewrap.sh \
             PREP_LEFT_NAME='pinned tools (npm, br)' \
             PREP_RIGHT_NAME='bubblewrap (apt)' \
-            sh scripts/ci-prep-parallel.sh "$@"
+            sh scripts/ci-prep-parallel.sh
       - name: Generate the source manifest every shard reads
         run: |
           mkdir -p var/agent-tmp
@@ -644,14 +639,6 @@ jobs:
           python3 scripts/ci-shard-coverage.py --shards "$CORE_SHARDS" --junit-dir "$RUNNER_TEMP/core-shard" \
             --root tests/cli --root tests/fleet-guard \
             --ignore '**/package-release.test.ts' --ignore '**/kit-update.test.ts' --ignore "$PACKAGE_LIVE_TEST"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
-        with:
-          ref: ${{ inputs.source_sha }}
-          persist-credentials: false
-      - name: Prove the fast shards cover every short file exactly once
-        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') }}
-        run: python3 -B .github/long-tier-tools.py fast-cover --shards 5
   flake-ledger:
     name: flake-ledger
     if: ${{ always() && github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'pull_request') && needs.resolve-omp-versions.result == 'success' }}
@@ -674,6 +661,15 @@ jobs:
           pattern: test-reports-fast-*
           merge-multiple: true
           path: ${{ runner.temp }}/flake-reports
+      - name: Audit tier timings against this run's JUnit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--junit-dir "$RUNNER_TEMP/flake-reports" --tiers .github/release-test-tiers.json --summary "$GITHUB_STEP_SUMMARY")
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then args+=(--fail-on-unmeasured); fi
+          python3 -B .github/long-tier-tools.py timing-audit "${args[@]}"
       # decision: fetch the newest main-branch flake-ledger artifact before aggregating; reason: carry the trailing week's flake counts across runs; who: AmberHeron; when: 2026-12-23
       - name: Fetch the prior flake ledger
         env:
@@ -861,6 +857,17 @@ jobs:
         env: *fast_lint_range
         shell: bash
         run: *pysafe_check
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check TypeScript error ratchet (advisory)
+        continue-on-error: true
+        run: bun run --no-env-file --config=/dev/null scripts/check-typecheck.ts
+      - name: Prove the fast shards cover every short file exactly once
+        if: github.event_name == 'push' || github.event_name == 'pull_request'
+        run: python3 -B .github/long-tier-tools.py fast-cover --shards 5
       - name: Install ShellCheck from signed Ubuntu mirrors
         run: |
           ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
