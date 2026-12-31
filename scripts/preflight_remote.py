@@ -11,12 +11,14 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import re
 import shutil
 import stat
 import sys
+import time
 from typing import Optional
 
 from kitlib_run import run
@@ -230,8 +232,149 @@ def _verifier_source(algorithm: str) -> str:
     return _VERIFY_SOURCE.replace('__ALGO__', repr(algorithm))
 
 
+# PREFLIGHTBUDGET1 (ompkit-x9msas.27): the enclosing commit-hook wall clock and the
+# conservative placement model for an affected selection. Local timings are doubled,
+# unmeasured files cost a full Bun timeout each, and the remote bound includes the
+# queue/upload allowance so an oversized set is routed before any local export runs.
+PREFLIGHT_WALL_BUDGET_S = 300.0
+PREFLIGHT_REMOTE_OVERHEAD_S = 60.0
+PREFLIGHT_UNSEEN_FILE_S = 120.0
+PREFLIGHT_LOCAL_SAFETY = 2.0
+PREFLIGHT_STAGE_OVERHEAD_S = 5.0
+PREFLIGHT_TIMING_TABLES = ('.github/core-test-timings.json', '.github/script-test-timings.json')
+
+
+def staged_file_bytes(root: Path, env: dict, path: str, limit: int = 4 * 1024 * 1024) -> Optional[bytes]:
+    """Bounded read of a staged file, used for the frozen judged-index timing tables."""
+    result = run(['git', 'show', ':' + path], deadline_s=15, grace_s=0.2, max_output_bytes=limit,
+                 env=env, cwd=str(root))
+    if result.rc != 0:
+        return None
+    if result.timed_out or result.truncated:
+        raise RuntimeError('staged ' + path + ' could not be read completely')
+    return result.stdout
+
+
+def preflight_timing_table(root: Path, env: dict) -> dict:
+    """Retained per-file timings (milliseconds) from the staged tree; malformed tables add no hints."""
+    timings = {}
+    for path in PREFLIGHT_TIMING_TABLES:
+        try:
+            raw = staged_file_bytes(root, env, path)
+        except (OSError, RuntimeError):
+            continue
+        if raw is None:
+            continue
+        try:
+            document = json.loads(raw)
+        except ValueError:
+            continue
+        files = document.get('files') if isinstance(document, dict) else None
+        if not isinstance(document, dict) or document.get('version') != 1 or not isinstance(files, dict):
+            continue
+        for name, value in files.items():
+            if (isinstance(name, str) and isinstance(value, (int, float)) and not isinstance(value, bool)
+                    and math.isfinite(value) and value >= 0):
+                timings[name] = max(float(value), timings.get(name, 0.0))
+    return timings
+
+
+def _export_test_groups(tests: list, workers: int) -> list:
+    if workers <= 1:
+        return [[path] for path in tests if path]
+    return [[path for path in tests if path.endswith(('.test.sh', '.py'))],
+            [path for path in tests if not path.endswith(('.test.sh', '.py'))]]
+
+
+def preflight_selection_route(tests: list, env: dict, root: Path, workers: int = 1,
+                              budget_s: float = PREFLIGHT_WALL_BUDGET_S) -> dict:
+    """Classify an affected selection as narrow local or oversized remote placement."""
+    timings = preflight_timing_table(root, env)
+    local_cost = {}
+    remote_cost = {}
+    unseen = 0
+    for path in tests:
+        measured = timings.get(path)
+        if measured is None:
+            unseen += 1
+            remote_cost[path] = PREFLIGHT_UNSEEN_FILE_S
+            local_cost[path] = PREFLIGHT_UNSEEN_FILE_S
+        else:
+            remote_cost[path] = measured / 1000.0
+            local_cost[path] = (measured / 1000.0) * PREFLIGHT_LOCAL_SAFETY
+    groups = [group for group in _export_test_groups(tests, workers) if group]
+    predicted_local_s = sum(local_cost.values()) + PREFLIGHT_STAGE_OVERHEAD_S * len(groups)
+    remote_work_s = 0.0
+    for group in groups:
+        values = [remote_cost[path] for path in group]
+        remote_work_s += max(sum(values) / max(1, workers), max(values)) + PREFLIGHT_STAGE_OVERHEAD_S
+    remote_bound_s = PREFLIGHT_REMOTE_OVERHEAD_S + remote_work_s
+    return {
+        'route': 'remote' if predicted_local_s > budget_s else 'local',
+        'selected': len(tests),
+        'unseen': unseen,
+        'predicted_local_s': predicted_local_s,
+        'remote_bound_s': remote_bound_s,
+        'budget_s': budget_s,
+        'within_budget': remote_bound_s <= budget_s,
+    }
+
+
+def enforce_preflight_route(tests: list, env: dict, root: Path, workers: int) -> Optional[int]:
+    """Print the placement decision and refuse an oversized selection that cannot fit remotely."""
+    route = preflight_selection_route(tests, env, root, workers)
+    print('preflight-route: ' + route['route'] + ' selected=' + str(route['selected'])
+          + ' unseen=' + str(route['unseen'])
+          + ' predicted_local_s=' + f"{route['predicted_local_s']:.1f}"
+          + ' remote_bound_s=' + f"{route['remote_bound_s']:.1f}"
+          + ' budget_s=' + f"{route['budget_s']:.0f}", flush=True)
+    if route['route'] == 'remote' and not route['within_budget']:
+        print('REFUSED EXPORT_REMOTE_BUDGET_EXCEEDED: oversized affected selection cannot qualify '
+              'within the enclosing budget; use GitHub on a throwaway branch instead', flush=True)
+        return 1
+    return None
+
+
+def export_tests_remote(tests: list, env: dict, archive: Path, workers: int, tree: str,
+                        author_selection: bool) -> int:
+    return remote_export_tests(tests, env, archive, workers, None, tree,
+                               qualify=author_selection,
+                               deadline_s=PREFLIGHT_WALL_BUDGET_S if author_selection else 3700)
+
+
+def _qualified_remote_evidence(out: str, group: list, runner: str, digest: str, rc: int) -> list:
+    """Problems with remote evidence that would otherwise be credited by exit code alone.
+
+    An oversized affected selection is only qualified when the remote run names the exact
+    judged-tree digest and a terminal row for every selected file (or a complete Bun verdict).
+    """
+    problems = []
+    lines = out.splitlines()
+    if ('EXPORT-TREE-DIGEST ' + digest) not in lines:
+        problems.append('remote tree digest does not bind the judged tree')
+    if runner == 'scripts':
+        prefix = 'GREEN' if rc == 0 else 'RED'
+        for path in group:
+            kind = 'python-suite' if path.endswith('.py') else 'script-suite'
+            if (prefix + ' ' + kind + ' ' + path) not in lines:
+                problems.append('missing terminal row for ' + path)
+    elif rc == 0:
+        if not re.search(r'Ran [1-9][0-9]* tests? across', out):
+            problems.append('missing terminal Bun result')
+        if re.search(r'\(fail\)\s+', out) or re.search(r'(?m)^\s*[1-9][0-9]* fail\s*$', out):
+            problems.append('green remote rc carried failing tests')
+        if not re.search(r'(?m)^\s*0 fail\s*$', out):
+            problems.append('missing zero-fail terminal line')
+    elif not (re.search(r'\(fail\)\s+', out)
+              or re.search(r'(?m)^\s*[1-9][0-9]* fail\s*$', out)
+              or 'REFUSED EXPORT_TEST_FAILED' in out):
+        problems.append('red remote rc carried no terminal failure row')
+    return problems
+
+
 def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
-                        changed: Optional[list] = None, tree: Optional[str] = None) -> int:
+                        changed: Optional[list] = None, tree: Optional[str] = None,
+                        qualify: bool = False, deadline_s: float = 3700) -> int:
     """Run export tests on an rch worker from a tree bound by its content digest."""
     rch = shutil.which('rch', path=env.get('PATH'))
     if rch is None:
@@ -244,6 +387,7 @@ def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
     if actual != expected:
         print('REFUSED EXPORT_REMOTE_TREE_MISMATCH expected=' + expected + ' got=' + actual, flush=True)
         return 1
+    deadline_at = time.monotonic() + deadline_s if qualify else None
     groups = ([[path] for path in tests if path] if workers <= 1 else
               [[path for path in tests if path.endswith(('.test.sh', '.py'))],
                [path for path in tests if not path.endswith(('.test.sh', '.py'))]])
@@ -264,15 +408,32 @@ def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
         argv = [rch, 'exec', '--job', '--require-remote', '--', 'python3', '-c',
                 _verifier_source(algorithm), expected_arg, *stage]
         print('== export-test-remote:' + ' '.join(group), flush=True)
-        result = run(argv, deadline_s=3700, grace_s=5, max_output_bytes=8 * 1024 * 1024,
+        timeout_s = deadline_s
+        if deadline_at is not None:
+            timeout_s = deadline_at - time.monotonic()
+            if timeout_s <= 0:
+                print('REFUSED EXPORT_REMOTE_BUDGET_EXCEEDED: remote evidence did not fit the enclosing budget; '
+                      'the Studio never runs --tests', flush=True)
+                return 1
+        result = run(argv, deadline_s=timeout_s, grace_s=5, max_output_bytes=8 * 1024 * 1024,
                      env=env, cwd=str(root))
         out = result.stdout.decode(errors='replace')
         err = result.stderr.decode(errors='replace')
         sys.stdout.write(out)
         sys.stdout.write(err)
+        if qualify and not result.timed_out and not result.truncated:
+            problems = _qualified_remote_evidence(out, group, runner, expected, result.rc or 0)
+            if problems:
+                print('REFUSED EXPORT_REMOTE_EVIDENCE_INVALID: ' + '; '.join(problems), flush=True)
+                return 1
         if result.rc != 0 or result.timed_out or result.truncated:
             # A nonzero remote run that carried no test verdict is an unavailable worker,
             # not a test failure: refuse by name and never fall back to the Studio.
+            if qualify:
+                if result.timed_out or result.truncated:
+                    print('REFUSED EXPORT_REMOTE_UNAVAILABLE: remote run did not produce a terminal verdict; '
+                          'the Studio never runs --tests', flush=True)
+                return result.rc or 1
             if 'REFUSED EXPORT_TEST_FAILED' not in out and 'PASS export-test:' not in out:
                 print('REFUSED EXPORT_REMOTE_UNAVAILABLE: no remote worker is free/available; '
                       'the Studio never runs --tests', flush=True)
