@@ -688,20 +688,20 @@ class RollingReleaseTest(unittest.TestCase):
 
     def test_running_and_red_descendants_do_not_starve_eligible_green(self) -> None:
         a, b, c = "a" * 40, "b" * 40, "c" * 40
-        rows = [green_ci_runs(sha, path)["workflow_runs"][0] for sha in (a, b, c)
-                for path in (".github/workflows/ci.yml", ".github/workflows/ci-long.yml")]
-        for change in ({"status": "in_progress", "conclusion": None}, {"conclusion": "failure"},
-                       {"conclusion": "cancelled"}, {"event": "pull_request"}, {"head_sha": "d" * 40}):
+        rows = [green_ci_runs(sha, path)["workflow_runs"][0] for sha in (a, b, c) for path in (".github/workflows/ci.yml", ".github/workflows/ci-long.yml")]
+        for change in ({"status": "in_progress", "conclusion": None}, {"conclusion": "failure"}, {"conclusion": "cancelled"}, {"event": "pull_request"}, {"head_sha": "d" * 40}):
             with self.subTest(change=change):
                 case = rows[:2] + [dict(rows[2], **change), rows[3], dict(rows[4], conclusion="failure"), rows[5]]
                 self.assertEqual(release_reuse.select_source({"workflow_runs": case}, [c, b, a]), a)
-                # RELEASEFAST1: ci-long.yml is advisory; its state never moves the selection.
-                advisory = rows[:5] + [dict(rows[5], **change)]
-                self.assertEqual(release_reuse.select_source({"workflow_runs": advisory}, [c, b, a]), c)
-        self.assertEqual(release_reuse.select_source({"workflow_runs": rows[:-1]}, [c, b, a]), c)
+                self.assertEqual(release_reuse.select_source({"workflow_runs": rows[:5] + [dict(rows[5], **change)]}, [c, b, a]), b)
+        self.assertEqual(release_reuse.select_source({"workflow_runs": rows[:-1]}, [c, b, a]), b)
         self.assertEqual(release_reuse.select_source({"workflow_runs": list(reversed(rows))}, [c, b, a]), c)
         with self.assertRaisesRegex(ValueError, "superseded"):
             release_reuse.select_source({"workflow_runs": rows}, [c, b, a], a)
+        newest_running = rows[:4] + [rows[4], dict(rows[5], status="in_progress", conclusion=None)]; red_older = rows[:2] + [rows[2], dict(rows[3], conclusion="failure"), rows[4], dict(rows[5], status="in_progress", conclusion=None)]
+        self.assertEqual(release_reuse.select_source({"workflow_runs": newest_running}, [c, b, a]), b)
+        self.assertEqual(release_reuse.select_source({"workflow_runs": red_older}, [c, b, a]), a)
+        self.assertEqual(release_reuse.select_source({"workflow_runs": newest_running}, [c, b, a], b), b); self.assertEqual(release_reuse.select_source({"workflow_runs": newest_running}, [c, b]), b)
 
     def test_latest_attempt_and_exact_ci_workflow_are_authoritative(self) -> None:
         good = dict(green_ci_runs()["workflow_runs"][0], id=1, run_number=1, run_attempt=1)

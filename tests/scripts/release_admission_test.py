@@ -138,7 +138,10 @@ class ReleaseAdmission(unittest.TestCase):
                 with self.subTest(source=source):
                     rows = [verdict(source, train.CI_WORKFLOW, 11),
                             verdict(source, CI_LONG, long_id, conclusion="failure"), *extra]
-                    result = self.replay(rows, source=source, root=root, want_error="exact-source long CI failed")
+                    result = self.replay(rows, source=source, root=root)
+                    self.assertIsNone(result["error"])
+                    self.assertEqual(result["plan"]["kind"], "skip")
+                    self.assertIn("TRAIN=skip REASON=no-qualified-unreleased-source", result["stdout"])
                     self.assertLess(result["elapsed"], 1, "red exact-source verdict must refuse under one second")
                     self.assertFalse((root / "release-allocation" / "allocation.json").exists())
                     self.assertEqual(result["notes_calls"], [])
@@ -147,10 +150,8 @@ class ReleaseAdmission(unittest.TestCase):
             result = self.replay([verdict(CROSSED_SOURCE, train.CI_WORKFLOW, 11),
                                   verdict(PROVIDER_HEAD, CI_LONG, 51241697792, conclusion="failure")],
                                  source=CROSSED_SOURCE, root=root)
-            self.assertEqual(result["plan"]["kind"], "skip")
-            self.assertEqual(result["plan"]["long_ci"]["verdict"], "missing")
-            self.assertEqual(result["plan"]["provider_long_ci"]["verdict"], "red")
-            self.assertEqual(result["plan"]["provider_long_ci"]["head_sha"], PROVIDER_HEAD)
+            self.assertEqual(result["plan"], {"kind": "skip"})
+            self.assertIn("TRAIN=skip REASON=no-qualified-unreleased-source", result["stdout"])
             self.assertFalse((root / "release-allocation").exists())
             # Provider failure run is recorded separately and never decides an exact-source green allocation.
             result = self.replay([verdict(CROSSED_SOURCE, train.CI_WORKFLOW, 11),
@@ -176,14 +177,13 @@ class ReleaseAdmission(unittest.TestCase):
             root = Path(directory)
             result = self.replay([fast, cancelled], source=CROSSED_SOURCE, root=root)
             self.assertIsNone(result["error"])
-            self.assertEqual(result["plan"]["kind"], "skip")
-            self.assertEqual(result["plan"]["long_ci"]["verdict"], "cancelled")
-            self.assertEqual(result["plan"]["long_ci"]["reason"], "long-ci-cancelled")
+            self.assertEqual(result["plan"], {"kind": "skip"})
+            self.assertIn("TRAIN=skip REASON=no-qualified-unreleased-source", result["stdout"])
             self.assertFalse((root / "release-allocation").exists())
             admitted = self.replay([fast, cancelled], source=CROSSED_SOURCE, stage="admit", root=root)
             self.assertEqual(admitted["plan"]["kind"], "admit")
             self.assertIs(admitted["plan"]["proceed"], False)
-            self.assertEqual(admitted["plan"]["verdict"], "cancelled")
+            self.assertEqual(admitted["plan"]["verdict"], "no-source")
 
     def test_three_quick_pushes_keep_exact_long_source(self) -> None:
         first = "1111111111111111111111111111111111111111"
@@ -198,9 +198,9 @@ class ReleaseAdmission(unittest.TestCase):
             verdict(third, train.CI_WORKFLOW, 43),
         ]
         picked = train.select_source({"workflow_runs": rows}, [third, second, first])
-        self.assertEqual(picked, third)
-        self.assertEqual(train.long_ci_verdict(rows, picked)["run_id"], "33")
-        self.assertEqual(train.long_ci_verdict(rows, picked)["verdict"], "running")
+        self.assertEqual(picked, "")
+        self.assertEqual(train.long_ci_verdict(rows, third)["run_id"], "33")
+        self.assertEqual(train.long_ci_verdict(rows, third)["verdict"], "running")
         self.assertEqual(train.long_ci_verdict(rows, second)["verdict"], "cancelled")
 
     def test_green(self) -> None:
@@ -275,10 +275,10 @@ class ReleaseAdmission(unittest.TestCase):
                 admitted = self.replay(running, source=CROSSED_SOURCE, stage="admit", root=admit_root)
                 self.assertEqual(admitted["plan"]["kind"], "admit")
                 self.assertIs(admitted["plan"]["proceed"], False)
-                self.assertEqual(admitted["plan"]["verdict"], "running")
+                self.assertEqual(admitted["plan"]["verdict"], "no-source")
                 self.assertEqual(admitted["outputs"].read_text(), "\n".join([
-                    "proceed=false", "admit=running", f"source_sha={CROSSED_SOURCE}",
-                    f"provider_sha={PROVIDER_HEAD}", "long_ci_run_id=51238123558", "long_ci_conclusion=",
+                    "proceed=false", "admit=no-source", "source_sha=",
+                    f"provider_sha={PROVIDER_HEAD}", "long_ci_run_id=", "long_ci_conclusion=",
                     "release_train_active=not-held"]) + "\n")
                 self.assertFalse((admit_root / "release-allocation").exists())
                 ready = self.replay([fast, green, provider_red], source=CROSSED_SOURCE, stage="admit", root=admit_root)
