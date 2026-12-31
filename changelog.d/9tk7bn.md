@@ -1,0 +1,1 @@
+- The packaged release live check now probes the installed binary ladder first: `resolveOmpIdentity` receives the scaffold `PATH` with inherited `OMP`/`OMP_BIN`/`OMP_PATH`/`OMP_SRC` cleared, so a developer environment no longer changes the identity the installed package resolves.
