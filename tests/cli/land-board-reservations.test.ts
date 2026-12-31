@@ -38,7 +38,9 @@ test("BOARDNAME1 offline checks ignore a legacy-named last-good snapshot", async
 	const stateDir = join(scratch, "legacy-board-state");
 	mkdirSync(stateDir);
 	const now = Date.now();
+	// A valid current-format snapshot under the legacy filename: only the name lookup can reject it.
 	writeFileSync(join(stateDir, "res_legacy-project.lastgood.json"), JSON.stringify({
+		schema: 2,
 		at: now,
 		holds: [{ id: "1", holder: own.agent, path: own.path, exclusive: true, until: now + 60_000 }],
 	}));
