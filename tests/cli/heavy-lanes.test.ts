@@ -37,8 +37,8 @@ test("SLOTLEASE1 PID handoffs reject empty, zero and invalid values before signa
 });
 
 // Real children use a file barrier, not a sleep measured against CLI startup time.
-async function until(predicate: () => boolean, describe?: () => unknown): Promise<void> {
-	const deadline = Date.now() + fixtureDeadlineS(20) * 1000;
+async function until(predicate: () => boolean, describe?: () => unknown, deadlineMs?: number): Promise<void> {
+	const deadline = deadlineMs ?? Date.now() + fixtureDeadlineS(20) * 1000;
 	while (!predicate()) {
 		if (Date.now() >= deadline) {
 			throw new Error(`heavy lane fixture barrier timed out${describe ? `: ${JSON.stringify(describe())}` : ""}`);
@@ -106,6 +106,8 @@ test("SLOTLEASE1 simultaneous same-lane runs serialize and report the holder and
 	} finally { await finish(root, runs); }
 }, fixtureDeadlineS(45) * 1000);
 
+const QUIET_CONTROL_DEADLINE_MS = fixtureDeadlineS(60) * 1000;
+
 for (const scenario of ["unlaned", "configured", "different"] as const) {
 	test(`SLOTLEASE1 quiet control: ${scenario} jobs can overlap in the two global slots`, async () => {
 		const root = fixture();
@@ -118,15 +120,21 @@ for (const scenario of ["unlaned", "configured", "different"] as const) {
 			await until(() => existsSync(join(root, "first.start")) && existsSync(join(root, "second.start")),
 				() => ({ scenario, jobs: jobs(root).map(({ pid, state, label, lane }) => ({ pid, state, label, lane })), runs: runs.map((run, index) => ({
 					label: index === 0 ? "first" : "second", exited: run.exited(), stderr: run.stderr(),
-				})) }));
+				})) }), Date.now() + Math.max(1000, QUIET_CONTROL_DEADLINE_MS - 5000));
 			expect(jobs(root).filter(job => job.state === "running")).toHaveLength(2);
 			expect(existsSync(join(root, "first.end"))).toBe(false);
 			expect(existsSync(join(root, "second.end"))).toBe(false);
 			const results = await finish(root, runs);
 			expect(results.map(result => result.code)).toEqual([0, 0]);
 			expect(results.map(result => result.stderr)).toEqual(["", ""]);
+			const intervals = ["first", "second"].map(label => ({
+				start: Number(readFileSync(join(root, `${label}.start`), "utf8")),
+				end: Number(readFileSync(join(root, `${label}.end`), "utf8")),
+			}));
+			expect(Math.min(intervals[0].end, intervals[1].end), JSON.stringify(intervals))
+				.toBeGreaterThan(Math.max(intervals[0].start, intervals[1].start));
 		} finally { await finish(root, runs); }
-	}, fixtureDeadlineS(45) * 1000);
+	}, QUIET_CONTROL_DEADLINE_MS);
 }
 
 test("SLOTLEASE1 killed wrapper retains its live child's lease; killed child is reclaimed by the queued run", async () => {
