@@ -33,17 +33,19 @@ import stat
 import threading
 import time
 from typing import Callable, Optional
-
 from disk_admission import (admit_expected_bytes, admission_target, DiskAdmissionRefused, reclaim_export_decision,
                             tracked_tree_bytes)
 from kitlib_proc import safe_pid
-from preflight_remote import (build_export_archive, enforce_preflight_route, export_content_digest,
-                              export_tests_remote, judged_tree_digest, local_required_files,
-                              preflight_selection_route, remote_export_tests, working_tree_matches_judged)
+from preflight_remote import (PREFLIGHT_WALL_BUDGET_S, admit_rch_capacity, build_export_archive,
+                              enforce_preflight_route, export_content_digest, judged_tree_digest,
+                              local_required_files, preflight_selection_route,
+                              remote_export_tests as _remote_export_tests, working_tree_matches_judged)
 from kitlib_run import exec_current, run
 import kitlib_tmp
 from kitlib_tmp import owned_tmp
-
+def remote_export_tests(tests, env, root, workers=1, changed=None, tree=None, qualify=False, deadline_s=3700):
+    return _remote_export_tests(tests, env, root, workers, changed, tree, qualify, deadline_s,
+                                lambda info: admit_rch_capacity(env, info))
 # PREFLIGHTLEAK1 (ompkit-h3pto.22): a signal or self-deadline ends this process mid-run, and the
 # export (0.2-1.3 GB) must not survive it. kitlib_run leaves one reaper session per process that
 # owns every running session: its pipe reaches EOF when this process dies however it dies, and
@@ -52,14 +54,12 @@ from kitlib_tmp import owned_tmp
 # is what the scratch reaper needs to prove the owner dead and reuse it.
 _PROCESSING: set = set()
 _PROCESSING_LOCK = threading.Lock()
-
 def _report_stderr(text: str) -> None:
     try:
         sys.stderr.write(text)
         sys.stderr.flush()
     except (OSError, ValueError):
         pass
-
 def _settle_owned(allocate: Callable[[], 'kitlib_tmp.OwnedTmp']) -> str:
     """Allocate one owned dir that every termination path can retire.
 
@@ -82,7 +82,6 @@ def _settle_owned(allocate: Callable[[], 'kitlib_tmp.OwnedTmp']) -> str:
         raise
     box.put(owned)
     return owned.path
-
 def _retire_owned() -> None:
     """Stop this process's child sessions, then retire every owned dir; never raises."""
     try:
@@ -104,7 +103,6 @@ def _retire_owned() -> None:
         with _PROCESSING_LOCK:
             _PROCESSING.discard(box)
     kitlib_tmp.cleanup_all_owned_tmp()
-
 def _on_terminating_signal(signum: int, frame) -> None:
     """SIGTERM/SIGINT/SIGHUP: retire every owned dir and re-raise with the default action.
 
@@ -367,7 +365,8 @@ def run_source_scan_tests(root: Path, env: dict) -> int:
     print('== source-scan-tests', flush=True)
     print('source-scan tests run: ' + ' '.join(tests) + ' (budget ' + str(int(SOURCE_SCAN_TEST_BUDGET_S)) + 's)', flush=True)
     started = time.monotonic()
-    result = run(['bun', 'test', *tests], cwd=str(root), env=env, deadline_s=SOURCE_SCAN_TEST_BUDGET_S, grace_s=0.2, max_output_bytes=8 << 20)
+    scan_env = {key: value for key, value in env.items() if not key.startswith('GIT_')}
+    result = run(['bun', 'test', *tests], cwd=str(root), env=scan_env, deadline_s=SOURCE_SCAN_TEST_BUDGET_S, grace_s=0.2, max_output_bytes=8 << 20)
     print((result.stdout + result.stderr).decode(errors='replace'), end='', flush=True)
     elapsed = time.monotonic() - started
     if result.timed_out:
@@ -600,7 +599,8 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     remote_scratch = Path(_settle_owned(lambda: owned_tmp(
         'commit-preflight-export', root=str(parent), owner_repo=str(export_source))))
     archive, _test_env = build_export_archive(remote_scratch, root, env, tree, tests)
-    return export_tests_remote(tests, env, archive, workers, tree, author_selection)
+    return remote_export_tests(tests, env, archive, workers, None, tree, author_selection,
+                               PREFLIGHT_WALL_BUDGET_S if author_selection else 3700)
 def fresh_gate_arguments(argv: list[str]) -> list[str]:
     """Retain the wrapper's literal prepare grammar, independent of argparse abbreviations."""
     message, mode, files = None, None, []

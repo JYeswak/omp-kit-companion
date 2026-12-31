@@ -192,7 +192,27 @@ print(json.dumps({
 		const bin = join(work.path, "bin");
 		const log = join(work.path, "remote-rch.log");
 		mkdirSync(bin, { recursive: true });
-		writeFileSync(join(bin, "rch"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 0\n`);
+		writeFileSync(join(bin, "rch"), `#!/usr/bin/env python3
+import json, sys
+argv = sys.argv[1:]
+with open(${JSON.stringify(log)}, "a", encoding="utf-8") as handle:
+    handle.write(" ".join(argv) + "\\n")
+def reply(data):
+    print(json.dumps({"success": True, "data": data}))
+    sys.exit(0)
+if argv[:2] == ["workers", "list"]:
+    reply({"workers": [{"id": "contabo-1", "host": "127.0.0.1", "user": "root", "total_slots": 4}]})
+if argv[:3] == ["daemon", "admission", "status"]:
+    reply({"status": "open", "admission_closed": False, "maintenance_owner": None})
+if argv and argv[0] == "status":
+    reply({"daemon": {"workers": [{"id": "contabo-1", "status": "healthy", "used_slots": 0, "total_slots": 4, "pressure_telemetry_fresh": True, "pressure_confidence": "high", "pressure_state": "healthy", "pressure_build_disk_free_bytes": 64 * 1024 ** 3, "pressure_memory_pressure": 5}], "active_builds": [], "queued_builds": []}})
+if argv and argv[0] == "admit":
+    worker = argv[argv.index("--worker") + 1]
+    reply({"selection": {"diagnostics": {"workers": [{"worker_id": worker, "final_decision": "admit", "final_reason": "requires 10 GiB free"}]}}})
+if argv and argv[0] == "exec":
+    sys.exit(0)
+sys.exit(2)
+`);
 		chmodSync(join(bin, "rch"), 0o755);
 		const result = runSync(["python3", "-I", "-B", "-c", `
 import os, runpy, sys
@@ -231,7 +251,8 @@ rc = mod["export_tests"](["tests/cli/admit-deadlock.test.ts"], env,
 print("remote_rc", rc)
 sys.exit(rc)
 `, work.path, bin], { cwd: ROOT, deadline_s: fixtureDeadlineS(60),
-			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, PYTHONPATH: join(ROOT, "scripts") } });
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ""}`, PYTHONPATH: join(ROOT, "scripts"),
+				GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
 		expect(result.rc, new TextDecoder().decode(result.stdout) + "\n" + new TextDecoder().decode(result.stderr)).toBe(0);
 		const lines = readFileSync(log, "utf8");
 		expect(lines).toContain("exec --job --require-remote");

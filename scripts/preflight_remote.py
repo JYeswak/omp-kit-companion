@@ -231,6 +231,203 @@ os.execvp('python3', ['python3', *sys.argv[2:]])
 def _verifier_source(algorithm: str) -> str:
     return _VERIFY_SOURCE.replace('__ALGO__', repr(algorithm))
 
+RCH_CAPACITY_HELPER = Path(__file__).resolve().parent / 'chief' / 'rch-capacity.py'
+RCH_INVENTORY_DEADLINE_S = 30.0
+_RCH_WORKER_CHARS = set('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-')
+
+
+def _valid_rch_worker(value) -> bool:
+    return (isinstance(value, str) and 1 <= len(value) <= 64
+            and (value[0].isalnum() or value[0] == '_')
+            and all(ch in _RCH_WORKER_CHARS for ch in value))
+
+
+def _capacity_value(value) -> str:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 'null'
+    return str(value)
+
+
+def _capacity_refusal_line(record, fallback_worker=None) -> str:
+    worker = record.get('worker') if isinstance(record, dict) else None
+    if not isinstance(worker, str) or not worker:
+        worker = fallback_worker if isinstance(fallback_worker, str) and fallback_worker else 'none'
+    current = record if isinstance(record, dict) else {}
+    reclaim_attempted = current.get('reclaim_attempted') is True
+    reclaim_reason = current.get('reclaim_reason')
+    reason = current.get('reason')
+    return ('REFUSED RCH_CAPACITY_REFUSED: worker=' + worker
+            + ' free_bytes=' + _capacity_value(current.get('free_bytes'))
+            + ' needed_bytes=' + _capacity_value(current.get('needed_bytes'))
+            + ' reclaimed_bytes=' + _capacity_value(current.get('reclaimed_bytes'))
+            + ' reclaim_attempted=' + ('true' if reclaim_attempted else 'false')
+            + ' reclaim_reason=' + (reclaim_reason if isinstance(reclaim_reason, str) else 'none')
+            + ' reason=' + (reason if isinstance(reason, str) else 'capacity_refused'))
+
+
+def _print_capacity_refusal(record, fallback_worker=None) -> None:
+    print(_capacity_refusal_line(record, fallback_worker), flush=True)
+
+
+def _rch_inventory(rch, env, deadline_s):
+    """Configured worker IDs and ssh targets from rch's own worker listing."""
+    try:
+        result = run([rch, 'workers', 'list', '--json'], deadline_s=max(0.001, deadline_s), grace_s=0.2,
+                     max_output_bytes=1 * 1024 * 1024, env=env)
+    except (OSError, ValueError, TypeError):
+        return None, 'inventory_unavailable'
+    if result.timed_out or result.truncated or result.rc != 0:
+        return None, 'inventory_unavailable'
+    try:
+        parsed = json.loads(result.stdout.decode('utf-8'))
+    except (ValueError, UnicodeError):
+        return None, 'inventory_invalid'
+    if not isinstance(parsed, dict) or parsed.get('success') is not True:
+        return None, 'inventory_invalid'
+    data = parsed.get('data')
+    rows = data.get('workers') if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        return None, 'inventory_invalid'
+    targets = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        worker = row.get('id')
+        if not _valid_rch_worker(worker):
+            continue
+        host = row.get('host')
+        user = row.get('user')
+        if isinstance(host, str) and host:
+            target = (user + '@' + host) if isinstance(user, str) and user else host
+        else:
+            target = worker
+        if not target or '\0' in target or any(ch.isspace() for ch in target):
+            continue
+        targets[worker] = target
+    return targets, None
+
+
+def _stage_transfer_bytes(root: Path) -> int:
+    """Byte size of the tree rch --job syncs (same excluded roots as the digest)."""
+    total = 0
+    for directory, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames if name not in EXCLUDED)
+        for name in filenames:
+            full = os.path.join(directory, name)
+            try:
+                info = os.lstat(full)
+            except OSError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                try:
+                    total += len(os.fsencode(os.readlink(full)))
+                except OSError:
+                    pass
+            elif stat.S_ISREG(info.st_mode):
+                total += info.st_size
+    return total
+
+
+def admit_rch_capacity(env: dict, info: dict):
+    """Admit one configured RCH worker for the exact stage before its dispatch.
+
+    Explicit RCH_WORKER is a strict scope: only that worker is considered and a missing
+    one refuses without trying another. Otherwise configured candidates come from the
+    native worker listing. The real stage command, slot count and synced tree bytes are
+    passed to the shared capacity helper; an admission is only an observation and the
+    pinned native rch exec still decides final admission.
+    """
+    started = time.monotonic()
+    try:
+        deadline_s = float(info.get('deadline_s') or 0)
+        root = Path(info['root'])
+        command = [str(part) for part in info['command']]
+        required_slots = max(1, int(info.get('required_slots') or 1))
+    except (KeyError, TypeError, ValueError):
+        _print_capacity_refusal({'reason': 'request_invalid', 'reclaim_reason': 'request_invalid'})
+        return None
+    explicit_raw = env.get('RCH_WORKER') if isinstance(env, dict) else None
+    explicit = explicit_raw.strip() if isinstance(explicit_raw, str) and explicit_raw.strip() else None
+    rch = shutil.which('rch', path=env.get('PATH'))
+    if rch is None:
+        _print_capacity_refusal({'reason': 'rch_unavailable', 'reclaim_reason': 'rch_unavailable'}, explicit)
+        return None
+    remaining = deadline_s - (time.monotonic() - started)
+    if remaining <= 0:
+        _print_capacity_refusal({'reason': 'budget_exhausted', 'reclaim_reason': 'budget_exhausted'}, explicit)
+        return None
+    targets, inventory_error = _rch_inventory(rch, env, min(RCH_INVENTORY_DEADLINE_S, remaining))
+    if inventory_error is not None:
+        _print_capacity_refusal({'reason': inventory_error, 'reclaim_reason': inventory_error}, explicit)
+        return None
+    if explicit is not None:
+        if explicit not in targets:
+            _print_capacity_refusal({'reason': 'worker_not_configured',
+                                     'reclaim_reason': 'worker_not_configured'}, explicit)
+            return None
+        selected = {explicit: targets[explicit]}
+    elif not targets:
+        _print_capacity_refusal({'reason': 'no_configured_workers',
+                                 'reclaim_reason': 'no_configured_workers'}, None)
+        return None
+    else:
+        selected = targets
+    request = {
+        'targets': selected,
+        'required_slots': required_slots,
+        'command': command,
+        'transfer_bytes': _stage_transfer_bytes(root),
+    }
+    remaining = deadline_s - (time.monotonic() - started)
+    if remaining <= 0:
+        _print_capacity_refusal({'reason': 'budget_exhausted', 'reclaim_reason': 'budget_exhausted'}, explicit)
+        return None
+    if not RCH_CAPACITY_HELPER.is_file():
+        _print_capacity_refusal({'reason': 'helper_unavailable', 'reclaim_reason': 'helper_unavailable'}, explicit)
+        return None
+    argv = [sys.executable, '-B', str(RCH_CAPACITY_HELPER), '--request-json',
+            json.dumps(request, separators=(',', ':'))]
+    try:
+        result = run(argv, deadline_s=max(0.001, remaining), grace_s=0.2,
+                     max_output_bytes=1 * 1024 * 1024, env=env)
+    except (OSError, ValueError, TypeError):
+        _print_capacity_refusal({'reason': 'helper_failed', 'reclaim_reason': 'helper_failed'}, explicit)
+        return None
+    if result.timed_out:
+        _print_capacity_refusal({'reason': 'helper_timeout', 'reclaim_reason': 'helper_timeout'}, explicit)
+        return None
+    if result.truncated or result.rc not in (0, 77):
+        _print_capacity_refusal({'reason': 'helper_failed', 'reclaim_reason': 'helper_failed'}, explicit)
+        return None
+    try:
+        parsed = json.loads(result.stdout.decode('utf-8'))
+    except (ValueError, UnicodeError):
+        _print_capacity_refusal({'reason': 'helper_invalid', 'reclaim_reason': 'helper_invalid'}, explicit)
+        return None
+    if not isinstance(parsed, dict):
+        _print_capacity_refusal({'reason': 'helper_invalid', 'reclaim_reason': 'helper_invalid'}, explicit)
+        return None
+    if parsed.get('outcome') == 'ADMIT':
+        worker = parsed.get('worker')
+        if not isinstance(worker, str) or worker not in selected:
+            _print_capacity_refusal({'reason': 'admitted_worker_outside_scope',
+                                     'reclaim_reason': 'admitted_worker_outside_scope'}, explicit)
+            return None
+        print('rch-capacity: ADMIT worker=' + worker
+              + ' free_bytes=' + _capacity_value(parsed.get('free_bytes'))
+              + ' needed_bytes=' + _capacity_value(parsed.get('needed_bytes'))
+              + ' reclaimed_bytes=' + _capacity_value(parsed.get('reclaimed_bytes'))
+              + ' reclaim_attempted=' + ('true' if parsed.get('reclaim_attempted') is True else 'false'), flush=True)
+        return worker
+    attempts = parsed.get('attempts')
+    if isinstance(attempts, list) and attempts:
+        for record in attempts:
+            if isinstance(record, dict):
+                _print_capacity_refusal(record, explicit)
+    else:
+        _print_capacity_refusal(parsed, explicit)
+    return None
+
 
 # PREFLIGHTBUDGET1 (ompkit-x9msas.27): the enclosing commit-hook wall clock and the
 # conservative placement model for an affected selection. Local timings are doubled,
@@ -374,7 +571,7 @@ def _qualified_remote_evidence(out: str, group: list, runner: str, digest: str, 
 
 def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
                         changed: Optional[list] = None, tree: Optional[str] = None,
-                        qualify: bool = False, deadline_s: float = 3700) -> int:
+                        qualify: bool = False, deadline_s: float = 3700, admit=None) -> int:
     """Run export tests on an rch worker from a tree bound by its content digest."""
     rch = shutil.which('rch', path=env.get('PATH'))
     if rch is None:
@@ -387,7 +584,7 @@ def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
     if actual != expected:
         print('REFUSED EXPORT_REMOTE_TREE_MISMATCH expected=' + expected + ' got=' + actual, flush=True)
         return 1
-    deadline_at = time.monotonic() + deadline_s if qualify else None
+    deadline_at = time.monotonic() + deadline_s
     groups = ([[path] for path in tests if path] if workers <= 1 else
               [[path for path in tests if path.endswith(('.test.sh', '.py'))],
                [path for path in tests if not path.endswith(('.test.sh', '.py'))]])
@@ -405,16 +602,29 @@ def remote_export_tests(tests: list, env: dict, root: Path, workers: int = 1,
             stage += ['--bun-config', 'bunfig.toml']
         stage += group
         expected_arg = algorithm + ':' + expected
-        argv = [rch, 'exec', '--job', '--require-remote', '--', 'python3', '-c',
-                _verifier_source(algorithm), expected_arg, *stage]
-        print('== export-test-remote:' + ' '.join(group), flush=True)
-        timeout_s = deadline_s
-        if deadline_at is not None:
+        remote_command = ['python3', '-c', _verifier_source(algorithm), expected_arg, *stage]
+        worker = None
+        if admit is not None:
             timeout_s = deadline_at - time.monotonic()
             if timeout_s <= 0:
                 print('REFUSED EXPORT_REMOTE_BUDGET_EXCEEDED: remote evidence did not fit the enclosing budget; '
                       'the Studio never runs --tests', flush=True)
                 return 1
+            admitted = admit({'root': root, 'group': group, 'command': remote_command,
+                              'required_slots': min(workers, len(group)), 'deadline_s': timeout_s})
+            if not isinstance(admitted, str) or not admitted:
+                return 1
+            worker = admitted
+        argv = [rch, 'exec', '--job', '--require-remote']
+        if worker is not None:
+            argv += ['--worker', worker]
+        argv += ['--', *remote_command]
+        print('== export-test-remote:' + ' '.join(group), flush=True)
+        timeout_s = deadline_at - time.monotonic()
+        if timeout_s <= 0:
+            print('REFUSED EXPORT_REMOTE_BUDGET_EXCEEDED: remote evidence did not fit the enclosing budget; '
+                  'the Studio never runs --tests', flush=True)
+            return 1
         result = run(argv, deadline_s=timeout_s, grace_s=5, max_output_bytes=8 * 1024 * 1024,
                      env=env, cwd=str(root))
         out = result.stdout.decode(errors='replace')
