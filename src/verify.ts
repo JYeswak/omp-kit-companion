@@ -66,7 +66,7 @@ import { resolveOmpIdentity } from "./paths.ts";
 import { executedShellCommands } from "./fleet-guard/git.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
 import { witnessInvocation } from "./verify-witness-env.ts";
-import { parentShowsOnlyLoadFailure } from "./verify-witness.ts";
+import { bunModuleLoadFailure, parentShowsOnlyLoadFailure, replayWitnesses } from "./verify-witness.ts";
 import { discoverFleetLiveReadbacks, readOnlyReplayAllowed, runFleetLiveReadback, type FleetLiveReadbackTarget } from "./verify-live-fleet.ts";
 export { readOnlyReplayAllowed };
 
@@ -210,7 +210,7 @@ export interface AcceptanceRollback {
 }
 export interface VerifyResult {
 	ok: boolean;
-	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "LABEL_IS_AUTHOR" | "PARENT_IS_AUTHOR" | "ACTOR_IS_AUTHOR" | "SESSION_IS_AUTHOR" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "NOT_ALLOWLISTED" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
+	code: "CLOSED" | "REWORK" | "ACT_FAILED" | "ENVIRONMENT" | "DEPENDENCIES_NOT_LOCKED" | "NON_AUTHOR_REQUIRED" | "AUTHOR_REQUIRED" | "LABEL_IS_AUTHOR" | "PARENT_IS_AUTHOR" | "ACTOR_IS_AUTHOR" | "SESSION_IS_AUTHOR" | "ACCEPTANCE_NOT_REPLAYABLE" | "NOT_IN_REVIEW" | "NOT_LIVE_READBACK" | "NOT_ALLOWLISTED" | "TRACKER_UNBOUND" | "EXPORT_FAILED" | "DRY_RUN" | "SELF_REPLAY" | "PENDING" | "NOT_PUBLISHED" | "EXPORT_NOT_BEAD_COMMIT" | "LESSON_INVALID" | "VACUOUS_WITNESS" | "WITNESS_UNJUDGED" | "APPROVAL_MISSING" | "APPROVAL_BY_AUTHOR" | "ACCEPTANCE_CHANGED_SINCE_APPROVAL" | "APPROVAL_BINDS_OTHER_DIFF" | "GATE_APPROVAL_REQUIRED" | "UNKNOWN";
 	bead: string;
 	export: string;
 	replays: BoxReplay[];
@@ -368,7 +368,7 @@ const PARENT_UNREADABLE = /PLANT_HISTORY_UNREADABLE/i;
  * assertion ran and never counts as discrimination.
  */
 export function parentShowsTestFailure(out: string): boolean {
-	if (parentShowsOnlyLoadFailure(out)) return false;
+	if (parentShowsOnlyLoadFailure(out) || bunModuleLoadFailure(out)) return false;
 	return (
 		/\b[1-9]\d*[ \t]+fail(?:ures?|ed)?\b/i.test(out)
 		|| /\bfail[ \t]+[1-9]\d*\b/i.test(out)
@@ -1801,106 +1801,55 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		log.push(`DESIGNGATE1: frontend evidence verified on export ${design.sha}; screenshot ${design.screenshot}`);
 		env.OMP_KIT_DESIGN_PROJECT = input.repo;
 	}
-	// A pass against parent source is vacuous, including with the candidate's tests overlaid.
-	// Unjudged witnesses only warn; export replays and approval still govern close.
+	// VERIFYWITNESS1 (ompkit-tckkrt.1): test-only diffs skip the mixed-tree replay; a witness that only
+	// stays UNJUDGED never closes. The witness gate lives in src/verify-witness.ts.
 	const passedWitnesses = replayable.filter(b => isPlantedWitness(b) && replays.some(r => r.index === b.index && r.pass === true));
+	const approveClose = () => closeGate({ bead: input.bead, assignee: row.assignee, boxes, repo: input.repo, export: input.exportSha, env });
 	if (passedWitnesses.length > 0 && dry) {
 		log.push(`witness gate deferred for ${passedWitnesses.map(tag).join(" ")}: a dry or self-replay run never closes; the close path replays each witness against the resolved parent`);
-	} else if (passedWitnesses.length > 0) {
-		let parentDir: string | null | undefined;
-		const ensureParentDir = async (): Promise<string | null> => {
-			if (parentDir !== undefined) return parentDir;
-			parentDir = null;
-			if (witnessParent === null) return null;
-			const dir = join(scratch.path, "parent");
-			mkdirSync(dir, { recursive: true });
-			const init = await run(["git", "init", "--quiet", "--template=", "--", dir], { deadline_s: 60, env: gitEnv });
-			if (init.rc !== 0 || init.timed_out || init.killed) {
-				log.push(`UNJUDGED witness discrimination: parent export init failed rc ${init.rc ?? "null"}`);
-				return null;
-			}
-			try {
-				mkdirSync(join(dir, ".git", "objects", "info"), { recursive: true });
-				writeFileSync(join(dir, ".git", "objects", "info", "alternates"), `${sourceObjects}\n`);
-				if (existsSync(sourceShallow)) writeFileSync(join(dir, ".git", "shallow"), readFileSync(sourceShallow));
-			} catch (error) {
-				log.push(`UNJUDGED witness discrimination: parent export alternates setup failed: ${error instanceof Error ? error.message : String(error)}`);
-				return null;
-			}
-			const checkout = await run(["git", "-C", dir, "-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", witnessParent], { deadline_s: 300, env: gitEnv });
-			if (checkout.rc !== 0 || checkout.timed_out || checkout.killed) {
-				log.push(`UNJUDGED witness discrimination: parent export checkout of ${witnessParent} failed rc ${checkout.rc ?? "null"}`);
-				return null;
-			}
-			log.push(`witness parent exported to ${dir} (detached at ${witnessParent}, first parent of the landed commit)`);
-			parentDir = dir;
-			return dir;
+	} else if (!dry) {
+		const witnesses = passedWitnesses.map(w => {
+			const command = commandOf(w.body)!;
+			return { label: tag(w), command, expected: expectedOf(w.body)!, bound: witnessRunsAgainstParent(command) };
+		});
+		const boundEvidence = (command: string, cached: Omit<ReplayOutcome, "elapsedMs"> | undefined) => {
+			if (cached === undefined) return { verdict: "UNJUDGED" as const, detail: "no bound parent receipt", rc: null };
+			const { rc, out } = cached;
+			if (cached.timed_out || cached.killed || cached.truncated || cached.total_truncated) return { verdict: "UNJUDGED" as const, rc, detail: "incomplete plant run" };
+			const innerPassed = rc === 0 && !parentShowsTestFailure(out);
+			const verdict = judgeWitness("witness", true, { pass: innerPassed, rc, out }, command);
+			return { verdict, detail: verdict === "DISCRIMINATING" ? "parent-run assertion failed as expected" : "bound parent receipt", rc, hash: createHash("sha256").update(cached.stdout).update(cached.stderr).digest("hex") };
 		};
-		const vacuous: string[] = [];
-		const unjudged: string[] = [];
-		const pending: Array<{ w: Box; named: string; expected: string; dir: string; command: string }> = [];
-		for (const w of passedWitnesses) {
-			const named = commandOf(w.body)!;
-			const expected = expectedOf(w.body)!; // non-null: unreplayableReason refused every box without one
-			if (witnessRunsAgainstParent(named)) {
-				const cached = commandResults.get(named);
-				if (cached === undefined) {
-					unjudged.push(`${tag(w)} no bound parent receipt for ${JSON.stringify(named)}`);
-					continue;
+		const refusal = await replayWitnesses(witnesses, {
+			repo: input.repo, scratch: scratch.path, exportCommit: exportCommit!, parent: witnessParent,
+			objects: sourceObjects!, shallow: sourceShallow, gitEnv, log, approve: approveClose,
+			boundReceipt: w => boundEvidence(w.command, commandResults.get(w.command)),
+			replay: async (w, dir, mode, ref) => {
+				const paths = mapRepoPaths(w.command, input.repo, dir, replayEnv.HOME || homedir());
+				if (paths.unmapped.length > 0) return { verdict: "UNJUDGED", rc: null, detail: `unmapped ${mode} paths: ${paths.unmapped.join(", ")}` };
+				const deps = await ensureBoxDeps(paths.command, dir, replayEnv, log, provisioned);
+				if (deps !== null && !deps.ok) return { verdict: "UNJUDGED", rc: null, detail: `${mode} dependencies: ${deps.detail}` };
+				const result = await run(["sh", "-c", 'eval "$1"', "sh-witness", paths.command], { cwd: dir, deadline_s: 900,
+					env: mode === "baseline" ? { ...replayEnv, PLANT_PARENT: ref } : replayEnv, max_output_bytes: 4 * 1024 * 1024 });
+				const out = text(result.stdout) + text(result.stderr);
+				const hash = mode === "mixed" ? undefined : createHash("sha256").update(result.stdout).update(result.stderr).digest("hex");
+				return { ...judgeReplayedWitness(w.expected, result, out, w.command), rc: result.rc, ...(hash === undefined ? {} : { hash }) };
+			},
+			replayBaselinePlant: async (w, baseline) => {
+				const { words, at } = witnessInvocation(w.command);
+				if (words.slice(0, at).some(word => w.command.slice(word.start, word.end).startsWith("PLANT_PARENT="))) {
+					return { verdict: "UNJUDGED", rc: null, detail: "PLANT_PARENT would override the reviewed PLANT_BASELINE" };
 				}
-				const innerPassed = cached.rc === 0 && !parentShowsTestFailure(cached.out);
-				const verdict = judgeWitness("witness", true, { pass: innerPassed, rc: cached.rc, out: cached.out }, named);
-				const sha = createHash("sha256").update(cached.stdout).update(cached.stderr).digest("hex");
-				if (verdict === "DISCRIMINATING") log.push(`${tag(w)} DISCRIMINATING from its bound receipt ${JSON.stringify(named)} -> parent-run assertion failed as expected; rc ${cached.rc}; output_sha256 ${sha}`);
-				else if (verdict === "VACUOUS") vacuous.push(`${tag(w)} passes identically at the parent and the landed commit (bound receipt rc ${cached.rc}; output_sha256 ${sha})`);
-				else unjudged.push(`${tag(w)} bound receipt proves no assertion (rc ${cached.rc}; output_sha256 ${sha})`);
-				if (verdict !== "DISCRIMINATING") log.push(`${tag(w)} ${verdict} from its bound receipt ${JSON.stringify(named)} -> rc ${cached.rc}; output_sha256 ${sha}`);
-				continue;
-			}
-			const dir = await ensureParentDir();
-			if (dir === null) {
-				unjudged.push(`${tag(w)} ${witnessParent === null ? "the pre-change parent could not be resolved" : "parent export unavailable"}`);
-				continue;
-			}
-			const paths = mapRepoPaths(named, input.repo, dir, replayEnv.HOME || homedir());
-			if (paths.unmapped.length > 0) {
-				unjudged.push(`${tag(w)} ${JSON.stringify(named)} names a repo path that cannot be rewritten into the parent export (${paths.unmapped.map(t => JSON.stringify(t)).join(", ")})`);
-				continue;
-			}
-			const deps = await ensureBoxDeps(paths.command, dir, replayEnv, log, provisioned);
-			if (deps !== null && !deps.ok) {
-				unjudged.push(`${tag(w)} parent dependencies: ${deps.detail}`);
-				continue;
-			}
-			const started = Date.now();
-			// Static `-c` wrapper with the parent command as `$1` (the recordBox `sh -c`
-			// wrapper shape), so the gate sees a literal payload while the box text
-			// keeps shell semantics in the parent export.
-			const result = await run(["sh", "-c", 'eval "$1"', "sh-witness-parent", paths.command], { cwd: dir, deadline_s: 900, env: replayEnv, max_output_bytes: 4 * 1024 * 1024 });
-			const out = text(result.stdout) + text(result.stderr);
-			const { verdict, detail } = judgeReplayedWitness(expected, result, out, named);
-			const sha = createHash("sha256").update(result.stdout).update(result.stderr).digest("hex");
-			log.push(`${tag(w)} parent replay ${verdict} ${JSON.stringify(named)} -> ${detail}; rc ${result.rc}; output_sha256 ${sha} (${Date.now() - started} ms)`);
-			if (verdict === "VACUOUS") vacuous.push(`${tag(w)} passes identically at the parent (${witnessParent}) and the landed commit`);
-			else if (verdict !== "DISCRIMINATING") pending.push({ w, named, expected, dir, command: paths.command });
-			else log.push(`${tag(w)} DISCRIMINATING: fails at the parent, passes at the landed commit`);
-		}
-		if (pending.length > 0) {
-			const td = await run(["git", "-C", input.repo, "diff", "--no-renames", "--name-only", "-z", "--diff-filter=AM", witnessParent!, exportCommit!, "--", "tests/"], { deadline_s: 60, env: gitEnv }), mixedTests = td.rc === 0 && !td.timed_out && !td.killed && !td.truncated && !td.total_truncated ? witnessTestPaths(text(td.stdout)) : [];
-			for (const p of pending) {
-				const ov = mixedTests.length === 0 ? null : await run(["git", "-C", p.dir, "checkout", "--quiet", exportCommit!, "--", ...mixedTests], { deadline_s: 120, env: gitEnv });
-				const mx = ov !== null && ov.rc === 0 && !ov.timed_out && !ov.killed ? await run(["sh", "-c", 'eval "$1"', "sh-witness-mixed", p.command], { cwd: p.dir, deadline_s: 900, env: replayEnv, max_output_bytes: 4 * 1024 * 1024 }) : null;
-				const out = mx === null ? "" : text(mx.stdout) + text(mx.stderr);
-				const { verdict, detail } = judgeReplayedWitness(p.expected, mx, out, p.named);
-				if (verdict === "VACUOUS") vacuous.push(`${tag(p.w)} passes against parent source (${witnessParent}) with the candidate's tests`);
-				else if (verdict !== "DISCRIMINATING") unjudged.push(`${tag(p.w)} unproven at the parent (${witnessParent})`);
-				log.push(`${tag(p.w)} mixed-tree replay ${verdict} ${JSON.stringify(p.named)} -> ${detail}; tests ${mixedTests.join(", ")}; rc ${mx?.rc ?? "null"}`);
-			}
-		}
-		if (unjudged.length > 0) log.push(`WITNESS_UNJUDGED: ${unjudged.join("; ")}`);
-		if (vacuous.length > 0) {
-			log.push(`VACUOUS_WITNESS: ${vacuous.join("; ")}; no tracker act ran`);
-			return await finishAttempt({ ok: false, code: "VACUOUS_WITNESS", bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts });
+				const paths = mapRepoPaths(w.command, input.repo, exportDir, replayEnv.HOME || homedir());
+				if (paths.unmapped.length > 0) return { verdict: "UNJUDGED", rc: null, detail: `unmapped baseline paths: ${paths.unmapped.join(", ")}` };
+				const result = await run(["sh", "-c", 'eval "$1"', "sh-witness", paths.command], { cwd: exportDir, deadline_s: 900,
+					env: { ...replayEnv, PLANT_PARENT: baseline }, max_output_bytes: 4 * 1024 * 1024 });
+				return boundEvidence(w.command, { ...result, out: text(result.stdout) + text(result.stderr) });
+			},
+		});
+		if (refusal !== null) {
+			log.push(`${refusal.code}: ${refusal.detail}; no tracker act ran`);
+			return await finishAttempt({ ok: false, code: refusal.code, bead: input.bead, export: input.exportSha, replays, log: log.join("\n"), acts });
 		}
 	}
 	// CLOSEPASS1 (ompkit-774u.52, J-2026-10-29-20): br closes a bead only when every box is ticked, so unticked
