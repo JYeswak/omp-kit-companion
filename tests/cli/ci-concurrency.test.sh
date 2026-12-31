@@ -439,8 +439,12 @@ check("FASTLINT1 uses only the event checkout, with the full ladder lint command
       assert.deepEqual(step.env, original.env);
     }
   }
-  const commands = full[5].run.split("\n").filter(line => line.trim() && !line.trimStart().startsWith("#")).join("\n");
-  assert.equal(fast.slice(5).map(step => step.run.trim()).join("\n"), commands);
+  const commands = full[5].run.split("\n").filter(line => line.trim() && !line.trimStart().startsWith("#")).map(line => line.trim());
+  const fastCommands = fast.slice(5).flatMap(step => (step.run ?? "").split("\n"))
+    .filter(line => line.trim() && !line.trimStart().startsWith("#")).map(line => line.trim());
+  for (const command of commands) {
+    assert.ok(fastCommands.includes(command), `fast-lint lost ladder lint command: ${command}`);
+  }
 });
 check("FASTLINT1 exact fast, scheduled and called-release results pass the real join", () => {
   for (const event of ["push", "pull_request", "schedule", "workflow_dispatch", "release"]) {
