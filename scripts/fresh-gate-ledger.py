@@ -1,8 +1,160 @@
 #!/usr/bin/env python3
 """Canonical fresh-gate version-2 observation writer (shared by declared repo gates)."""
-import hashlib, json, math, os, sys, time
+import hashlib, json, math, os, re, sys, time
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+
+
+def _blank_comments(text):
+    out, i, n, quote = [], 0, len(text), None
+    while i < n:
+        c = text[i]
+        if quote:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == quote or (c == "\n" and quote != "`"):
+                quote = None
+            i += 1
+            continue
+        two = text[i:i + 2]
+        if two == "//":
+            while i < n and text[i] != "\n":
+                out.append(" ")
+                i += 1
+            continue
+        if two == "/*":
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            out.extend(ch if ch == "\n" else " " for ch in text[i:end])
+            i = end
+            continue
+        if c in "\"'`":
+            quote = c
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+_CASE_HEAD = (r"(?:(?<![\w.$])(?:test|it)(?:\.(?:only|concurrent|serial|failing))*"
+              r"|(?<![\w.$])(?:test|it)\.(?:skipIf|if)\((?:[^()]|\([^()]*\))*\)"
+              r"|\(\s*[^()?]*\?\s*(?:test|it)\s*:\s*(?:test|it)\.skip\s*\))")
+_CASE = re.compile(_CASE_HEAD + r"\s*\(\s*([\"'`])((?:\\.|(?!\1)[^\\])*)\1")
+_IDENT = re.compile(r"([A-Z][A-Z0-9]*[0-9][A-Z0-9_-]*)(?![\w-])")
+
+
+def _case_idents(text):
+    for match in _CASE.finditer(_blank_comments(text)):
+        found = _IDENT.match(match.group(2))
+        if found:
+            yield found.group(1)
+
+
+def _bun_test(path):
+    return isinstance(path, str) and path.endswith((".test.ts", ".test.tsx"))
+
+
+def _required_cases() -> int:
+    """REQUIREDCASES1 (ompkit-vtzcm.3, NEVERAGAIN1 P20): compare the original required case IDs of the base commit's
+    changed bun test files with the IDs in files that actually executed on the exact candidate (completed metric rows
+    with rc 0 or files already GREEN on this exact tree), plus files this run explicitly named as deferred."""
+    repo = os.environ["REQUIRED_CASES_REPO"]
+    base = os.environ.get("REQUIRED_CASES_BASE", "")
+    commit = os.environ.get("REQUIRED_CASES_COMMIT", "")
+    from_git = os.environ.get("REQUIRED_CASES_FROM_GIT", "0") == "1"
+
+    from kitlib_run import run as bounded_run
+
+    def git(*args):
+        result = bounded_run(["git", "-C", repo, *args], deadline_s=10, max_output_bytes=4 << 20)
+        if result.timed_out or result.truncated or result.rc is None:
+            return 1, ""
+        return result.rc, result.stdout.decode("utf-8", errors="replace")
+
+    case_base = ""
+    if base:
+        rc, out = git("rev-parse", "--verify", "-q", base + "^{commit}")
+        if rc != 0 or not out.strip():
+            print(f"FRESH-GATE: RED: required-cases: cannot resolve the base {base}", file=sys.stderr)
+            return 1
+        case_base = out.strip()
+    elif from_git and commit:
+        rc, out = git("rev-parse", "--verify", "-q", commit + "^")
+        case_base = out.strip() if rc == 0 else ""
+    if not case_base:
+        print("required-cases: no base commit names the original cases; none required")
+        return 0
+    changed = [line for line in os.environ.get("REQUIRED_CASES_CHANGED", "").splitlines() if line]
+    base_files = {}
+    for path in changed:
+        if not path.endswith((".test.ts", ".test.tsx")):
+            continue
+        rc, out = git("show", f"{case_base}:{path}")
+        if rc != 0:
+            continue  # absent at the base commit: a new test file requires nothing
+        base_files[path] = out
+    need, where = Counter(), {}
+    for path, text in base_files.items():
+        for ident in _case_idents(text):
+            need[ident] += 1
+            where.setdefault(ident, []).append(path)
+    if not need:
+        return 0
+    archive = Path(os.environ["REQUIRED_CASES_ARCHIVE"])
+    accounted = []
+    metrics = os.environ.get("REQUIRED_CASES_METRICS", "")
+    if metrics and Path(metrics).is_file():
+        try:
+            rows = json.loads(Path(metrics).read_text())
+        except (OSError, ValueError):
+            rows = None
+        if isinstance(rows, list):
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                path = row.get("path")
+                if not _bun_test(path) or row.get("runner") not in (None, "bun"):
+                    continue
+                if row.get("complete") is True and row.get("rc") == 0:
+                    accounted.append(path)
+    for line in os.environ.get("REQUIRED_CASES_REUSED", "").splitlines():
+        path = line.strip()
+        if _bun_test(path):
+            accounted.append(path)
+    excluded_path = os.environ.get("REQUIRED_CASES_EXCLUDED", "")
+    if excluded_path and Path(excluded_path).is_file():
+        for line in Path(excluded_path).read_text().splitlines():
+            path = line.strip()
+            if _bun_test(path):
+                accounted.append(path)
+    have = Counter()
+    for path in dict.fromkeys(accounted):
+        candidate = archive / path
+        if candidate.is_file():
+            for ident in _case_idents(candidate.read_text(errors="replace")):
+                have[ident] += 1
+    allowed = {item for item in re.split(r"[\s,]+", os.environ.get("REQUIRED_CASES_ALLOW", "")) if item}
+    missing = sorted(ident for ident in need if have[ident] < need[ident])
+    refused = []
+    for ident in missing:
+        if ident in allowed:
+            print(f"required-cases: removal of {ident} (base {need[ident]}, candidate {have[ident]}) allowed by FRESH_GATE_ALLOW_CASE_REMOVAL")
+        else:
+            refused.append(ident)
+    for ident in refused:
+        print(f"FRESH-GATE: REFUSED reason=REQUIRED_CASE_OMITTED case={ident} base={need[ident]} candidate={have[ident]} files={','.join(dict.fromkeys(where[ident]))}: "
+              "the candidate removed, skipped or renamed an original required case; restore it, or name it in FRESH_GATE_ALLOW_CASE_REMOVAL", file=sys.stderr)
+    if refused:
+        return 1
+    print(f"required-cases: base={case_base[:12]} files={len(base_files)} cases={sum(need.values())} ids={len(need)}: every original required case ID executed or is named deferred in the candidate")
+    return 0
+
+
+if len(sys.argv) > 1 and sys.argv[1] == "--required-cases":
+    sys.exit(_required_cases())
 rows_path = Path(os.environ["METRICS"]) if os.environ["METRICS"] else None
 rows = json.loads(rows_path.read_text()) if rows_path and rows_path.is_file() else []
 declared_path = Path(os.environ["DECLARED"]) if os.environ["DECLARED"] else None
