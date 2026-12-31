@@ -1,0 +1,2 @@
+- `omp-kit verify` skips the mixed-tree replay for test-only diffs, closes them only on a discriminating planted assertion at the parent or a reviewer-approved `PLANT_BASELINE=<sha>`, and refuses `VACUOUS_WITNESS` when the planted box passes there.
+- A witness left `UNJUDGED` (including a Bun import error between tests) now refuses close with `WITNESS_UNJUDGED` and moves nothing in the tracker.

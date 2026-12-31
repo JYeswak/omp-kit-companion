@@ -319,6 +319,9 @@ test("false parents are never discrimination: ignored MODULE output is VACUOUS, 
 	expect(judgeWitness("witness", true, { pass: false, rc: 2, out: "usage: plant-parent.sh FILE ENVVAR -- CMD" })).toBe("UNJUDGED");
 	expect(judgeWitness("witness", true, { pass: false, rc: 127, out: "bun: command not found" })).toBe("UNJUDGED");
 	expect(judgeWitness("witness", true, { pass: false, rc: 1, out: "" })).toBe("UNJUDGED");
+	// VERIFYWITNESS1: Bun counts a module-load error as `1 fail` even when no assertion ran.
+	const missingImport = "# Unhandled error between tests\nerror: Cannot find module './absent.ts'\n\n 0 pass\n 1 fail\n 1 error";
+	expect(judgeWitness("witness", true, { pass: false, rc: 1, out: missingImport })).toBe("UNJUDGED");
 	expect(judgeWitness("witness", true, { pass: null, rc: null, out: "" })).toBe("UNJUDGED");
 });
 
@@ -364,20 +367,22 @@ test.each([
 	expect(judgeWitness("witness", true, { pass: false, rc: 1, out })).toBe("DISCRIMINATING");
 });
 
-test("VERIFYCLOSE1 planted: opaque parent failure warns in the result and close comment", async () => {
+test("VERIFYCLOSE1 planted: opaque parent failure is refused WITNESS_UNJUDGED with no tracker act", async () => {
 	const { dir, bound } = await twoCommitRepo("opaque-parent-wire", { flag: "marker\n" });
 	const acceptance = "- [ ] [a] [build] planted: the flag exists `test -f flag` -> rc 0";
 	const br = fakeBr(inReview(acceptance));
 	approveFixture("kit-1", acceptance, dir, bound);
 	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
-	expect(res.code).toBe("CLOSED");
+	expect(res.code).toBe("WITNESS_UNJUDGED");
+	expect(res.acts).toEqual([]);
 	expect(res.replays[0]).toMatchObject({ pass: true, rc: 0 });
 	expect(res.log).toContain('parent replay UNJUDGED "test -f flag" -> rc 1, expected 0; rc 1;');
 	expect(res.log).toContain("WITNESS_UNJUDGED");
-	expect(br.state()).toMatchObject({ status: "closed", closed_transition: expect.stringContaining("WITNESS_UNJUDGED") });
+	expect(br.acts()).toEqual([]);
+	expect(br.state().status).toBe("in_review");
 });
 
-test("VERIFYCLOSE1 planted: an unavailable parent warns but does not close without approval", async () => {
+test("VERIFYCLOSE1 planted: an unavailable parent cannot close even with approval", async () => {
 	const { dir, bound } = await twoCommitRepo("shallow-parent-wire", { flag: "marker\n" });
 	writeFileSync(join(dir, ".git", "shallow"), `${bound}\n`);
 	const acceptance = "- [ ] [a] [build] planted: the flag exists `test -f flag` -> rc 0";
@@ -385,14 +390,16 @@ test("VERIFYCLOSE1 planted: an unavailable parent warns but does not close witho
 	const input = { bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" };
 
 	const unapproved = await witnessVerifyBead({ ...input, env: { ...br.env, XDG_STATE_HOME: ownedTmp("verify-unapproved").path } });
-	expect(unapproved.code).toBe("APPROVAL_MISSING");
-	expect(br.acts()).toEqual([]);
+	expect(unapproved.code).toBe("WITNESS_UNJUDGED");
+	expect(unapproved.acts).toEqual([]);
 
 	approveFixture("kit-1", acceptance, dir, bound);
 	const res = await witnessVerifyBead(input);
-	expect(res.code).toBe("CLOSED");
+	expect(res.code).toBe("WITNESS_UNJUDGED");
 	expect(res.log).toContain("the pre-change parent could not be resolved");
 	expect(res.log).toContain("WITNESS_UNJUDGED");
+	expect(br.acts()).toEqual([]);
+	expect(br.state().status).toBe("in_review");
 });
 
 test("VERIFYCLOSE1 missing planted: an approved bead with no witness still closes without a warning", async () => {
@@ -515,4 +522,136 @@ test("grep-l witness: parent rc 1 with no matches stays VACUOUS", () => {
 	const parent = judgeReplay("rc 1", { ...done, rc: 1 }, "", command);
 	expect(parent.pass).toBe(true);
 	expect(judgeWitness("witness", true, { pass: parent.pass, rc: 1, out: "" }, command)).toBe("VACUOUS");
+});
+
+/** Chain fixture: chain[i] names files committed at shas[i]; the last commit carries the bead. */
+async function chainRepo(name: string, chain: Array<Record<string, string>>, { bead = "kit-1", finalMarker = true } = {}): Promise<{ dir: string; shas: string[]; bound: string }> {
+	const dir = join(wireBase, name);
+	mkdirSync(join(dir, "scripts"), { recursive: true });
+	writeFileSync(join(dir, "scripts", "check.sh"), "#!/bin/sh\nif [ -f flag ]; then echo ' 1 pass'; exit 0; else echo ' 1 fail'; exit 1; fi\n");
+	const env = { ...(process.env as Record<string, string>), GIT_CEILING_DIRECTORIES: wireBase, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+	const git = async (args: string[]): Promise<string> => {
+		const r = await run(["git", "-c", "user.name=t", "-c", "user.email=t@x", "-c", "init.defaultBranch=main", ...args], { cwd: dir, deadline_s: fixtureDeadlineS(60), env });
+		if (r.rc !== 0) throw new Error(`git ${args.join(" ")} rc ${r.rc}: ${decode(r.stderr).slice(0, 200)}`);
+		return decode(r.stdout).trim();
+	};
+	await git(["init", "-q"]);
+	const shas: string[] = [];
+	for (const [i, files] of chain.entries()) {
+		if (finalMarker || i < chain.length - 1) writeFileSync(join(dir, "marker.txt"), `probe ${name} ${i}\n`);
+		for (const [file, contents] of Object.entries(files)) {
+			mkdirSync(join(dir, file, ".."), { recursive: true });
+			writeFileSync(join(dir, file), contents);
+		}
+		await git(["add", "-A"]);
+		await git(["commit", "-qm", `probe ${i} [test]${i === chain.length - 1 ? `\n\nBead: ${bead}` : ""}`]);
+		shas.push(await git(["rev-parse", "HEAD"]));
+	}
+	const origin = join(wireBase, `${name}.origin.git`);
+	await git(["init", "--bare", "-q", origin]);
+	await git(["remote", "add", "origin", origin]);
+	await git(["push", "-q", "origin", "HEAD:main"]);
+	return { dir, shas, bound: shas[shas.length - 1]! };
+}
+
+const featureTest = (expected: boolean) => [
+	'import { expect, test } from "bun:test";',
+	'import { enabled } from "../src/feature.js";',
+	`test("feature enabled", () => expect(enabled).toBe(${expected}));`,
+	"",
+].join("\n");
+
+test("VERIFYWITNESS1 test-only planted failure closes", async () => {
+	const { dir, bound } = await chainRepo("vw1-a-close", [
+		{ "src/feature.js": "export const enabled = false;\n", "tests/witness.test.ts": featureTest(true) },
+		{ "tests/witness.test.ts": featureTest(false) },
+	], { finalMarker: false });
+	const command = "bun test ./tests/witness.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: feature behavior at the landed commit \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.log).toContain("test-only mixed-tree skip");
+	expect(res.log).not.toContain("mixed-tree replay");
+	expect(res.log).toContain("DISCRIMINATING");
+	expect(res.acts.some((act) => act[0] === "br" && act[1] === "update" && act.includes("--check-acceptance"))).toBe(true);
+});
+
+test("VERIFYWITNESS1 test-only planted pass refuses", async () => {
+	const { dir, bound } = await chainRepo("vw1-a-pass", [
+		{ "src/feature.js": "export const enabled = true;\n" },
+		{ "tests/witness.test.ts": featureTest(true) },
+	], { finalMarker: false });
+	const command = "bun test ./tests/witness.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: added test passes on parent source \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("VACUOUS_WITNESS");
+	expect(res.acts).toEqual([]);
+	expect(res.log).toContain("test-only mixed-tree skip");
+	expect(res.log).not.toContain("mixed-tree replay");
+});
+
+test("VERIFYWITNESS1 reviewed baseline judges test-only fix", async () => {
+	const { dir, shas, bound } = await chainRepo("vw1-b-close", [
+		{ "src/feature.js": "export const enabled = false;\n" },
+		{ "src/feature.js": "export const enabled = true;\n" },
+		{ "tests/witness.test.ts": featureTest(true) },
+	], { finalMarker: false });
+	const baseline = shas[0]!;
+	const command = `PLANT_BASELINE=${baseline} bun test ./tests/witness.test.ts`;
+	const acceptance = `- [ ] [a] [build] planted: feature behavior at the landed commit \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.log).toContain(`reviewed baseline ${baseline}`);
+	expect(res.log).toContain("DISCRIMINATING");
+	expect(res.acts.some((act) => act[0] === "br" && act[1] === "update" && act.includes("--check-acceptance"))).toBe(true);
+
+	const passing = await chainRepo("vw1-b-refuse", [
+		{ "src/feature.js": "export const enabled = true;\n" },
+		{ "src/feature.js": "export const enabled = true;\n" },
+		{ "tests/witness.test.ts": featureTest(true) },
+	], { finalMarker: false });
+	const baseline2 = passing.shas[0]!;
+	const command2 = `PLANT_BASELINE=${baseline2} bun test ./tests/witness.test.ts`;
+	const acceptance2 = `- [ ] [a] [build] planted: feature behavior at the landed commit \`${command2}\` -> rc 0`;
+	const br2 = fakeBr(inReview(acceptance2));
+	approveFixture("kit-1", acceptance2, passing.dir, passing.bound);
+	const refused = await witnessVerifyBead({ bead: "kit-1", exportSha: passing.bound, repo: passing.dir, actor: "Peer", env: br2.env, family: "same (bun)" });
+	expect(refused.code).toBe("VACUOUS_WITNESS");
+	expect(refused.acts).toEqual([]);
+	expect(refused.log).toContain("baseline VACUOUS");
+});
+
+test("VERIFYWITNESS1 unjudged witness refuses close", async () => {
+	const { dir, bound } = await chainRepo("vw1-c", [
+		{},
+		{ flag: "marker\n" },
+	]);
+	const acceptance = "- [ ] [a] [build] planted: the flag exists `test -f flag` -> rc 0";
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("WITNESS_UNJUDGED");
+	expect(res.acts).toEqual([]);
+	expect(res.log).toContain("WITNESS_UNJUDGED");
+});
+
+test("VERIFYWITNESS1 ordinary product change closes", async () => {
+	const { dir, bound } = await chainRepo("vw1-d", [
+		{ "src/feature.js": "export const enabled = false;\n" },
+		{ "src/feature.js": "export const enabled = true;\n", "tests/witness.test.ts": featureTest(true) },
+	]);
+	const command = "bun test ./tests/witness.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: new feature test fails on parent source \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code).toBe("CLOSED");
+	expect(res.log).toContain("mixed-tree replay DISCRIMINATING");
+	expect(res.acts.some((act) => act[0] === "br" && act[1] === "update" && act.includes("--check-acceptance"))).toBe(true);
 });
