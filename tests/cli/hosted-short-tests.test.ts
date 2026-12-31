@@ -284,3 +284,21 @@ test("a matrix part with zero suites reds instead of passing silently", async ()
 		scratch.cleanup();
 	}
 }, fixtureDeadlineS(60) * 1_000);
+
+test("tier-timing ci moves typecheck and fast-cover to fast-lint and wires timing audit", () => {
+	const workflow = Bun.YAML.parse(readFileSync(ciPath, "utf8")) as {
+		jobs: Record<string, { steps?: { name?: string; run?: string; "continue-on-error"?: boolean }[] }>;
+	};
+	const runs = (name: string): string =>
+		(workflow.jobs[name]?.steps ?? []).map((step) => step.run ?? "").join("\n");
+	expect(runs("fast-tests")).not.toContain("scripts/check-typecheck.ts");
+	const typecheck = (workflow.jobs["fast-lint"]?.steps ?? []).find(
+		(step) => step.name === "Check TypeScript error ratchet (advisory)",
+	);
+	expect(typecheck?.run).toContain("scripts/check-typecheck.ts");
+	expect(typecheck?.["continue-on-error"]).toBe(true);
+	expect(runs("fast-lint")).toContain("long-tier-tools.py fast-cover --shards 5");
+	expect(runs("cli-contracts")).not.toContain("fast-cover");
+	expect(runs("flake-ledger")).toContain("timing-audit");
+	expect(runs("flake-ledger")).toContain("--fail-on-unmeasured");
+});

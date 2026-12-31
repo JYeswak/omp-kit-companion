@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -53,6 +53,67 @@ test("JUNITWALL1 uses elapsed file clocks and keeps mixed, invalid and failed ro
 			"tests/cli/fallback-2.test.ts": { ms: 375, rc: 1 },
 			"tests/cli/fallback-3.test.ts": { ms: 375, rc: 1 },
 		});
+	} finally {
+		scratch.cleanup();
+	}
+});
+
+test("tier-timing-audit reports missing and double-off timings and refresh updates measured times", async () => {
+	const scratch = ownedTmp("tier-timing-audit", { bead: "ompkit-874acy" });
+	try {
+		const script = process.env.TIER_AUDIT_SCRIPT ?? join(root, ".github/long-tier-tools.py");
+		const scriptsDir = join(scratch.path, "scripts");
+		mkdirSync(scriptsDir, { recursive: true });
+		copyFileSync(script, join(scriptsDir, "long-tier-tools.py"));
+		copyFileSync(join(root, "scripts/pysafe.py"), join(scriptsDir, "pysafe.py"));
+		const junit = join(scratch.path, "junit");
+		mkdirSync(junit);
+		writeFileSync(join(junit, "junit-timing.xml"), `<testsuites>
+			<testsuite file="tests/cli/new-slow.test.ts" time="40.0"><testcase file="tests/cli/new-slow.test.ts" time="40.0"/></testsuite>
+			<testsuite file="tests/cli/matched.test.ts" time="1.0"><testcase file="tests/cli/matched.test.ts" time="1.0"/></testsuite>
+			<testsuite file="tests/cli/drift.test.ts" time="30.0"><testcase file="tests/cli/drift.test.ts" time="30.0"/></testsuite>
+		</testsuites>`);
+		const tiers = join(scratch.path, "tiers.json");
+		writeFileSync(tiers, JSON.stringify({
+			version: 1,
+			threshold_ms: 10000,
+			source: { commit: "a".repeat(40), tree: "b".repeat(40), verdict_sha256: "c".repeat(64) },
+			measured_ms: { "tests/cli/matched.test.ts": 1000, "tests/cli/drift.test.ts": 10000 },
+			long: [],
+		}, null, 2) + "\n");
+		const audit = await runFixtureAsync(
+			["python3", "-I", "-B", "scripts/long-tier-tools.py", "timing-audit", "--junit-dir", junit,
+				"--tiers", tiers, "--fail-on-unmeasured"],
+			{ cwd: scratch.path, floor_s: 10 },
+		);
+		const auditOut = text(audit.stdout) + text(audit.stderr);
+		expect(audit.rc, auditOut).toBe(1);
+		expect(auditOut).toContain("UNMEASURED tests/cli/new-slow.test.ts actual_ms=40000");
+		expect(auditOut).toContain("DRIFT tests/cli/drift.test.ts measured_ms=10000 actual_ms=30000");
+		const refresh = await runFixtureAsync(
+			["python3", "-I", "-B", "scripts/long-tier-tools.py", "refresh-timings", "--junit-dir", junit,
+				"--tiers", tiers, "--source-commit", "d".repeat(40), "--source-tree", "e".repeat(40)],
+			{ cwd: scratch.path, floor_s: 10 },
+		);
+		expect(refresh.rc, text(refresh.stderr)).toBe(0);
+		const refreshed = JSON.parse(readFileSync(tiers, "utf8")) as {
+			source: { commit: string; tree: string; verdict_sha256: string };
+			measured_ms: Record<string, number>;
+			long: string[];
+		};
+		expect(refreshed.measured_ms["tests/cli/new-slow.test.ts"]).toBe(40000);
+		expect(refreshed.measured_ms["tests/cli/matched.test.ts"]).toBe(1000);
+		expect(refreshed.measured_ms["tests/cli/drift.test.ts"]).toBe(30000);
+		expect(refreshed.long).toEqual(["tests/cli/drift.test.ts", "tests/cli/new-slow.test.ts"]);
+		expect(refreshed.source.commit).toBe("d".repeat(40));
+		expect(refreshed.source.tree).toBe("e".repeat(40));
+		expect(refreshed.source.verdict_sha256).toMatch(/^[0-9a-f]{64}$/);
+		const clean = await runFixtureAsync(
+			["python3", "-I", "-B", "scripts/long-tier-tools.py", "timing-audit", "--junit-dir", junit,
+				"--tiers", tiers, "--fail-on-unmeasured", "--fail-on-drift"],
+			{ cwd: scratch.path, floor_s: 10 },
+		);
+		expect(clean.rc, text(clean.stderr)).toBe(0);
 	} finally {
 		scratch.cleanup();
 	}
