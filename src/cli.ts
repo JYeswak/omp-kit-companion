@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { runReservation } from "./board-reservations-cli.ts";
+import { runReservation } from "./board-reservations-cli.ts"; import { boardReapCommand } from "./board-reap-command.ts";
 import { pipelineCommand } from "./bead-pipeline.ts"; import { nextActionCommand } from "./next-action.ts"; import { canonHandbackCommand } from "./canon-handback.ts";
 import { preflightBead, preflightCommit } from "./preflight.ts"; import { priorArtSearchCommand, priorArtBlindCommand } from "./prior-art-cli.ts";
 import { reviewApproveCommand } from "./approval-command.ts";
@@ -4940,7 +4940,7 @@ function shaCommand(request: ParsedCommand): CliResult {
 		return { code: 1, data: { overall: "NOT_FOUND", sha, repos, hits: [], text }, verification: "UNVERIFIED" };
 	return { code: 0, data: { overall: "OK", sha, repos, hits, text }, verification: "UNVERIFIED" };
 }
-registerCommandHandler("sha", shaCommand);
+registerCommandHandler("sha", shaCommand); registerCommandHandler("board-reap", boardReapCommand);
 
 interface FrontierSourceStatus {
 	id: string;
