@@ -249,7 +249,7 @@ test("conveyor role_finality P_A11", async () => {
 	// BLOCKED and never CLOSED. The lock is defense in depth; the journal is the backstop.
 	await withMutant("P_A11", async (url, mutant) => {
 		const raced = await raceStart(url, mutant);
-		expect(raced).toMatchObject({ starts: ["test-prov/test-model"], state: "BLOCKED:INTENT_JOURNAL_HELD" });
+		expect(raced).toMatchObject({ starts: ["test-prov/test-model"], state: "BLOCKED:INTENT_RESULT_UNPROVEN" });
 	});
 }, fixtureDeadlineS(50) * 1000);
 
