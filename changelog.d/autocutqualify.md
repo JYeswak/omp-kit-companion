@@ -1,0 +1,1 @@
+- Automatic releases no longer wait forever when the newest candidate has no main-role verdict yet: autocut starts release qualification once and logs `QUALIFYING` with that candidate's sha, and logs `QUALIFYING` without a second start when a request for that sha is already in flight. Plan and `--dry-run` remain read-only.
