@@ -161,7 +161,7 @@ CAPSULE_CHANGED
 }
 
 require_gate_functions() {
-	for name in gate_manifest gate_cli_compile gate_cli_boot gate_harness gate_notes gate_readme gate_staged gate_focused select_affected_tests run_affected_tests expand_changed_with_importers; do
+	for name in gate_manifest gate_cli_compile gate_cli_boot gate_harness gate_notes gate_readme gate_staged gate_required_cases gate_focused select_affected_tests run_affected_tests expand_changed_with_importers; do
 		command -v "$name" >/dev/null 2>&1 || fail "required gate function is missing: $name"
 	done
 }
@@ -1405,7 +1405,7 @@ PYEOF
 			echo "FRESH-GATE: RED: affected tests did not pass (exit $tests_rc); the push is refused" >&2
 		fi
 		return "$tests_rc"
-	fi
+	fi; if command -v gate_required_cases >/dev/null 2>&1 && ! gate_required_cases; then return 1; fi
 	# Same-tree reuse carries the actual measured records as well as the selected
 	# paths. An absent/truncated row never becomes a reusable file outcome.
 	# FRESHREMOTE1: the report names only files this host judged; a worker's pass is in the ledger rows, not here.
@@ -2024,7 +2024,7 @@ fi
 		# Intentional word splitting turns newline-separated test paths into argv entries.
 		# shellcheck disable=SC2086
 		run_affected_tests $focus_tests || return $?
-	else
+	else if command -v gate_required_cases >/dev/null 2>&1 && ! gate_required_cases; then return 1; fi
 		# REUSEDGREEN1 (ompkit-774u.71): every selected suite already passed on this exact tree (the contract
 		# stage, or the base pass with the same judge), so nothing is left to run; that is a pass, not a
 		# missing test. 8e2ed798ba emptied the list here and fell through to NO_AFFECTED_TESTS.
@@ -2062,7 +2062,7 @@ fi
 		fi
 	fi
 }
-
+gate_required_cases() { REQUIRED_CASES_REPO="${FRESH_GATE_REPO:-$ROOT}" REQUIRED_CASES_BASE="${BASE:-}" REQUIRED_CASES_COMMIT="${COMMIT:-}" REQUIRED_CASES_CHANGED="${CHANGED:-}" REQUIRED_CASES_ARCHIVE="${ARCHIVE_DIR:-}" REQUIRED_CASES_METRICS="${metric_rows:-}" REQUIRED_CASES_REUSED="${reused_green:-}" REQUIRED_CASES_EXCLUDED="${WORK:-}/excluded" REQUIRED_CASES_ALLOW="${FRESH_GATE_ALLOW_CASE_REMOVAL:-}" REQUIRED_CASES_FROM_GIT="${CHANGED_FROM_GIT:-0}" python3 -B "$SCRIPT_DIR/fresh-gate-ledger.py" --required-cases; }
 cleanup() {
 	if [ "$OWN_WORK" = 1 ] && [ -n "$WORK" ]; then
 		rm -rf "$WORK" 2>/dev/null || true
@@ -2319,7 +2319,7 @@ commit_changed_files() {
 	fi
 }
 if [ -z "${FRESH_GATE_LIB:-}" ] && [ -z "$CHANGED" ]; then
-	CHANGED=$(commit_changed_files "${FRESH_GATE_REPO:-$ROOT}" "$BASE" "$COMMIT")
+	CHANGED=$(commit_changed_files "${FRESH_GATE_REPO:-$ROOT}" "$BASE" "$COMMIT"); CHANGED_FROM_GIT=1
 fi
 # ompkit-hecp: corpus-relative paths resolve against the harness hermetic root
 # unless the caller overrides OMP_KIT_CASE_CWD (e.g. pre-push-gate), so no
