@@ -53,7 +53,7 @@ remedy, a broken or missing check. Reporting it in chat or mail is not filing it
 2. Otherwise `br create --parent <epic> --acceptance "<planted negative>" --actor <name>`: the
    acceptance names an input that fails before the fix and passes after. Add the blocks edge with
    `br dep add <blocked-bead> <new-bead>`.
-3. For a kit gap, also send your chief one Agent Mail line: `GAP <bead-id> <missing verb>: <misuse it forces>`.
+3. Keep the evidence on the owning bead. If an action has no native route, use the existing Board task and ask the claimant, an eligible peer, or a fresh background agent. Route only cross-project conflicts, hard stops, and Joshua-only decisions to the chief (see `fleet-board`).
 4. Never hand-roll the protocol in a project repo (a local wait loop, publish script or CI poller).
    Use the nearest native verb, carry on with other work, and let the kit bead close the gap.
 
