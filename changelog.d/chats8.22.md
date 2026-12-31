@@ -1,0 +1,1 @@
+- `omp-kit planning` command descriptors now load from a dedicated seam; every planning subcommand, flag, usage string and argv stays unchanged.
