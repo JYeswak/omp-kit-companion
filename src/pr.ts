@@ -15,7 +15,7 @@ import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { recordCandidateReview } from "./pr-review-state.ts";
 import { wipBranchFor } from "./wip-branch.ts";
 import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
-import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, priorPolicyVerdict } from "./pr-dispatch.ts";
+import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, isCiWorkflow, priorPolicyVerdict } from "./pr-dispatch.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 export const decoder = new TextDecoder();
@@ -356,18 +356,6 @@ export function prCiWorkflows(repo: string): PrCiWorkflows {
 	return { kind: "declared", names, source: `origin/main:${PR_CI_DECLARATION}`, missing: missing(names) };
 }
 
-/** Whether `workflow` (a `gh pr checks` workflow name) is one of the declared gate workflows. Each
- * declaration matches its own name with or without the `.yml`/`.yaml` extension and any directory prefix. */
-function isCiWorkflow(workflow: string, declared: readonly string[]): boolean {
-	const name = workflow.trim().toLowerCase();
-	for (const wanted of declared) {
-		if (name === wanted) return true;
-		if (name === `${wanted}.yml` || name === `${wanted}.yaml`) return true;
-		if (name.endsWith(`/${wanted}.yml`) || name.endsWith(`/${wanted}.yaml`)) return true;
-	}
-	return false;
-}
-
 export function rowObject(row: unknown): Record<string, unknown> | null {
 	return typeof row === "object" && row !== null && !Array.isArray(row) ? Object.fromEntries(Object.entries(row)) : null;
 }
@@ -597,7 +585,8 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			// Both kinds authenticate first: the declaration is read from origin/main, and the workflow file the
 			// run actually executes must be that same file. Without this a candidate that empties its own gate
 			// workflow gets the empty workflow's green checks counted (independent review, PRROUTE-CLOSURE).
-			const untrusted = closureMismatch(repo, route, sha, route.kind === "pr");
+			const detail: { differsFromMain?: boolean } = {};
+			const untrusted = closureMismatch(repo, route, sha, route.kind === "pr", detail);
 			if (untrusted !== null) {
 				if (routes.routes.length !== 1 || declared.names.length !== 1 || route.kind !== "pr")
 					return { state: "unavailable" as const, sha, pr: found.pr, url: found.url, detail: untrusted, failed: [] };
@@ -608,7 +597,7 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 			}
 			return route.kind === "dispatch"
 				? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
-				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow);
+				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow, false, detail.differsFromMain === true);
 		});
 		return withBase(combineVerdicts(perRoute));
 	}
@@ -616,8 +605,8 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 }
 
 /** One declared workflow's rollup reading: the pull-request path, scoped to that workflow alone. */
-function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string, requireJoin = false): PrCiVerdict {
-	const checks = gh(repo, ["pr", "checks", String(pr), "--json", "name,state,bucket,workflow"]);
+function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string, requireJoin = false, pullRequestOnly = false): PrCiVerdict {
+	const checks = gh(repo, ["pr", "checks", String(pr), "--json", "name,state,bucket,workflow,event"]);
 	if (checks === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "the gh binary could not be started for pr checks", failed: [] };
 	if (checks.rc !== 0 && checks.rc !== 1 && checks.rc !== 8) return { state: "unavailable", sha, pr: pr, url: url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
 	const rows = parseJson(checks.stdout);
@@ -631,6 +620,10 @@ function rollupVerdict(repo: string, sha: string, pr: number, url: string | null
 		const row = rowObject(raw);
 		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
 		if (row === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "gh pr checks returned a row that is not an object", failed: [] };
+		// A stale head whose protected closure predates current main is admitted on the ordinary route only by
+		// the pull_request checks that ran for this PR; a push or dispatch check on the same commit proves a
+		// different workflow ran, and no pull_request row leaves the reading pending.
+		if (pullRequestOnly && row.event !== "pull_request") continue;
 		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "", [workflow])) continue;
 		ciRows++;
 		const name = typeof row.name === "string" ? row.name : "unnamed check";
