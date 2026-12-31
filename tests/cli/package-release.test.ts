@@ -11,7 +11,7 @@ import { judgeKitPostcheck } from "../../src/kit-update.ts";
 import { releaseAcceptsTestVerdict } from "../../src/test-verdict.ts";
 import { classifyLadder, fullTestVerdict } from "../../src/full-test-runner.ts";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
-import { packageSourceRevision, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded, PACKAGE_FILES } from "../../scripts/package-release.ts";
+import { packageSourceRevision, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded, PACKAGE_FILES, PACKAGED_RUNTIME_SOURCES, checkPackagedScriptModuleImports } from "../../scripts/package-release.ts";
 import { GATE_DEADLINE_MS, TIMING_SAMPLE_COUNT } from "../../scripts/regex-budget.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { handleToolCall as sourceHandleToolCall } from "../../extensions/fleet-guard.ts";
@@ -36,7 +36,6 @@ test("native release refuses a drifted or duplicate policy import before staging
 			.toThrow(`PACKAGE_IMPORT_MISMATCH: extensions/secret-output-guard.ts: expected exactly one ${original}`);
 	}
 });
-
 test("VERDICTOVERALL1: release reader accepts PASS with a known unprovable set and refuses PASS with an unknown one", () => {
 	const known = { component: "effective_profile", status: "UNVERIFIED", reason: "On-disk settings cannot prove OMP effective values, runtime overlays or activation" };
 	expect(releaseAcceptsTestVerdict({ overall: "PASS", unprovable: [known] })).toEqual({ ok: true });
@@ -45,9 +44,7 @@ test("VERDICTOVERALL1: release reader accepts PASS with a known unprovable set a
 	expect(releaseAcceptsTestVerdict({ overall: "PASS" })).toMatchObject({ ok: false, reason: expect.stringContaining("no unprovable set") });
 	expect(releaseAcceptsTestVerdict({ overall: "FAIL", unprovable: [known] }).ok).toBe(false);
 });
-
 type PackageArchiveStage = { plan: KitReleasePreview; staged: StagedKitRelease };
-
 async function stagePackageArchive(): Promise<PackageArchiveStage> {
 	const plan = await previewKitRelease({ currentVersion: "1.2.2", platform, sourceTag: "v1.2.3", fetchIndex: async () => index });
 	expect(plan.exitCode).toBe(0);
@@ -60,9 +57,7 @@ async function stagePackageArchive(): Promise<PackageArchiveStage> {
 	} });
 	return { plan, staged };
 }
-
 let stagedArchive: Promise<PackageArchiveStage> | undefined;
-
 test("RELEASEFLOORPACK1: extracted preflight evaluates the stock release floor", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	const work = join(output, "release-floor");
@@ -97,11 +92,9 @@ test("RELEASEFLOORPACK1: extracted preflight evaluates the stock release floor",
 		commit(accepted.root, `change ${path}`, [path, "changelog.d/ompkit-floor-one.md"], "ompkit-floor-one");
 	}
 	const acceptedHead = sourceGit(accepted.root, ["rev-parse", "HEAD"]).toString().trim();
-
 	const underfloor = seed("underfloor");
 	writeFileSync(join(underfloor.root, "package.json"), '{"version":"1.0.1"}\n');
 	const underfloorHead = commit(underfloor.root, "version metadata only", ["package.json"]);
-
 	const gitState = (root: string) => [
 		sourceGit(root, ["for-each-ref", "--format=%(refname) %(objectname)"]).toString(),
 		sourceGit(root, ["symbolic-ref", "HEAD"]).toString(),
@@ -134,7 +127,6 @@ test("RELEASEFLOORPACK1: extracted preflight evaluates the stock release floor",
 		base_tag: baseTag, base_sha: underfloor.base, source_sha: underfloorHead,
 		minimum: 1, count: 0, remaining: 1, beads: [],
 	});
-
 	const wrapper = join(staged.root, "scripts", "release-notes.sh");
 	expect(readFileSync(wrapper)).toEqual(readFileSync(join(repo, "scripts", "release-notes.sh")));
 	const incomplete = join(work, "omitted-wrapper");
@@ -156,7 +148,6 @@ test("RELEASEFLOORPACK1: extracted preflight evaluates the stock release floor",
 	expect(missing.stdout).toBe("");
 	expect(existsSync(wrapper)).toBe(true);
 }, fixtureDeadlineS(120) * 1_000);
-
 test("FLEETROUNDPACK1 runs the installed fleet-round judge without checkout sources", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	const entry = "skills/fleet-round/scripts/fleet-round.ts";
@@ -181,7 +172,6 @@ test("FLEETROUNDPACK1 runs the installed fleet-round judge without checkout sour
 		schema: "fleet-round.barrier/v2", state: "UNKNOWN", board: { available: false },
 		projects: [{ project: "demo", verdict: "UNKNOWN" }],
 	});
-
 	// Restore the unbundled entry in a disposable copy with its sibling modules,
 	// but no checkout src/: this is how the previous installed archive failed.
 	const raw = join(work, "unbundled", entry);
@@ -193,7 +183,6 @@ test("FLEETROUNDPACK1 runs the installed fleet-round judge without checkout sour
 	expect(decoder.decode(plant.stderr)).toContain("Cannot find module");
 	expect(decoder.decode(plant.stdout)).toBe("");
 }, fixtureDeadlineS(60) * 1_000);
-
 test("NPMPREFIX1: the sealed package admits explicit project cwd and refuses an ancestor install", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	const project = join(output, "package-install-project");
@@ -211,7 +200,6 @@ test("NPMPREFIX1: the sealed package admits explicit project cwd and refuses an 
 	expect(call(child)).toMatchObject({ block: true, reason: expect.stringContaining(`ancestor ${realpathSync(project)}`) });
 	expect(call(project)).toBeUndefined();
 }, fixtureDeadlineS(60) * 1_000);
-
 test("BOARDLAUNCH1: packaged guard checks live Board custody through its own CLI", async () => {
 	const { staged } = await (stagedArchive ??= stagePackageArchive());
 	// Only the runtime-staged package has the bundled extension and sibling native CLI.
@@ -242,7 +230,6 @@ test("BOARDLAUNCH1: packaged guard checks live Board custody through its own CLI
 		}
 	}
 }, fixtureDeadlineS(60) * 1_000);
-
 test("native release derives the rule manifest from rules, covers it in archive integrity, and refuses corrupted bytes", async () => {
 	expect(asset.filename).toBe(`omp-kit-v1.2.3-${key}.tar.gz`);
 	expect([...bytes.subarray(0, 2)]).toEqual([0x1f, 0x8b]);
@@ -347,7 +334,6 @@ test("native release derives the rule manifest from rules, covers it in archive 
 	expect(staged.files).toContain("tests/live/integrations.json");
 	expect(staged.files).toContain("scripts/check-flywheel-invariants.ts");
 	expect(staged.files).toContain("docs/flywheel-invariants.tsv");
-
 	const shippedFleetGuard = readFileSync(join(staged.root, "extensions", "fleet-guard.ts"), "utf8");
 	expect(shippedFleetGuard).not.toContain("../src/fleet-guard/");
 	expect(shippedFleetGuard).toContain("export");
@@ -406,7 +392,7 @@ test("native release ships and runs the declared SDK judging files", async () =>
 		expect(staged.files).toContain(judgeFile);
 	// Only the declared SDK judging implementation may cross the source-tree exclusion.
 	for (const file of staged.files)
-		if (file.startsWith("src/")) expect(judgingFiles, `unrelated packaged source: ${file}`).toContain(file);
+		if (file.startsWith("src/")) expect([...judgingFiles, ...PACKAGED_RUNTIME_SOURCES], `unrelated packaged source: ${file}`).toContain(file);
 	const sdkSeed = await runStagedSdkSeed(staged.root);
 	const sdkSeedError = new TextDecoder().decode(sdkSeed.stderr);
 	expect(sdkSeed.rc, sdkSeedError).toBe(2);
@@ -1182,7 +1168,21 @@ test("SHIPSCRIPTS1: actual archive retains script dependency validation without 
 	writeFileSync(join(stage, "scripts/fixture-helper.sh"), "#!/bin/sh\nexit 0\n");
 	expect(await checkPackagedScriptDependencies(stage)).toEqual([]);
 }, fixtureDeadlineS(30) * 1_000);
-
+test("PKGCLASSIFIER1: release archive ships the regex-budget classifier and refuses an archive without it", async () => {
+	const stage = ownedTmp("pkgclassifier", { root: output }).path;
+	expect((await runBounded(["tar", "-xf", join(output, asset.filename), "-C", stage], { cwd: output, deadline_s: fixtureDeadlineS(30) })).rc).toBe(0);
+	expect(existsSync(join(stage, "src/regex-budget-classifier.ts"))).toBe(true);
+	expect(checkPackagedScriptModuleImports(stage)).toEqual([]);
+	const bundle = (root: string) => Bun.build({ entrypoints: [join(root, "scripts/regex-budget.ts")], target: "bun", format: "esm", minify: false })
+		.catch((error: unknown) => ({ success: false, logs: (error instanceof AggregateError ? error.errors : [error]).map((item: unknown) => ({ message: item instanceof Error ? `${item.message} ${item.stack ?? ""}` : String(item) })) }));
+	expect((await bundle(stage)).success).toBe(true);
+	rmSync(join(stage, "src/regex-budget-classifier.ts"));
+	const omitted = await bundle(stage);
+	expect(omitted.success).toBe(false);
+	expect(omitted.logs.map(log => `${log.message} ${String(log)}`).join("\n")).toContain("regex-budget-classifier.ts");
+	expect(checkPackagedScriptModuleImports(stage)).toContainEqual({ file: "scripts/regex-budget.ts", error: "MISSING_SCRIPT_MODULE src/regex-budget-classifier.ts" });
+	rmSync(stage, { recursive: true, force: true });
+});
 test("native archive's br admission reaches its creation, review and claim guard entrypoints", async () => {
 	const decoder = new TextDecoder();
 	const staged = join(output, "native-gate-archive");

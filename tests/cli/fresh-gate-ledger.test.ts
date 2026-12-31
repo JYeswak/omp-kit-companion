@@ -30,7 +30,7 @@ interface LedgerRow {
   rig: { runners: string[] };
 }
 
-function runLedger(changed: string, selected: number, rows: StageRow[], declared: string[], enforce = false) {
+function runLedger(changed: string, selected: number, rows: StageRow[], declared: string[], enforce = false, selectionSkipped = false) {
   const scratch = ownedTmp("emptygreen");
   try {
     const dir = scratch.path;
@@ -60,6 +60,7 @@ function runLedger(changed: string, selected: number, rows: StageRow[], declared
         JUDGE: writer, JUDGE_ID: "", START_MS: "1", LOAD_START: "[0,0,0]", WORKER_COUNT: "1",
         FULL_SUITE_TREE_FILE: "",
         ...(enforce ? { OMP_KIT_LEDGER_ENFORCE_SELECTION: "1" } : {}),
+        ...(selectionSkipped ? { SELECTION_SKIPPED: "1" } : {}),
       },
     });
     // A refused run writes no row at all, so the file itself may be absent.
@@ -106,6 +107,13 @@ describe("EMPTYGREEN1", () => {
 
   test("docs-only keeps none", () => {
     const { result, entry } = runLedger("README.md\nchangelog.d/x.md", 0, [], []);
+    expect(entry?.evidence_level).toBe("none");
+    expect(entry?.selection.gap).toBe(false);
+    expect(text(result.stderr)).not.toContain("SELECTION GAP");
+  });
+
+  test("fast-only skipped selection is none without a selection gap", () => {
+    const { result, entry } = runLedger("src/a.ts", 0, [], [], false, true);
     expect(entry?.evidence_level).toBe("none");
     expect(entry?.selection.gap).toBe(false);
     expect(text(result.stderr)).not.toContain("SELECTION GAP");
