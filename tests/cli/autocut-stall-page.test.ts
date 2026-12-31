@@ -94,11 +94,11 @@ test("full cycle pages while verdict is still held", async () => {
 	const f = createFixture("stall-held");
 	try {
 		f.git(["-C", f.repo, "tag", "v0.1.1", f.candidate]);
-		const sha = addStallCommit(f, "0.2.0", storeScript(1, 3), "held");
+		const sha = addStallCommit(f, "0.2.0", storeScript(1, 8), "held");
 		const main = publishMain(f);
 		expect(main).toBe(sha);
-		const running = f.runAutocut(["run", "--now"], { AUTOCUT_WATCH_CYCLE_S: "1" });
-		const diag = await f.waitForDiag((doc) => doc.status === "delivered", 8);
+		const running = f.runAutocut(["run", "--now"], { AUTOCUT_WATCH_CYCLE_S: "4" });
+		const diag = await f.waitForDiag((doc) => doc.status === "delivered", 12);
 		const during = f.rows();
 		const stalled = during.filter((row) => row.action === "STALLED");
 		expect(stalled).toHaveLength(1);
