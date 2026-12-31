@@ -127,6 +127,66 @@ def cmd_shard(tiers_path: Path, shard: int, shards: int, roots: list[str]) -> in
     return 0
 
 
+def build_fast_plan(root: Path, tiers_path: Path, shards: int, junit_dir: Path | None) -> dict:
+    if shards < 1:
+        raise ValueError("shards must be at least 1")
+    tiers = load_tiers(tiers_path)
+    long = set(tiers.get("long", []))
+    measured = tiers.get("measured_ms", {})
+    default_weight = int(tiers.get("threshold_ms", LONG_AFTER_MS))
+    short = [path for path in discover(root, list(FAST_ROOTS)) if path not in long]
+    artifact = parse_junit_files(junit_dir) if junit_dir is not None and junit_dir.exists() else {}
+    weights: dict[str, int] = {}
+    sources: dict[str, str] = {}
+    missing: list[str] = []
+    for path in short:
+        entry = artifact.get(path)
+        if entry is not None and int(entry.get("rc", 1)) == 0:
+            weights[path] = int(entry["ms"])
+            sources[path] = "junit"
+        else:
+            missing.append(path)
+            if path in measured:
+                weights[path] = int(measured[path])
+                sources[path] = "committed"
+            else:
+                weights[path] = default_weight
+                sources[path] = "default"
+    assignment = partition(weights, shards)
+    return {
+        "version": 1,
+        "threshold_ms": default_weight,
+        "shard_count": shards,
+        "artifact_used": any(source == "junit" for source in sources.values()),
+        "artifact_files": len([path for path, source in sources.items() if source == "junit"]),
+        "missing_from_artifact": sorted(missing),
+        "weights_ms": weights,
+        "sources": sources,
+        "shards": assignment,
+    }
+
+
+def cmd_plan_fast(root: Path, tiers_path: Path, shards: int, junit_dir: Path | None, out: Path) -> int:
+    plan = build_fast_plan(root.resolve(), tiers_path, shards, junit_dir)
+    out.write_text(json.dumps(plan, sort_keys=True, indent=2) + "\n")
+    counts = {name: sum(1 for source in plan["sources"].values() if source == name)
+              for name in ("junit", "committed", "default")}
+    print(f"fast plan: {len(plan['weights_ms'])} files in {shards} shards; "
+          f"junit={counts['junit']} committed={counts['committed']} default={counts['default']} "
+          f"missing_artifact={len(plan['missing_from_artifact'])}")
+    return 0
+
+
+def cmd_plan_shard(plan_path: Path, shard: int) -> int:
+    plan = json.loads(plan_path.read_text())
+    count = int(plan.get("shard_count", 0))
+    if not 1 <= shard <= count:
+        raise ValueError(f"shard {shard} outside 1..{count}")
+    for path in sorted(plan["shards"][shard - 1]):
+        print(path)
+    return 0
+
+
 def cmd_fast_cover(tiers_path: Path, shards: int | None, roots: list[str], strict_coverage: bool = False,
                    pipeline_junit_dir: Path | None = None) -> int:
     """Prove the fast matrix runs every short file exactly once on this tree, and report every file no lane runs."""
@@ -647,6 +707,14 @@ def main(argv: list[str] | None = None) -> int:
     refresh_cmd.add_argument("--force", action="store_true")
     check_cmd = sub.add_parser("check", parents=[tier_parent])
     check_cmd.add_argument("--junit-dir", type=Path, required=True)
+    plan_fast_cmd = sub.add_parser("plan-fast", parents=[tier_parent])
+    plan_fast_cmd.add_argument("--root", type=Path, default=REPO)
+    plan_fast_cmd.add_argument("--shards", type=int, required=True)
+    plan_fast_cmd.add_argument("--junit-dir", type=Path)
+    plan_fast_cmd.add_argument("--out", type=Path, required=True)
+    plan_shard_cmd = sub.add_parser("plan-shard")
+    plan_shard_cmd.add_argument("--plan", type=Path, required=True)
+    plan_shard_cmd.add_argument("--shard", type=int, required=True)
     pr_long_cmd = sub.add_parser("pr-long", parents=[tier_parent])
     pr_long_cmd.add_argument("--root", type=Path, default=REPO)
     pr_long_cmd.add_argument("--base")
@@ -666,6 +734,10 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_fast_cover(args.tiers, args.shards, args.roots, args.strict_coverage, args.pipeline_junit_dir)
     if args.mode == "timings":
         return cmd_timings(args.tiers, args.junit_dir, args.out)
+    if args.mode == "plan-fast":
+        return cmd_plan_fast(args.root, args.tiers, args.shards, args.junit_dir, args.out)
+    if args.mode == "plan-shard":
+        return cmd_plan_shard(args.plan, args.shard)
     if args.mode == "pr-long":
         return cmd_pr_long(args.tiers, args.root.resolve(), base=args.base, head=args.head,
                            changed_files=args.changed_file, as_json=args.json, as_plan=args.plan)

@@ -119,6 +119,97 @@ test("tier-timing-audit reports missing and double-off timings and refresh updat
 	}
 });
 
+test("FASTPLAN1 fast plan uses artifact timings once, falls back for missing and half artifacts, and schedules a new test without a time", async () => {
+	const scratch = ownedTmp("fast-plan-artifact", { bead: "ompkit-fr929r" });
+	try {
+		const repo = join(scratch.path, "repo");
+		const scriptSource = process.env.FAST_PLAN_SCRIPT ?? join(root, ".github/long-tier-tools.py");
+		for (const dir of [".github", "scripts", "tests/cli", "tests/fleet-guard"]) {
+			mkdirSync(join(repo, dir), { recursive: true });
+		}
+		copyFileSync(scriptSource, join(repo, ".github/long-tier-tools.py"));
+		copyFileSync(join(root, "scripts/pysafe.py"), join(repo, "scripts/pysafe.py"));
+		const files = ["tests/cli/a.test.ts", "tests/cli/b.test.ts", "tests/cli/c.test.ts", "tests/fleet-guard/d.test.ts"];
+		for (const file of files) writeFileSync(join(repo, file), 'import { test } from "bun:test"; test("fixture", () => {});\n');
+		const tiers = join(repo, ".github/release-test-tiers.json");
+		writeFileSync(tiers, JSON.stringify({
+			version: 1, threshold_ms: 10000,
+			source: { commit: "a".repeat(40), tree: "b".repeat(40), verdict_sha256: "c".repeat(64) },
+			measured_ms: {
+				"tests/cli/a.test.ts": 20000,
+				"tests/cli/b.test.ts": 10000,
+				"tests/fleet-guard/d.test.ts": 30000,
+			},
+			long: [],
+		}, null, 2) + "\n");
+		const git = async (...args: string[]) => {
+			const result = await runFixtureAsync(["git", ...args], { cwd: repo, floor_s: 10 });
+			expect(result.rc, text(result.stderr)).toBe(0);
+		};
+		await git("init", "-q");
+		await git("add", "-A");
+		await git("-c", "user.name=Fast plan fixture", "-c", "user.email=fast-plan@example.invalid", "commit", "-qm", "[test] fast plan fixture");
+		const plan = async (name: string, artifact?: string) => {
+			const out = join(scratch.path, `${name}.json`);
+			const argv = ["python3", "-I", "-B", ".github/long-tier-tools.py", "plan-fast", "--root", repo,
+				"--tiers", tiers, "--shards", "2", "--out", out];
+			if (artifact !== undefined) argv.push("--junit-dir", artifact);
+			const result = await runFixtureAsync(argv, { cwd: repo, floor_s: 10 });
+			expect(result.rc, text(result.stderr)).toBe(0);
+			return { out, data: JSON.parse(readFileSync(out, "utf8")) as {
+				artifact_used: boolean; missing_from_artifact: string[];
+				weights_ms: Record<string, number>; sources: Record<string, string>; shards: string[][];
+			} };
+		};
+		const assertPlan = async (out: string, data: { shards: string[][] }) => {
+			const listed: string[] = [];
+			for (const shard of [1, 2]) {
+				const result = await runFixtureAsync(["python3", "-I", "-B", ".github/long-tier-tools.py",
+					"plan-shard", "--plan", out, "--shard", String(shard)], { cwd: repo, floor_s: 10 });
+				expect(result.rc, text(result.stderr)).toBe(0);
+				const lines = text(result.stdout).split("\n").filter(Boolean);
+				expect(lines).toEqual([...data.shards[shard - 1]!].sort());
+				listed.push(...lines);
+			}
+			expect(listed.sort()).toEqual([...files].sort());
+		};
+		const missing = await plan("missing");
+		expect(missing.data.artifact_used).toBe(false);
+		expect(missing.data.sources).toEqual({
+			"tests/cli/a.test.ts": "committed",
+			"tests/cli/b.test.ts": "committed",
+			"tests/cli/c.test.ts": "default",
+			"tests/fleet-guard/d.test.ts": "committed",
+		});
+		expect(missing.data.weights_ms["tests/cli/c.test.ts"]).toBe(10000);
+		await assertPlan(missing.out, missing.data);
+		const halfDir = join(scratch.path, "half-junit");
+		mkdirSync(halfDir);
+		writeFileSync(join(halfDir, "junit-fast-1.xml"), `<testsuites>
+			<testsuite file="tests/cli/a.test.ts" time="4.0"><testcase file="tests/cli/a.test.ts" time="4.0"/></testsuite>
+			<testsuite file="tests/cli/b.test.ts" time="2.0"><testcase file="tests/cli/b.test.ts" time="2.0"/></testsuite>
+		</testsuites>`);
+		const half = await plan("half", halfDir);
+		expect(half.data.artifact_used).toBe(true);
+		expect(half.data.sources).toEqual({
+			"tests/cli/a.test.ts": "junit",
+			"tests/cli/b.test.ts": "junit",
+			"tests/cli/c.test.ts": "default",
+			"tests/fleet-guard/d.test.ts": "committed",
+		});
+		expect(half.data.weights_ms).toEqual({
+			"tests/cli/a.test.ts": 4000,
+			"tests/cli/b.test.ts": 2000,
+			"tests/cli/c.test.ts": 10000,
+			"tests/fleet-guard/d.test.ts": 30000,
+		});
+		expect(half.data.missing_from_artifact).toEqual(["tests/cli/c.test.ts", "tests/fleet-guard/d.test.ts"]);
+		await assertPlan(half.out, half.data);
+	} finally {
+		scratch.cleanup();
+	}
+});
+
 // Same scoped candidate in both runs. The parent plant must actually reach its slow test, not just reject the policy.
 test("main release set excludes measured slow tests and binds its digest to a complete verdict", async () => {
 	const scratch = ownedTmp("full-suite-long-tier", { bead: "ompkit-vsg6s" });
