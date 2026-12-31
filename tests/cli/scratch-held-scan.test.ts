@@ -1,10 +1,17 @@
-import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { afterEach, expect, test } from "bun:test";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { applyReap, inspectOne, LSOF_TIMEOUT_MS, quarantineDir, snapshotClear,
 	takeLsofSnapshot, type ApplyDeps, type ScratchRunner } from "../../src/scratch.ts";
-import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+
+// SCRATCH_HELD_SCAN_MODULE lets scripts/plant-parent.sh run these tests against the parent commit.
+const heldScan = (await import(process.env.SCRATCH_HELD_SCAN_MODULE ?? "../../src/scratch-held-scan.ts")) as {
+	scanHeldTrees: (run: ScratchRunner,
+		trees: readonly { path: string; priorPaths: readonly string[]; entries: readonly { dev: number; ino: number }[] }[],
+		timeoutMs: number) => Map<string, boolean | null>;
+};
 
 /** HELDSCAN1 (ompkit-gjqel): each hold descriptor proves alone. A combined
  * case lets one descriptor mask a break in the other (bvjx1 attempt 3
@@ -87,3 +94,141 @@ test("HELDSCAN1: the retirement recheck holds on the prior path alone end to end
 		tmp.cleanup();
 	}
 }, fixtureDeadlineS(20) * 1000);
+
+type HeldTree = { path: string; priorPaths: readonly string[]; entries: readonly { dev: number; ino: number }[] };
+
+afterEach(cleanupAllOwnedTmp);
+
+const LSOF_ARGV = ["lsof", "-nP", "-O", "+w", "-F0pfnDi"];
+
+function doc(...fields: string[]): string {
+	return `${fields.join("\0")}\0\n`;
+}
+
+function hexDevice(dev: number): string {
+	return `D0x${dev.toString(16)}`;
+}
+
+interface FakeOpts {
+	code?: number | null;
+	stderr?: string;
+	timedOut?: boolean;
+	truncated?: boolean;
+}
+
+function fakeLsof(text: string, fake: FakeOpts = {}): ScratchRunner & { calls: number } {
+	const dir = ownedTmp("heldscan");
+	const file = join(dir.path, "lsof.out");
+	writeFileSync(file, text);
+	let calls = 0;
+	const run = ((argv: readonly string[], opts?: Parameters<ScratchRunner>[1]) => {
+		calls++;
+		expect([...argv]).toEqual(LSOF_ARGV);
+		const reader = opts?.readStdoutFile;
+		if (reader !== undefined) {
+			const fd = openSync(file, "r");
+			try {
+				reader(fd, Buffer.byteLength(text));
+			} finally {
+				closeSync(fd);
+			}
+		}
+		return {
+			code: fake.code ?? 0,
+			stdout: "",
+			stderr: fake.stderr ?? "",
+			...(fake.timedOut === true ? { timedOut: true } : {}),
+			...(fake.truncated === true ? { truncated: true } : {}),
+		};
+	}) as ScratchRunner & { calls: number };
+	Object.defineProperty(run, "calls", { get: () => calls });
+	return run;
+}
+
+function heldTree(path: string, extra: Partial<HeldTree> = {}): HeldTree {
+	return { path, priorPaths: [], entries: [], ...extra };
+}
+
+test("HELDSCAN1 control: one scan serves three trees and a descriptor inside one holds only that tree", () => {
+	const trees = [heldTree("/a"), heldTree("/b"), heldTree("/c")];
+	const text = doc("p101") + doc("f3", hexDevice(0x1000010), "i99", "n/b/file.txt");
+	const run = fakeLsof(text);
+	const result = heldScan.scanHeldTrees(run, trees, fixtureDeadlineS(5) * 1000);
+	expect(run.calls).toBe(1);
+	expect(result.get("/a")).toBe(true);
+	expect(result.get("/b")).toBe(false);
+	expect(result.get("/c")).toBe(true);
+});
+
+test("HELDSCAN1 control: a deleted-suffix name alone holds its tree", () => {
+	const trees = [heldTree("/a"), heldTree("/z")];
+	const text = doc("p11") + doc("f3", hexDevice(0x1000010), "i7", "n/a (deleted)");
+	const run = fakeLsof(text);
+	const result = heldScan.scanHeldTrees(run, trees, fixtureDeadlineS(5) * 1000);
+	expect(run.calls).toBe(1);
+	expect(result.get("/a")).toBe(false);
+	expect(result.get("/z")).toBe(true);
+});
+
+test("HELDSCAN1 control: a prior-path name alone holds its tree", () => {
+	const trees = [heldTree("/a", { priorPaths: ["/old/a"] }), heldTree("/z")];
+	const text = doc("p12") + doc("f4", "n/old/a/nested/file");
+	const run = fakeLsof(text);
+	const result = heldScan.scanHeldTrees(run, trees, fixtureDeadlineS(5) * 1000);
+	expect(run.calls).toBe(1);
+	expect(result.get("/a")).toBe(false);
+	expect(result.get("/z")).toBe(true);
+});
+
+test("HELDSCAN1 control: only a descriptor whose device and inode match a listed entry holds its tree", () => {
+	const trees = [
+		heldTree("/h", { entries: [{ dev: 100, ino: 55 }] }),
+		heldTree("/h2", { entries: [{ dev: 101, ino: 55 }] }),
+		heldTree("/h3", { entries: [{ dev: 100, ino: 56 }] }),
+	];
+	const text = doc("p21") + doc("f5", hexDevice(100), "i55", "n/other/path");
+	const run = fakeLsof(text);
+	const result = heldScan.scanHeldTrees(run, trees, fixtureDeadlineS(5) * 1000);
+	expect(run.calls).toBe(1);
+	expect(result.get("/h")).toBe(false);
+	expect(result.get("/h2")).toBe(true);
+	expect(result.get("/h3")).toBe(true);
+});
+
+test("HELDSCAN1 control: timeout, truncation, bad rc, stderr and unparseable fields give null for every tree", () => {
+	const heldDoc = doc("p31") + doc("f3", hexDevice(0x1000010), "i8", "n/a/held.txt");
+	const trees = () => [heldTree("/a"), heldTree("/b")];
+	const cases: Array<{ name: string; text: string; fake: FakeOpts }> = [
+		{ name: "timeout", text: heldDoc, fake: { code: null, timedOut: true } },
+		{ name: "truncation", text: heldDoc, fake: { code: null, truncated: true } },
+		{ name: "bad-rc", text: heldDoc, fake: { code: 2 } },
+		{ name: "stderr", text: heldDoc, fake: { code: 0, stderr: "boom" } },
+		{ name: "unparseable", text: `${heldDoc}${doc("Xbogus")}`, fake: {} },
+	];
+	for (const failure of cases) {
+		const run = fakeLsof(failure.text, failure.fake);
+		const result = heldScan.scanHeldTrees(run, trees(), fixtureDeadlineS(5) * 1000);
+		expect({ case: failure.name, a: result.get("/a"), b: result.get("/b") }).toEqual({
+			case: failure.name,
+			a: null,
+			b: null,
+		});
+	}
+});
+
+test("HELDSCAN1 framing: a descriptor split across LF sets fails every tree", () => {
+	const trees = [heldTree("/a"), heldTree("/b")];
+	const text = doc("p1") + doc("f3") + doc("n/unrelated");
+	const run = fakeLsof(text);
+	const result = heldScan.scanHeldTrees(run, trees, fixtureDeadlineS(5) * 1000);
+	expect(result.get("/a")).toBeNull();
+	expect(result.get("/b")).toBeNull();
+});
+
+test("HELDSCAN1 framing: a bare n names nothing and carries no hold evidence", () => {
+	const trees = [heldTree("/a")];
+	const text = doc("p1") + doc("f3", "n");
+	const run = fakeLsof(text);
+	const result = heldScan.scanHeldTrees(run, trees, fixtureDeadlineS(5) * 1000);
+	expect(result.get("/a")).toBe(true);
+});
