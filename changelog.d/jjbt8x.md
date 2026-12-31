@@ -1,0 +1,1 @@
+- The live `regex-reminder-js-edit-fire` scenario now edits with the OMP hashline `[src/dynamic.ts#E8BF]` + `PUT 1.=1:` form, so the long-tier e2e-live step passes after the regex-budget stage instead of rejecting the old `@@:open` input.
