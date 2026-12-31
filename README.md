@@ -183,7 +183,7 @@ to bind an approved receipt to goal dispatch.
 ```sh
 omp-kit send SESSION PANE "message" --json   # proves delivery; needs a bead id or --no-bead-reason
 omp-kit goal-swap SESSION PANE "objective" --json # drop, confirm, set; prove new id
-omp-kit fleet liveset --json                  # read-only: desired vs. observed seats
+omp-kit fleet liveset --json                  # read-only seat compare
 omp-kit fleet flush-pending --json           # plan: queued bands, frozen turns
 ```
 
@@ -528,7 +528,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit intake` | `intake --from joshua --text TEXT --seat SEAT [--kind rule\|work]` | Record one request, resolve the seat's role, print DO or ROUTE | `omp-kit intake --from joshua --text 'fix this test' --seat chief --json` |
 | `omp-kit value` | `value [--project PATH]` | Measure the project's declared user-value metric against target | `omp-kit value --project . --json` |
 | `omp-kit imessage` | `imessage poll\|send TEXT\|notify-blocked\|brief` | Poll Joshua's handle into the lead seat (others dropped by hash) | `omp-kit imessage poll --json` |
-| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn` | Compare seats, inspect queued input and frozen turns, or plan respawning stale panes | `omp-kit fleet liveset --json` |
+| `omp-kit fleet` | `fleet liveset\|flush-pending\|respawn\|pause\|resume\|observe\|help\|doctor` | Seats, input, bounded pause/resume, observe, doctor | `omp-kit fleet liveset --json` |
 | `omp-kit scratch` | `scratch plan\|release DIR\|index-lock --repo DIR [--apply --yes]` | Preview, release, quarantine or delete scratch; index-lock reports HELD pid and orphan helpers | `omp-kit scratch plan --json` |
 | `omp-kit checkouts` | `checkouts plan\|reap\|reaper\|census [--source DIR] [--write] [--sizes] [--timeout-ms N]` | Reaper and census | `omp-kit checkouts census --json` |
 | `omp-kit board-reap` | `board-reap [--dry-run \| --apply --yes]` | Reap gone cards | `omp-kit board-reap --json` |

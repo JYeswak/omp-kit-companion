@@ -5,6 +5,7 @@ import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 import type { proveTernCliSend as Send } from "../../src/send.ts";
 import { fixtureDeadlineS, runFixtureAsync } from "./fixture-process.ts";
+import { runFleetControlVerb, type ControlState, type DoctorEvidence, type FleetControlEffects, type HoldRow, type SeatEvidence } from "../../src/fleet-control.ts";
 
 const CLI = process.env.CLI_SOURCE ?? join(import.meta.dir, "../../src/cli.ts");
 // The planted-negative command swaps the defining module for its parent copy.
@@ -329,4 +330,165 @@ test("FLEETCTL1 a hold installed after load blocks at the recheck gate", async (
 		expect(mod.gateFleetWake(policy, { project, seat: "tern:1" }, { action: "send" }))
 			.toMatchObject({ code: "FLEET_HOLD_ACTIVE" });
 	} finally { await f.close(); }
+});
+type FixtureSeat = SeatEvidence & { refusePause?: boolean };
+function controlFixture(seats: FixtureSeat[], doctorEvidence?: Partial<DoctorEvidence>) {
+	const registry: HoldRow[] = [{ seat: "NeighborSeat", classes: ["NO_LANES"], decision: "individual neighbor", until: "2999-01-01T00:00:00Z" }];
+	let state: ControlState | null = null;
+	const counts = { registryWrites: 0, stateWrites: 0, locks: 0, sends: 0, pauses: 0, resumes: 0 };
+	const calls = { pause: [] as string[], resume: [] as string[], sent: [] as string[] };
+	const cloneRow = (row: HoldRow): HoldRow => ({ ...row, ...(Array.isArray(row.classes) ? { classes: [...row.classes] } : {}) });
+	const cloneGoal = (goal: SeatEvidence["goal"]) => goal ? { ...goal } : null;
+	const snapshot = (): SeatEvidence[] => seats.map(seat => ({ ...seat, goal: cloneGoal(seat.goal), lanes: [...seat.lanes], reservations: seat.reservations ? [...seat.reservations] : null }));
+	const evidence: DoctorEvidence = {
+		alarms: [{ status: "OK", detail: "fixture alarm healthy" }],
+		launchd: [{ label: "com.example.omp-kit.chief", status: "OK", detail: "loaded" }],
+		stale_wip: [],
+		agent_root: { path: "/fixture/.omp", volume: "1", expected_volume: "/fixture", status: "OK", detail: "on expected volume" },
+		...doctorEvidence,
+	};
+	const effects: FleetControlEffects = {
+		now: () => Date.parse("2026-12-30T12:00:00Z"),
+		registryPath: () => "/fixture/chief/podboss-exempt.json",
+		readRegistry: () => ({ status: "ok", rows: registry.map(cloneRow), path: "/fixture/chief/podboss-exempt.json" }),
+		writeRegistry: rows => { counts.registryWrites++; registry.length = 0; registry.push(...rows.map(cloneRow)); },
+		readState: () => ({ status: "ok", state: state ? JSON.parse(JSON.stringify(state)) as ControlState : null }),
+		writeState: next => { counts.stateWrites++; state = next ? JSON.parse(JSON.stringify(next)) as ControlState : null; },
+		lock: async () => { counts.locks++; return { release() {} }; },
+		seats: async () => ({ rows: snapshot(), errors: [] }),
+		postWip: async seat => { counts.sends++; calls.sent.push(seat.seat); return { delivered: true }; },
+		pauseGoal: async seat => {
+			counts.pauses++; calls.pause.push(seat.seat);
+			const target = seats.find(item => item.seat === seat.seat)!;
+			if (target.refusePause) return { status: "REFUSED", goal_id: target.goal?.id ?? null, detail: "fixture refusal" };
+			if (!target.goal || target.goal.status === "none") return { status: "NO_GOAL", goal_id: null };
+			if (target.goal.status === "paused") return { status: "ALREADY_PAUSED", goal_id: target.goal.id };
+			target.goal = { ...target.goal, status: "paused" };
+			return { status: "PAUSED", goal_id: target.goal.id };
+		},
+		resumeGoal: async (seat, goalId) => {
+			counts.resumes++; calls.resume.push(seat.seat);
+			const target = seats.find(item => item.seat === seat.seat)!;
+			if (!target.goal || target.goal.id !== goalId) return { status: "INDEPENDENT", goal_id: target.goal?.id ?? null };
+			if (target.goal.status === "active") return { status: "ACTIVE", goal_id: goalId };
+			if (target.goal.status !== "paused") return { status: "NO_GOAL", goal_id: null };
+			target.goal = { ...target.goal, status: "active" };
+			return { status: "ACTIVE", goal_id: goalId };
+		},
+		doctor: async () => ({ ...evidence, alarms: [...evidence.alarms], launchd: [...evidence.launchd], stale_wip: evidence.stale_wip ? [...evidence.stale_wip] : null }),
+	};
+	return { effects, registry, counts, calls, getState: () => state };
+}
+const controlSeat = (overrides: Partial<FixtureSeat> & Pick<FixtureSeat, "seat" | "agent" | "goal">): FixtureSeat => ({
+	project: `/fixture/${overrides.agent}`, session: overrides.agent, observed: true, reason: null, lanes: [], reservations: [],
+	last_close: "closed 5m ago", composer: "empty", busy: false, publication: false, stale_wip: null, ...overrides,
+});
+const applyFlags = (...extra: [string, string | true][]) => new Map<string, string | true>([["--apply", true], ["--yes", true], ...extra]);
+
+test("FLEETCTL1 fleet pause has native help and dry-run grammar", async () => {
+	const f = fixture();
+	try {
+		const help = await runFixtureAsync([process.execPath, CLI, "fleet", "pause", "--help"], { env: f.env, cwd: import.meta.dir, floor_s: fixtureDeadlineS(30) });
+		const helpOut = new TextDecoder().decode(help.stdout), helpErr = new TextDecoder().decode(help.stderr);
+		expect(help.rc, helpOut + helpErr).toBe(0);
+		expect(helpOut).toContain("Usage: omp-kit fleet pause --until ISO");
+		for (const flag of ["--until", "--reason", "--seat", "--dry-run", "--apply", "--yes"]) expect(helpOut).toContain(flag);
+		const dry = await runFixtureAsync([process.execPath, CLI, "fleet", "pause", "--dry-run", "--json"], { env: f.env, cwd: import.meta.dir, floor_s: fixtureDeadlineS(30) });
+		expect(dry.rc).toBe(2);
+		const body = JSON.parse(new TextDecoder().decode(dry.stdout));
+		expect(body.errors?.[0]?.code).toBe("UNTIL_REQUIRED");
+		expect(JSON.stringify(body)).not.toContain("UNKNOWN_SUBCOMMAND");
+	} finally { await f.close(); }
+});
+
+test("FLEETCTL1 resume reads back every goal active and never changes identities", async () => {
+	const seats = [
+		controlSeat({ seat: "tern:1", agent: "Alpha", goal: { id: "goal-a", status: "active", objective: "A" }, lanes: ["tern:2"] }),
+		controlSeat({ seat: "tern:2", agent: "Beta", goal: { id: "goal-b", status: "active", objective: "B" } }),
+		controlSeat({ seat: "tern:3", agent: "Gamma", goal: { id: "goal-c", status: "paused", objective: "C" } }),
+	];
+	const fx = controlFixture(seats);
+	const paused = await runFleetControlVerb("pause", applyFlags(["--until", "2999-01-01T00:00:00Z"], ["--reason", "fixture pause"]), { effects: fx.effects });
+	expect(paused.code, JSON.stringify(paused)).toBe(0);
+	expect(paused.data.overall).toBe("COMPLETE");
+	expect(fx.registry).toHaveLength(2);
+	expect(fx.getState()?.goals.map(goal => [goal.seat, goal.goal_id])).toEqual([["tern:1", "goal-a"], ["tern:2", "goal-b"]]);
+	expect(seats[2]!.goal?.status).toBe("paused");
+	const beforeWrites = { ...fx.counts };
+	const beforeRegistry = JSON.stringify(fx.registry);
+	const dry = await runFleetControlVerb("resume", new Map([["--dry-run", true]]), { effects: fx.effects });
+	expect(dry.code).toBe(0);
+	expect(dry.data).toMatchObject({ overall: "PLAN", dry_run: true, writes: 0, sends: 0 });
+	expect(fx.counts).toEqual(beforeWrites);
+	expect(JSON.stringify(fx.registry)).toBe(beforeRegistry);
+	expect(seats.slice(0, 2).every(seat => seat.goal?.status === "paused")).toBe(true);
+	const resumed = await runFleetControlVerb("resume", applyFlags(), { effects: fx.effects });
+	expect(resumed.code, JSON.stringify(resumed)).toBe(0);
+	expect(resumed.data.overall).toBe("COMPLETE");
+	expect(seats[0]!.goal).toMatchObject({ id: "goal-a", status: "active" });
+	expect(seats[1]!.goal).toMatchObject({ id: "goal-b", status: "active" });
+	expect(seats[2]!.goal).toMatchObject({ id: "goal-c", status: "paused" });
+	expect(fx.calls.resume).toEqual(["tern:1", "tern:2"]);
+	expect(fx.calls.pause).toEqual(["tern:1", "tern:2", "tern:3"]);
+	expect(fx.registry).toEqual([{ seat: "NeighborSeat", classes: ["NO_LANES"], decision: "individual neighbor", until: "2999-01-01T00:00:00Z" }]);
+	expect(fx.getState()).toBeNull();
+});
+
+test("FLEETCTL1 pause reports busy and refused seats as partial without interrupting publication", async () => {
+	const seats = [
+		controlSeat({ seat: "tern:1", agent: "Alpha", goal: { id: "goal-a", status: "active" } }),
+		controlSeat({ seat: "tern:2", agent: "Beta", goal: { id: "goal-b", status: "active" }, busy: true }),
+		controlSeat({ seat: "tern:3", agent: "Gamma", goal: { id: "goal-c", status: "active" }, publication: true }),
+		controlSeat({ seat: "tern:4", agent: "Delta", goal: { id: "goal-d", status: "active" }, refusePause: true }),
+	];
+	const fx = controlFixture(seats);
+	const result = await runFleetControlVerb("pause", applyFlags(["--until", "2999-01-01T00:00:00Z"]), { effects: fx.effects });
+	expect(result.code).toBe(1);
+	expect(result.data.overall).toBe("PARTIAL");
+	expect(result.data.partial).toBe(true);
+	const rows = result.data.seats as { seat: string; status: string; goal_id_after: string | null }[];
+	expect(rows.map(row => row.status)).toEqual(["PAUSED", "BUSY", "BUSY", "REFUSED"]);
+	expect(fx.calls.pause).toEqual(["tern:1", "tern:4"]);
+	expect(fx.getState()?.goals.map(goal => goal.goal_id)).toEqual(["goal-a"]);
+	expect(seats[1]!.goal?.status).toBe("active");
+	expect(seats[2]!.goal?.status).toBe("active");
+});
+
+test("FLEETCTL1 dry-run pause writes nothing and sends nothing", async () => {
+	const seats = [controlSeat({ seat: "tern:1", agent: "Alpha", goal: { id: "goal-a", status: "active" }, lanes: ["tern:2"] })];
+	const fx = controlFixture(seats);
+	const result = await runFleetControlVerb("pause", new Map([["--until", "2999-01-01T00:00:00Z"], ["--dry-run", true]]), { effects: fx.effects });
+	expect(result.code).toBe(0);
+	expect(result.data).toMatchObject({ overall: "PLAN", dry_run: true, writes: 0, sends: 0 });
+	expect(fx.counts).toMatchObject({ registryWrites: 0, stateWrites: 0, locks: 0, sends: 0, pauses: 0, resumes: 0 });
+	expect(fx.registry).toHaveLength(1);
+	expect(seats[0]!.goal?.status).toBe("active");
+});
+
+test("FLEETCTL1 observe and doctor distinguish unseen from healthy and never mutate", async () => {
+	const seats = [
+		controlSeat({ seat: "tern:1", agent: "Alpha", goal: { id: "goal-a", status: "active" }, reservations: ["src/a.ts"] }),
+		controlSeat({ seat: "tern:2", agent: "Beta", goal: null, observed: false, reason: "Tern observation unavailable", lanes: [] }),
+	];
+	const unseen = controlFixture(seats);
+	const observed = await runFleetControlVerb("observe", new Map(), { effects: unseen.effects });
+	expect(observed.code).toBe(1);
+	expect(observed.data.overall).toBe("INCOMPLETE");
+	expect((observed.data.seats as { seat: string; observed: string }[]).map(row => [row.seat, row.observed])).toEqual([["tern:1", "SEEN"], ["tern:2", "UNSEEN"]]);
+	expect(unseen.counts).toMatchObject({ registryWrites: 0, stateWrites: 0, locks: 0, sends: 0, pauses: 0, resumes: 0 });
+	const doctorUnseenFx = controlFixture([seats[0]!], { alarms: [{ status: "UNSEEN", detail: "No local alarm state" }], stale_wip: null });
+	const doctorUnseen = await runFleetControlVerb("doctor", new Map(), { effects: doctorUnseenFx.effects });
+	expect(doctorUnseen.code).toBe(3);
+	expect(doctorUnseen.data.overall).toBe("INCOMPLETE");
+	expect((doctorUnseen.data.checks as { component: string; status: string }[]).some(check => check.component === "alarm" && check.status === "UNSEEN")).toBe(true);
+	expect(doctorUnseenFx.counts).toMatchObject({ registryWrites: 0, stateWrites: 0, locks: 0, sends: 0, pauses: 0, resumes: 0 });
+	const healthySeats = [seats[0]!];
+	const healthy = controlFixture(healthySeats);
+	const doctorOk = await runFleetControlVerb("doctor", new Map([["--expected-volume", "/fixture"]]), { effects: healthy.effects });
+	expect(doctorOk.code, JSON.stringify(doctorOk)).toBe(0);
+	expect(doctorOk.data.overall).toBe("OK");
+	expect(healthy.counts).toMatchObject({ registryWrites: 0, stateWrites: 0, locks: 0, sends: 0, pauses: 0, resumes: 0 });
+	const readOnly = await runFleetControlVerb("observe", applyFlags(), { effects: healthy.effects });
+	expect(readOnly.code).toBe(2);
+	expect(readOnly.errors?.[0]?.code).toBe("FLEET_READ_ONLY");
 });
