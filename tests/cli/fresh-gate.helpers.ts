@@ -105,7 +105,7 @@ export function affectedArchive(fx: SaveFixture, answer: number, expected: numbe
 	writeFileSync(join(dir, "bunfig.toml"), "[test]\ntimeout = 120000\n");
 	writeFileSync(join(dir, "MANIFEST.tsv"), "name\tsha256\tclass\tpack\n");
 	// A docs path in source text is a help pointer, not a dependency.
-	writeFileSync(join(dir, "lib/mod.ts"), `// see docs/notes.md\nexport const answer = (): number => ${answer};\n`);
+	writeFileSync(join(dir, "lib/mod.ts"), `// see the notes file\nexport const answer = (): number => ${answer};\n`);
 	writeFileSync(join(dir, "tests/cli/mod.test.ts"), `
 import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
