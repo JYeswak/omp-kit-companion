@@ -6,7 +6,7 @@
 // Planted: make the slot-named copy's source unreadable; every member reports UNJUDGED naming the
 // OSError and never a clean judge.
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -53,6 +53,18 @@ async function freshClone(name: string): Promise<{ repo: string; script: string 
 	rmSync(join(repo, "tsconfig.json"));
 	mkdirSync(dirname(join(repo, fragment)), { recursive: true });
 	writeFileSync(join(repo, fragment), "### Fixed\n\n- IDXPIN1 fixture fragment.\n");
+	// A hosted runner has no installed hook chain, so the fixture installs the clone's own chain
+	// from the clone's scripts instead of depending on the source checkout's hooks or an ovnfs fallback.
+	const installed = await sh(["sh", join(repo, "scripts", "install-commit-msg-bead.sh"), repo], repo, 120);
+	expect(installed.rc, installed.out).toBe(0);
+	const hooks = join(repo, ".git", "hooks");
+	const chain = join(hooks, "hooks.d", "pre-commit");
+	expect(existsSync(join(hooks, "pre-commit")), "fixture clone has no pre-commit runner").toBe(true);
+	expect(statSync(join(hooks, "pre-commit")).mode & 0o111, "fixture clone pre-commit runner is not executable").not.toBe(0);
+	expect(existsSync(chain), "fixture clone has no pre-commit chain").toBe(true);
+	const stagedMembers = (await sh(["sh", "-c", `for f in "${chain}"/*-omp-kit-staged-*; do [ -x "$f" ] && printf '%s\\n' "$f"; done`], repo)).out
+		.split("\n").filter(Boolean);
+	expect(stagedMembers.length).toBeGreaterThanOrEqual(12);
 	writeFileSync(join(scratch.path, name + ".message.txt"), "test: idxpin1 fixture\n\nBead: ompkit-a2osb\n");
 	return { repo, script };
 }
