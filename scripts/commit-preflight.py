@@ -138,30 +138,31 @@ SHELLCHECK_IMAGE = 'koalaman/shellcheck:v0.9.0'
 # ~0.6-1.0 s staged members off one serial path without oversubscribing a land
 # host; measured 5.0 s serial -> 2.0 s here (2026-12-09).
 STAGED_CHECK_WORKERS = 6
-
-# LOADSCALED1 (ompkit-13jw7): scale the fixed per-command bound by the same
-# clamped host-load factor the fixture lane uses (load1/ncpu*4 in [1,4]), so a
-# wedged-or-slow daemon still fails UNJUDGED in seconds under load instead of
-# flaking a fixed 15 s bound when verdict slots fill after the sample.
+# PREFLIGHTLOAD1: load-scaled command deadline reads OMP_KIT_LOAD_OVERRIDE like src/kitlib/load.ts.
+def _num(text) -> float:
+    text = str(text).strip()
+    try: return 0.0 if not text else (float(int(text, 16)) if text[:2].lower() == '0x' else float(text))
+    except (TypeError, ValueError, OverflowError): return math.nan
+def host_load_reading():
+    override = os.environ.get('OMP_KIT_LOAD_OVERRIDE')
+    if override is not None:
+        parts = override.split('/')
+        return _num(parts[0] if parts else ''), _num(parts[1] if len(parts) > 1 else '')
+    try: return os.getloadavg()[0], os.cpu_count()
+    except (OSError, AttributeError): return math.nan, os.cpu_count()
+def _host_load_factor(load1, ncpu) -> float:
+    try: return 4.0 if not (load1 >= 0) or not (ncpu > 0) else max(1.0, min(4.0, (load1 / ncpu) * 4.0))
+    except (TypeError, ValueError, OverflowError): return 4.0
+def _fmt(value) -> str: return str(int(value)) if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value == int(value) else str(value)
 def load_factor(load1=None, ncpu=None) -> float:
-    """Clamped host-load factor in [1,4]; 1 when the load cannot be read."""
+    if load1 is None and ncpu is None: return _host_load_factor(*host_load_reading())
     try:
         current = os.getloadavg()[0] if load1 is None else load1
         cores = (os.cpu_count() or 4) if ncpu is None else ncpu
-    except OSError:
-        return 1.0
-    if not cores or cores <= 0:
-        return 1.0
-    try:
         factor = (float(current) / float(cores)) * 4.0
-    except (TypeError, ValueError, OverflowError):
-        return 1.0
-    if not math.isfinite(factor):
-        return 1.0
-    return max(1.0, min(4.0, factor))
-
+        return max(1.0, min(4.0, factor)) if cores > 0 and math.isfinite(factor) else 1.0
+    except (OSError, TypeError, ValueError, OverflowError, ZeroDivisionError): return 1.0
 def scaled_deadline(base_s: float, load1=None, ncpu=None) -> float:
-    """Scale a fixed per-command bound by load_factor(); never below base."""
     return base_s * load_factor(load1, ncpu)
 
 def shellcheck_judge(path, staging, env):
@@ -197,11 +198,10 @@ def shellcheck_judge(path, staging, env):
                                removed.stderr.decode(errors='replace').strip() + ')')
 
 def command(argv, env=None, cwd=None, *, deadline_s: Optional[float] = None):
-    result = run(argv, deadline_s=scaled_deadline(15) if deadline_s is None else deadline_s,
-                 grace_s=0.2, max_output_bytes=8 * 1024 * 1024,
-                 env=env, cwd=cwd)
-    if result.timed_out or result.truncated:
-        raise RuntimeError("command was not completely judged: " + str(argv))
+    load1, ncpu = host_load_reading(); deadline = scaled_deadline(15) if deadline_s is None else deadline_s
+    factor = deadline / 15.0 if deadline_s is None else _host_load_factor(load1, ncpu)
+    result = run(argv, deadline_s=deadline, grace_s=0.2, max_output_bytes=8 * 1024 * 1024, env=env, cwd=cwd)
+    if result.timed_out or result.truncated: raise RuntimeError("command was not completely judged: " + str(argv) + " (deadline " + _fmt(deadline) + "s, load1 " + _fmt(load1) + ", ncpu " + _fmt(ncpu) + ", factor " + _fmt(factor) + ")")
     return result
 
 def typecheck_report(root: Path, env: dict) -> str:

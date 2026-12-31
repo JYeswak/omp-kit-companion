@@ -19,7 +19,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
-TARGET = os.environ.get("PREFLIGHT_STALE_MODULE") or str(SCRIPTS / "commit-preflight.py")
+TARGET = (os.environ.get("COMMIT_PREFLIGHT_MODULE")
+          or os.environ.get("PREFLIGHT_STALE_MODULE")
+          or str(SCRIPTS / "commit-preflight.py"))
 
 passed = 0
 
@@ -161,5 +163,33 @@ check("small deadline uses launcher bound", deadlines["check-stale-worktree.sh"]
 check("timeout remains unjudged", (rc, "UNJUDGED stale-worktree" in output), (1, True))
 rc, output, _ = staged_replay("large", elapsed=45, member_rc=1)
 check("checker refusal remains a refusal", (rc, "REFUSED stale-worktree (exit 1)" in output), (1, True))
+
+without_override = {key: value for key, value in os.environ.items() if key != "OMP_KIT_LOAD_OVERRIDE"}
+with patch.dict(os.environ, {"OMP_KIT_LOAD_OVERRIDE": "4/1"}):
+    check("override 4/1 gives factor 4", module.load_factor(), 4.0)
+    check("override 4/1 default deadline is 60s", module.scaled_deadline(15), 60.0)
+    result = module.command([sys.executable, "-c", "import time; time.sleep(16)"])
+    check("16s member completes under 4/1 override", result.rc, 0)
+
+with patch.dict(os.environ, {"OMP_KIT_LOAD_OVERRIDE": "1/32"}):
+    check("override 1/32 gives factor 1", module.load_factor(), 1.0)
+    failed = None
+    try:
+        module.command([sys.executable, "-c", "import time; time.sleep(30)"])
+    except RuntimeError as error:
+        failed = str(error)
+    check("override 1/32 times out at 15s", failed is not None, True)
+    check("timeout text names 15s deadline", "deadline 15s" in (failed or ""), True)
+    check("timeout text names load reading",
+          "load1 1" in (failed or "") and "ncpu 32" in (failed or "") and "factor 1" in (failed or ""), True)
+
+with patch.dict(os.environ, {"OMP_KIT_LOAD_OVERRIDE": "bad/values"}):
+    check("unreadable override gives factor 4", module.load_factor(), 4.0)
+with patch.dict(os.environ, {"OMP_KIT_LOAD_OVERRIDE": "4"}):
+    check("missing ncpu override gives factor 4", module.load_factor(), 4.0)
+with patch.dict(os.environ, without_override, clear=True), patch.object(module.os, "cpu_count", return_value=None):
+    check("None cpu_count gives factor 4", module.load_factor(), 4.0)
+with patch.dict(os.environ, without_override, clear=True), patch.object(module.os, "getloadavg", side_effect=OSError("no loadavg")):
+    check("unreadable loadavg gives factor 4", module.load_factor(), 4.0)
 
 print("commit-preflight-load: %d pass 0 fail" % passed)
