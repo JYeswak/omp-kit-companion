@@ -46,6 +46,9 @@ jobs:
   resolve-omp-versions:
     if: github.event.repository.private == false
     runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
     # Measured 5 s on push run 39185830559 (checkout, jq and two npm view calls).
     timeout-minutes: 5
     outputs:
@@ -62,6 +65,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ inputs.source_sha }}
+      - name: Download latest green main fast-test JUnit for planning
+        id: main-fast-junit
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/main-fast-junit"
+          mkdir -p "$dir"
+          run="$(gh run list --repo "$REPO_SLUG" --workflow ci.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
+          [ -n "$run" ] && [ "$run" != "null" ]
+          gh run download "$run" --repo "$REPO_SLUG" --pattern 'test-reports-fast-*' --dir "$dir"
+      - name: Plan fast-test shards once
+        run: |
+          set -euo pipefail
+          python3 -B .github/long-tier-tools.py plan-fast --tiers .github/release-test-tiers.json --shards 5 --junit-dir "$RUNNER_TEMP/main-fast-junit" --out "$RUNNER_TEMP/fast-plan.json"
+      - name: Upload the shared fast-test plan
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fast-test-plan
+          path: ${{ runner.temp }}/fast-plan.json
+          retention-days: 1
       - name: Read minimum and certified OMP versions from scripts/omp-compat.json
         id: resolve
         shell: bash
@@ -174,6 +200,9 @@ jobs:
   fast-tests:
     if: github.event.repository.private == false
     needs: resolve-omp-versions
+    permissions:
+      actions: read
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -208,8 +237,13 @@ jobs:
         run: |
           mkdir -p var/agent-tmp
           sh scripts/build-manifest.sh
-      - name: Compute this shard's short-test list
-        run: python3 -B .github/long-tier-tools.py shard --shard ${{ matrix.shard }} --shards 5 > "$RUNNER_TEMP/fast-files.txt"
+      - name: Download the shared fast-test plan
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: fast-test-plan
+          path: ${{ runner.temp }}/fast-plan
+      - name: Compute this shard's short-test list from the shared plan
+        run: python3 -B .github/long-tier-tools.py plan-shard --plan "$RUNNER_TEMP/fast-plan/fast-plan.json" --shard ${{ matrix.shard }} > "$RUNNER_TEMP/fast-files.txt"
       - name: Run the shard through the quarantine gate with JUnit
         run: |
           mkdir -p "$RUNNER_TEMP/test-reports"
