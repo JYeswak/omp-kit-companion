@@ -45,22 +45,30 @@ export async function runLandTrain(
 	const batchSize = Math.max(1, Math.min(4, Math.floor(options.batchSize ?? 4)));
 	const train = candidates.slice(0, batchSize);
 	const trainId = options.trainId ?? `train-${Date.now().toString(36)}-${train.length}`;
-	const position = new Map(train.map((candidate, index) => [candidate.bead, index + 1] as const));
+	const position = new Map(candidates.map((candidate, index) => [candidate.bead, index + 1] as const));
 	const result: LandTrainResult = { trainId, landed: [], reworked: [], deferred: [], gates: 0 };
 	let currentTip = await deps.tip();
+	const maxTipRetries = 3;
 
 	const emit = async (candidate: LandTrainCandidate, row: Omit<LandTrainRecord, "trainId" | "position">): Promise<void> => {
 		await deps.record?.(candidate, { trainId, position: position.get(candidate.bead) ?? 0, ...row });
 	};
 
-	const segment = async (slice: readonly LandTrainCandidate[]): Promise<"green" | "culprit"> => {
-		const stacked = await deps.stack(slice, currentTip);
+	const segment = async (slice: readonly LandTrainCandidate[], tipRetries = 0): Promise<"green" | "culprit"> => {
+		const baseTip = currentTip;
+		const stacked = await deps.stack(slice, baseTip);
 		if ("refused" in stacked) throw new Error(`land train ${trainId}: stack refused: ${stacked.refused}`);
 		if (stacked.shas.length !== slice.length || stacked.diffSha256.length !== slice.length) throw new Error(`land train ${trainId}: stack returned ${String(stacked.shas.length)} sha(s) for ${String(slice.length)} candidate(s)`);
 		for (let index = 0; index < slice.length; index += 1)
 			if (stacked.diffSha256[index] !== (slice[index] as LandTrainCandidate).diffSha256) throw new Error(`land train ${trainId}: stacked ${(slice[index] as LandTrainCandidate).bead} changed diff hash ${String(stacked.diffSha256[index])} != ${(slice[index] as LandTrainCandidate).diffSha256}`);
 		const gate = await deps.gate(stacked.tip, slice);
 		result.gates += 1;
+		const movedTip = await deps.tip();
+		if (movedTip !== baseTip) {
+			if (tipRetries >= maxTipRetries) throw new Error(`land train ${trainId}: main moved from ${baseTip.slice(0, 12)} to ${movedTip.slice(0, 12)} during ${String(tipRetries + 1)} gate attempt(s); refusing stale stack`);
+			currentTip = movedTip;
+			return segment(slice, tipRetries + 1);
+		}
 		if (gate.green) {
 			const published = await deps.land(stacked.tip, slice);
 			if ("refused" in published) throw new Error(`land train ${trainId}: land refused: ${published.refused}`);

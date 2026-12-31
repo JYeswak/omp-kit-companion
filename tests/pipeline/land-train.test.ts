@@ -107,6 +107,9 @@ test("LANDTRAIN1 batches the six 2026-12-31 approved changes into two gates inst
 	expect(first.landed.map((row) => row.candidate.sha)).toEqual(shas.slice(0, 4));
 	expect(first.deferred.map((c) => c.sha)).toEqual(shas.slice(4));
 	expect(state.gates).toBe(1);
+	expect(state.rows.filter((row) => row.outcome === "deferred").map((row) => [row.trainId, row.position])).toEqual([
+		["train-six-a", 5], ["train-six-a", 6],
+	]);
 	const second = await mod.runLandTrain!(first.deferred, deps, { trainId: "train-six-b" });
 	expect(second.landed.map((row) => row.candidate.sha)).toEqual(shas.slice(4));
 	expect(state.gates).toBe(2);
@@ -135,4 +138,20 @@ test("LANDTRAIN1 one bad change among the six never lands and does not take the 
 	expect(state.pushed).not.toContain(bad);
 	expect(state.pushed).toEqual(shas.filter((sha) => sha !== bad));
 	expect(new Set(state.pushed).size).toBe(5);
+});
+
+test("LANDTRAIN1 re-stacks and re-gates when main moves during the gate instead of landing a stale tip", async () => {
+	expect(typeof mod.runLandTrain).toBe("function");
+	const { deps, state } = fakeWorld();
+	const gate = deps.gate as (tip: string) => Promise<{ green: boolean; reason?: string }>;
+	deps.gate = async (tip: string) => {
+		const verdict = await gate(tip);
+		if (state.gates === 1) state.tip = "tip-moved";
+		return verdict;
+	};
+	const result = await mod.runLandTrain!([candidate("one")], deps, { trainId: "train-move" });
+	expect(result.gates).toBe(2);
+	expect(state.lands).toBe(1);
+	expect(state.pushed).toEqual(["one"]);
+	expect(state.tip).toBe("tip-moved/one");
 });
