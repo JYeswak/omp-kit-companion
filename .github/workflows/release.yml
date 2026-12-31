@@ -792,6 +792,36 @@ jobs:
             --candidate-index "$index" --work-dir "$J/run" \
             --receipt-out "$RUNNER_TEMP/signed-consumer-$PLATFORM-attempt-$GITHUB_RUN_ATTEMPT/receipt.json" --source-sha "$SOURCE_SHA" \
             --platform "$PLATFORM" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
+      - name: Run the clean-room lifecycle release gate on this runner
+        if: matrix.platform == 'darwin-arm64-none' || matrix.platform == 'linux-x64-gnu'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.validate-tag.outputs.version }}
+          CANDIDATE_PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          J="$RUNNER_TEMP/signed-journey"
+          index="$J/candidate/release-index.json"
+          candidate_archive="$(python3 installer/install.py inspect "$index" "$VERSION" "$CANDIDATE_PLATFORM")"
+          case "$CANDIDATE_PLATFORM" in
+            darwin-arm64-none) lifecycle_platform=darwin-arm64 ;;
+            linux-x64-gnu) lifecycle_platform=linux-x64 ;;
+            *) echo "unexpected candidate platform $CANDIDATE_PLATFORM" >&2; exit 4 ;;
+          esac
+          mkdir -p "$RUNNER_TEMP/outsider-lifecycle"
+          bun scripts/outsider-lifecycle.ts run \
+            --platform "$lifecycle_platform" --version "$VERSION" --index "$index" \
+            --archive "$J/candidate/$candidate_archive" \
+            --work-dir "$RUNNER_TEMP/outsider-lifecycle/run-$lifecycle_platform" \
+            --receipt-out "$RUNNER_TEMP/outsider-lifecycle/receipt-$lifecycle_platform.json"
+      - name: Retain the outsider lifecycle platform receipt
+        if: always() && (matrix.platform == 'darwin-arm64-none' || matrix.platform == 'linux-x64-gnu')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outsider-lifecycle-${{ matrix.platform }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/outsider-lifecycle/receipt-*.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Retain the actual signed-consumer result, never raw private logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -854,10 +884,53 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  outsider-lifecycle-gate:
+    needs: [validate-tag, signed-consumers]
+    if: ${{ always() && !cancelled() && inputs.mode == 'ci-pipeline' && github.event.repository.private == false && needs['validate-tag'].result == 'success' && needs['signed-consumers'].result == 'success' && inputs.certified_run_id != '' && !inputs.rehearsal }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.validate-tag.outputs.source_sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: unpublished-candidate-index-attempt-${{ github.run_attempt }}
+          path: candidate-index/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: outsider-lifecycle-darwin-arm64-none-attempt-${{ github.run_attempt }}
+          path: receipts/
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: outsider-lifecycle-linux-x64-gnu-attempt-${{ github.run_attempt }}
+          path: receipts/
+      - name: Gate the release on both platform lifecycle receipts
+        run: |
+          set -euo pipefail
+          bun scripts/outsider-lifecycle.ts gate \
+            --version "${{ needs.validate-tag.outputs.version }}" \
+            --index candidate-index/release-index.json \
+            --receipt receipts/receipt-darwin-arm64.json \
+            --receipt receipts/receipt-linux-x64.json \
+            --out outsider-lifecycle-result.json
+      - name: Retain the outsider lifecycle gate result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: outsider-lifecycle-result-attempt-${{ github.run_attempt }}
+          path: outsider-lifecycle-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+
   signing-complete:
     # Reuse intentionally skips native-candidate. Its skipped ancestor must not
     # suppress signing, or turn a run with no signatures/consumers green.
-    needs: [validate-tag, developer-id, attest-platforms, attest, attest-index, signed-consumers]
+    needs: [validate-tag, developer-id, attest-platforms, attest, attest-index, signed-consumers, outsider-lifecycle-gate]
     if: ${{ always() && !cancelled() && inputs.mode == 'ci-pipeline' && github.event.repository.private == false && inputs.certified_run_id != '' && !inputs.rehearsal }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -871,9 +944,10 @@ jobs:
           ATTEST_RESULT: ${{ needs['attest'].result }}
           INDEX_RESULT: ${{ needs['attest-index'].result }}
           CONSUMERS_RESULT: ${{ needs['signed-consumers'].result }}
+          LIFECYCLE_RESULT: ${{ needs['outsider-lifecycle-gate'].result }}
         run: |
           set -euo pipefail
-          for result in "$VALIDATE_RESULT" "$PLATFORMS_RESULT" "$ATTEST_RESULT" "$INDEX_RESULT" "$CONSUMERS_RESULT"; do
+          for result in "$VALIDATE_RESULT" "$PLATFORMS_RESULT" "$ATTEST_RESULT" "$INDEX_RESULT" "$CONSUMERS_RESULT" "$LIFECYCLE_RESULT"; do
             if [[ "$result" != success ]]; then
               echo "required signing gate did not succeed: $result" >&2
               exit 1
