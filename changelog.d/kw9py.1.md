@@ -1,0 +1,1 @@
+- Full-suite lease queue lines now mark a release-verdict holder whose commit is already an ancestor of `origin/main` as an ancestral verdict and name the `FULL_SUITE_LEASE_ANCESTRAL_BOUND_SECS` bound; other holders keep the plain QUEUED line.

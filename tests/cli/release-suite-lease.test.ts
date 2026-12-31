@@ -338,4 +338,59 @@ afterAll(cleanupAllOwnedTmp);
 			}
 		}, fixtureDeadlineS(300) * 1_000);
 	}
+
+	test("LEASEANCESTRAL ancestral verdict label names bound and plain queue stays unlabelled for nonancestral", async () => {
+		const fx = leaseFixture("ancestral");
+		let holderRun: Promise<{ rc: number | null; out: string; err: string }> | undefined;
+		const release = join(fx.work, "release-holder");
+		const leaseScript = process.env.SUITE_LEASE_SCRIPT ?? join(ROOT, "scripts/suite-lease.sh");
+		try {
+			stub(fx, "lease_stub_test.py", "a", "fast");
+			const base = commit(fx, "base suite");
+			writeFileSync(join(fx.repo, "base-change.txt"), "child\n");
+			const child = commit(fx, "child suite");
+			const take = (name: string, launcher: string, sha: string, tree: string, extra: Record<string, string> = {}) =>
+				runFixtureAsync(["sh", "-c",
+					'SUITE_LEASE_LIB="$KITROOT/scripts"; . "$KITROOT/scripts/kitlib-tmp.sh"; . "$8"; '
+					+ 'suite_lease_take "$1" "$2" main "$3" "$4" 0 "" >"$5" 2>"$6" || exit $?; while [ ! -f "$7" ]; do sleep 0.05; done',
+					"sh", launcher, tree, sha, fx.store, join(fx.work, `${name}.out`), join(fx.work, `${name}.err`), release, leaseScript],
+					{ cwd: fx.repo, env: { ...fx.env, ...extra }, floor_s: 60 });
+			// Ancestral case: holder commit base is an ancestor of origin/main child.
+			fixtureGit(fx.repo, fx.env, "update-ref", "refs/remotes/origin/main", child.sha);
+			holderRun = take("holder-ancestral", "release-verdict", base.sha, base.tree, { FULL_SUITE_LEASE_ANCESTRAL_BOUND_SECS: "7" });
+			await waitFor("ancestral holder record", () => existsSync(join(fx.lease, "suite-lease", "holder.json")));
+			const ancestorWait = runFixture(["sh", "-c",
+				'SUITE_LEASE_LIB="$KITROOT/scripts"; . "$KITROOT/scripts/kitlib-tmp.sh"; . "$4"; '
+				+ 'suite_lease_take normal "$1" main "$2" "$3" 0 ""',
+				"sh", child.tree, child.sha, fx.store, leaseScript], { cwd: fx.repo,
+				env: { ...fx.env, FULL_SUITE_LEASE_WAIT_SECS: "0", FULL_SUITE_LEASE_ANCESTRAL_BOUND_SECS: "7" }, floor_s: 60 });
+			const ancestorErr = decoder.decode(ancestorWait.stderr);
+			expect(ancestorWait.rc).toBe(75);
+			expect(ancestorErr).toContain("ancestral verdict");
+			expect(ancestorErr).toContain("FULL_SUITE_LEASE_ANCESTRAL_BOUND_SECS=7 s");
+			writeFileSync(release, "");
+			await holderRun;
+			rmSync(join(fx.lease, "suite-lease", "holder.json"), { force: true });
+			rmSync(release, { force: true });
+			// Nonancestral case: holder commit child is not an ancestor of origin/main base.
+			fixtureGit(fx.repo, fx.env, "update-ref", "refs/remotes/origin/main", base.sha);
+			holderRun = take("holder-nonancestral", "release-verdict", child.sha, child.tree);
+			await waitFor("nonancestral holder record", () => existsSync(join(fx.lease, "suite-lease", "holder.json")));
+			const plainWait = runFixture(["sh", "-c",
+				'SUITE_LEASE_LIB="$KITROOT/scripts"; . "$KITROOT/scripts/kitlib-tmp.sh"; . "$4"; '
+				+ 'suite_lease_take normal "$1" main "$2" "$3" 0 ""',
+				"sh", base.tree, base.sha, fx.store, leaseScript], { cwd: fx.repo,
+				env: { ...fx.env, FULL_SUITE_LEASE_WAIT_SECS: "0" }, floor_s: 60 });
+			const plainErr = decoder.decode(plainWait.stderr);
+			expect(plainWait.rc).toBe(75);
+			expect(plainErr).toContain("QUEUED tree ");
+			expect(plainErr).not.toContain("ancestral verdict");
+			writeFileSync(release, "");
+			await holderRun;
+		} finally {
+			writeFileSync(release, "");
+			await holderRun?.catch(() => undefined);
+			rmSync(fx.work, { recursive: true, force: true });
+		}
+	}, fixtureDeadlineS(120) * 1_000);
 }

@@ -79,8 +79,10 @@ suite_lease_take() {
 	suite_lease__root "$5"
 	sl_wait=${FULL_SUITE_LEASE_WAIT_SECS:-3600}
 	sl_max=${FULL_SUITE_LEASE_QUEUE_MAX:-3}
+	sl_ancestral_bound=${FULL_SUITE_LEASE_ANCESTRAL_BOUND_SECS:-300}
 	case $sl_wait in ''|*[!0-9]*) printf 'suite-lease: REFUSED SUITE_LEASE_CONFIG FULL_SUITE_LEASE_WAIT_SECS must be a non-negative integer\n' >&2; return 75 ;; esac
 	case $sl_max in ''|*[!0-9]*) printf 'suite-lease: REFUSED SUITE_LEASE_CONFIG FULL_SUITE_LEASE_QUEUE_MAX must be a non-negative integer\n' >&2; return 75 ;; esac
+	case $sl_ancestral_bound in ''|*[!0-9]*) printf 'suite-lease: REFUSED SUITE_LEASE_CONFIG FULL_SUITE_LEASE_ANCESTRAL_BOUND_SECS must be a non-negative integer\n' >&2; return 75 ;; esac
 	sl_priority=normal
 	[ "$1" != release-verdict ] || sl_priority=release
 	sl_rc=0
@@ -95,7 +97,7 @@ suite_lease_take() {
 	}
 	sl_out=$(suite_lease__py acquire --owner "$sl_owner" --launcher "$1" --tree "$2" --role "$3" --commit "$4" \
 		--state "$SUITE_LEASE__ROOT" --join "$6" --entry "${7:-}" --priority "$sl_priority" \
-		--wait-secs "$sl_wait" --queue-max "$sl_max") || sl_rc=$?
+		--wait-secs "$sl_wait" --queue-max "$sl_max" --ancestral-bound "$sl_ancestral_bound" --repo "$PWD") || sl_rc=$?
 	case "$sl_rc:$sl_out" in
 		"0:ACQUIRED "*)
 			SUITE_LEASE_STATE=held
@@ -264,10 +266,25 @@ def valid(value, extra):
 
 
 def describe(holder):
-    if holder is None:
-        return "a holder that has not recorded itself yet"
-    return "run %d (%s, tree %s, role %s, since %s)" % (
-        holder["owner_pid"], holder["launcher"], holder["tree"][:12], holder["role"], holder.get("acquired_at", "?"))
+	if holder is None:
+		return "a holder that has not recorded itself yet"
+	return "run %d (%s, tree %s, role %s, since %s)" % (
+		holder["owner_pid"], holder["launcher"], holder["tree"][:12], holder["role"], holder.get("acquired_at", "?"))
+
+
+def ancestral_verdict(holder, repo):
+	"""A release-verdict holder whose commit is already an ancestor of origin/main is ancestral work."""
+	if not holder or holder.get("launcher") != "release-verdict":
+		return False
+	commit = holder.get("commit")
+	if not isinstance(commit, str) or not commit:
+		return False
+	try:
+		result = kitlib_run.run(["git", "-C", repo, "merge-base", "--is-ancestor", commit, "origin/main"],
+			deadline_s=10, max_output_bytes=256, env=PS_ENV)
+		return result.rc == 0 and not result.timed_out
+	except OSError:
+		return False
 
 
 def signature(path):
@@ -346,6 +363,8 @@ def acquire(opts):
     join = opts.get("join") == "1"
     priority = PRIORITY.get(opts.get("priority", "normal"), 1)
     wait_s, queue_max = int(opts["wait-secs"]), int(opts["queue-max"])
+    ancestral_bound_s = int(opts.get("ancestral-bound", "300"))
+    repo = opts.get("repo") or os.getcwd()
     entry = opts.get("entry") or ""
     entry_seen = signature(entry)
     started = time.monotonic()
@@ -440,10 +459,14 @@ def acquire(opts):
                 become_holder(lease, held, own, opts, time.monotonic() - started)
             if joined is not None:
                 join_wait(lease, joined, own, entry, entry_seen, started, deadline)
-            view = (position, None if holder is None else (holder["holder_pid"], holder["holder_start"]))
+            ancestral = holder is not None and ancestral_verdict(holder, repo)
+            view = (position, None if holder is None else (holder["holder_pid"], holder["holder_start"]), ancestral)
             if view != announced:
                 announced = view
-                say("QUEUED tree %s role %s at position %d behind %s; waiting up to %d s" % (tree, role, position, ahead, wait_s))
+                note = " (ancestral verdict; FULL_SUITE_LEASE_ANCESTRAL_BOUND_SECS=%d s)" % ancestral_bound_s if ancestral else ""
+                say("QUEUED tree %s role %s at position %d behind %s%s; waiting up to %d s" % (tree, role, position, ahead, note, wait_s))
+            if ancestral and time.monotonic() - started > ancestral_bound_s:
+                say("ANCESTRAL_WAIT holder=%s waited_s=%.1f bound_s=%d (station time)" % (holder["commit"][:12], time.monotonic() - started, ancestral_bound_s))
             time.sleep(POLL_S)
         drop()
         refuse("SUITE_LEASE_WAIT_TIMEOUT", "waited %d s (FULL_SUITE_LEASE_WAIT_SECS) behind %s; tree %s was not judged"
