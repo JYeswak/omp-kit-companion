@@ -19,12 +19,27 @@ mkdirSync(stubDir, { recursive: true });
 // simulates the worker sync into an owned copy so the remote digest check can run.
 const rchStub = join(stubDir, "rch");
 writeFileSync(rchStub, `#!/usr/bin/env python3
-import os, shutil, subprocess, sys, tempfile
+import json, os, shutil, subprocess, sys, tempfile
 argv = sys.argv[1:]
 log = os.environ.get("RCH_STUB_LOG")
 if log:
     with open(log, "a", encoding="utf-8") as handle:
         handle.write(" ".join(argv) + "\\n")
+if argv[:2] == ["workers", "list"]:
+    print(json.dumps({"success": True, "data": {"workers": [{"id": "contabo-1", "host": "127.0.0.1", "user": "root", "total_slots": 4}]}}))
+    sys.exit(0)
+if argv[:3] == ["daemon", "admission", "status"]:
+    print(json.dumps({"success": True, "data": {"status": "open", "admission_closed": False, "maintenance_owner": None}}))
+    sys.exit(0)
+if argv and argv[0] == "status":
+    print(json.dumps({"success": True, "data": {"daemon": {"workers": [{"id": "contabo-1", "status": "healthy", "used_slots": 0, "total_slots": 4, "pressure_telemetry_fresh": True, "pressure_confidence": "high", "pressure_state": "healthy", "pressure_build_disk_free_bytes": 64 * 1024 ** 3, "pressure_memory_pressure": 5}], "active_builds": [], "queued_builds": []}}}))
+    sys.exit(0)
+if argv and argv[0] == "admit":
+    worker = argv[argv.index("--worker") + 1]
+    print(json.dumps({"success": True, "data": {"selection": {"diagnostics": {"workers": [{"worker_id": worker, "final_decision": "admit", "final_reason": "requires 10 GiB free"}]}}}}))
+    sys.exit(0)
+if not argv or argv[0] != "exec":
+    sys.exit(2)
 if "--job" in argv and any(flag in argv for flag in ("--clean-overlay", "--base", "--overlay-path", "--no-overlay", "--source-content-receipt")):
     print("error: the argument '--job' cannot be used with: --clean-overlay / --base <BASE>", file=sys.stderr)
     sys.exit(2)

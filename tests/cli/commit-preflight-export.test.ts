@@ -450,3 +450,350 @@ test("PREFLIGHTLEAK1: a refused remote-only run leaves no export behind", async 
 	expect(result.out).not.toContain(`PASS export-test:${suite}`);
 	expect(exportsLeft(), "refused remote-only run cannot leave an export behind").toEqual([]);
 }, fixtureDeadlineS(65) * 1000);
+
+// RCHCAPPREFLIGHT (ompkit-x9msas.61): every actual remote dispatch is gated by the shared
+// named-worker capacity helper before rch exec, with the real stage command and transferred
+// tree bytes, an explicit RCH_WORKER scope, and the admitted worker pinned on --worker.
+const capacityBin = join(scratch.path, "rch-capacity-bin");
+mkdirSync(capacityBin, { recursive: true });
+const capacityRch = join(capacityBin, "rch");
+writeFileSync(capacityRch, `#!/usr/bin/env python3
+import json, os, shutil, subprocess, sys, tempfile
+argv = sys.argv[1:]
+log = os.environ.get("RCH_STUB_LOG")
+if log:
+    with open(log, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(argv) + "\\n")
+mode = os.environ.get("RCH_STUB_MODE", "admit")
+state_path = os.environ.get("RCH_STUB_STATE")
+def load_state():
+    if not state_path:
+        return {}
+    try:
+        with open(state_path, encoding="utf-8") as handle:
+            return json.loads(handle.read(65536))
+    except (OSError, ValueError):
+        return {}
+def save_state(value):
+    if state_path:
+        with open(state_path, "w", encoding="utf-8") as handle:
+            json.dump(value, handle)
+workers = ("contabo-2", "contabo-3")
+if argv[:2] == ["workers", "list"]:
+    rows = [{"id": wid, "host": "10.0.0." + str(index + 2), "user": "root", "total_slots": 4, "tags": ["linux"]}
+            for index, wid in enumerate(workers)]
+    print(json.dumps({"success": True, "data": {"workers": rows}}))
+    sys.exit(0)
+if argv[:3] == ["daemon", "admission", "status"]:
+    print(json.dumps({"success": True, "data": {"status": "open", "admission_closed": False, "maintenance_owner": None}}))
+    sys.exit(0)
+if argv and argv[0] == "workers" and len(argv) > 2 and argv[1] == "probe":
+    print(json.dumps({"success": True, "data": {"results": [{"id": argv[2], "status": "ok"}]}}))
+    sys.exit(0)
+if argv and argv[0] == "workers" and len(argv) > 2 and argv[1] == "drain":
+    state = load_state()
+    state["status"] = "drained"
+    save_state(state)
+    print(json.dumps({"success": True, "data": {"worker": argv[2], "status": "drained"}}))
+    sys.exit(0)
+if argv and argv[0] == "workers" and len(argv) > 2 and argv[1] == "enable":
+    state = load_state()
+    state["status"] = "healthy"
+    save_state(state)
+    print(json.dumps({"success": True, "data": {"worker": argv[2], "status": "healthy"}}))
+    sys.exit(0)
+if argv and argv[0] == "status":
+    status = load_state().get("status", "healthy")
+    free = 30 * 1024 ** 3 + 1 if mode == "refuse" else 64 * 1024 ** 3
+    rows = [{"id": wid, "status": status, "used_slots": 0, "total_slots": 4,
+             "pressure_telemetry_fresh": True, "pressure_confidence": "high",
+             "pressure_state": "healthy", "pressure_build_disk_free_bytes": free,
+             "pressure_memory_pressure": 5} for wid in workers]
+    print(json.dumps({"success": True, "data": {"daemon": {"workers": rows, "active_builds": [], "queued_builds": []}}}))
+    sys.exit(0)
+if argv and argv[0] == "admit":
+    worker = argv[argv.index("--worker") + 1]
+    print(json.dumps({"success": True, "data": {"selection": {"diagnostics": {"workers": [{"worker_id": worker, "final_decision": "admit", "final_reason": "requires 10 GiB free"}]}}}}))
+    sys.exit(0)
+if argv and argv[0] == "gc":
+    worker = argv[argv.index("--workers") + 1]
+    if "--apply" in argv:
+        row = {"id": worker, "ok": True, "phase": "complete", "freed_kb": 1024}
+    else:
+        row = {"id": worker, "ok": True, "phase": "complete",
+               "dirs": [{"path": "/opt/rch-cache/.rch-target-cache", "class": "target"}], "would_free_kb": 1024}
+    print(json.dumps({"success": True, "data": {"workers": [row]}}))
+    sys.exit(0)
+if argv and argv[0] == "exec":
+    if "--" not in argv:
+        sys.exit(2)
+    cmd = argv[argv.index("--") + 1:]
+    base = os.getcwd()
+    work_dir = tempfile.mkdtemp(prefix="rch-cap-stub-", dir=os.environ.get("TMPDIR") or ".")
+    for name in os.listdir(base):
+        if name in (".git", "var", "node_modules"):
+            continue
+        source_path = os.path.join(base, name)
+        target_path = os.path.join(work_dir, name)
+        if os.path.isdir(source_path) and not os.path.islink(source_path):
+            shutil.copytree(source_path, target_path, symlinks=True)
+        else:
+            shutil.copy2(source_path, target_path, follow_symlinks=False)
+    result = subprocess.run(cmd, cwd=work_dir, capture_output=True, text=True)
+    sys.stdout.write(result.stdout)
+    sys.stderr.write(result.stderr)
+    sys.exit(result.returncode)
+sys.exit(2)
+`);
+chmodSync(capacityRch, 0o755);
+
+const RCH_CAPACITY_PY = `
+import contextlib, io, json, os, runpy, subprocess, sys
+from pathlib import Path
+work = Path(sys.argv[1])
+mode = sys.argv[2]
+stub_dir = sys.argv[3]
+log = Path(sys.argv[4])
+state = Path(sys.argv[5])
+module = os.environ.get("RCH_CAP_PREFLIGHT_MODULE") or "scripts/commit-preflight.py"
+module_path = Path(module).resolve()
+sys.path.insert(0, str(module_path.parent))
+mod = runpy.run_path(str(module_path))
+root = work / ("repo-" + mode)
+root.mkdir(parents=True, exist_ok=True)
+def git(*args):
+    result = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True)
+    if result.returncode != 0:
+        raise AssertionError("git " + " ".join(args) + " failed: " + result.stderr)
+    return result.stdout.strip()
+git("init", "-q")
+git("config", "user.email", "fixture@example.invalid")
+git("config", "user.name", "Fixture")
+for directory in ("tests/cli", "scripts", ".github"):
+    (root / directory).mkdir(parents=True, exist_ok=True)
+tests = ["tests/cli/a.test.py", "tests/cli/b.test.ts", "tests/cli/c.test.ts"]
+for path in tests:
+    text = "print('head')\\n" if path.endswith(".py") else "export const bytes = 'head';\\n"
+    (root / path).write_text(text)
+(root / "scripts" / "suite-metrics.py").write_text(
+    "import sys\\n" +
+    "args = sys.argv[1:]\\n" +
+    "runner = args[args.index('--runner') + 1]\\n" +
+    "paths = [a for a in args if a.startswith('tests/')]\\n" +
+    "if runner == 'scripts':\\n" +
+    "    for p in paths:\\n" +
+    "        kind = 'python-suite' if p.endswith('.py') else 'script-suite'\\n" +
+    "        print('GREEN ' + kind + ' ' + p)\\n" +
+    "else:\\n" +
+    "    print('Ran ' + str(len(paths)) + ' tests across ' + str(len(paths)) + ' files.')\\n" +
+    "    print('')\\n" +
+    "    print(' ' + str(len(paths)) + ' pass')\\n" +
+    "    print(' 0 fail')\\n"
+)
+(root / ".github" / "core-test-timings.json").write_text(json.dumps({
+    "version": 1,
+    "files": {path: 60000 for path in tests},
+}))
+git("add", "-A")
+git("commit", "-q", "-m", "fixture head")
+if mode == "refuse":
+    tree = git("rev-parse", "HEAD^{tree}")
+else:
+    for path in tests:
+        text = "print('staged')\\n" if path.endswith(".py") else "export const bytes = 'staged';\\n"
+        (root / path).write_text(text)
+    git("add", "--", *tests)
+    staged_tree = git("write-tree")
+    for path in tests:
+        text = "print('unstaged')\\n" if path.endswith(".py") else "export const bytes = 'unstaged';\\n"
+        (root / path).write_text(text)
+    (root / ".github" / "core-test-timings.json").write_text(json.dumps({
+        "version": 1, "files": {path: 1 for path in tests},
+    }))
+os.chdir(root)
+env = dict(os.environ)
+for key in list(env):
+    if key.startswith("GIT_"):
+        del env[key]
+env["TMPDIR"] = str(work / "tmp")
+env["PATH"] = str(stub_dir) + os.pathsep + env.get("PATH", "/usr/bin:/bin")
+env["RCH_STUB_LOG"] = str(log)
+env["RCH_STUB_STATE"] = str(state)
+env["GIT_CEILING_DIRECTORIES"] = str(work)
+if mode != "refuse":
+    objects = git("rev-parse", "--path-format=absolute", "--git-path", "objects")
+    priv = work / "objects"
+    priv.mkdir(exist_ok=True)
+    env["GIT_OBJECT_DIRECTORY"] = str(priv)
+    env["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = json.dumps(objects)
+g = mod["export_tests"].__globals__
+g["admit_expected_bytes"] = lambda *a, **k: None
+g["tracked_tree_bytes"] = lambda *a, **k: 1024
+def read_log():
+    if not log.exists():
+        return []
+    return [json.loads(line) for line in log.read_text().splitlines() if line.strip()]
+def clear_log():
+    if log.exists():
+        log.write_text("")
+if mode == "refuse":
+    expected = mod["judged_tree_digest"](tree, env)
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        rc = mod["remote_export_tests"](["tests/cli/b.test.ts"], env, root, 1, None, tree)
+    doc = {"rc": rc, "out": buffer.getvalue(), "log": read_log(), "expected": expected}
+else:
+    expected = mod["judged_tree_digest"](staged_tree, env)
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        rc_storage = mod["export_tests"](["tests/cli/b.test.ts"], env, root, root, 1)
+    out_storage = buffer.getvalue()
+    log_storage = read_log()
+    clear_log()
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer):
+        rc_oversized = mod["export_tests"](tests, env, root, root, 2, author_selection=True)
+    doc = {
+        "rc_storage": rc_storage, "out_storage": out_storage, "log_storage": log_storage,
+        "rc_oversized": rc_oversized, "out_oversized": buffer.getvalue(), "log_oversized": read_log(),
+        "expected": expected, "staged_tree": staged_tree,
+        "worktree_b": (root / "tests/cli/b.test.ts").read_text(),
+    }
+print(json.dumps(doc))
+`;
+
+type CapacityDoc = {
+	rc?: number;
+	out?: string;
+	log?: string[][];
+	expected?: string;
+	rc_storage?: number;
+	out_storage?: string;
+	log_storage?: string[][];
+	rc_oversized?: number;
+	out_oversized?: string;
+	log_oversized?: string[][];
+	staged_tree?: string;
+	worktree_b?: string;
+};
+
+async function runCapacityHarness(mode: "refuse" | "admit", label: string) {
+	const work = join(scratch.path, `rch-cap-${label}`);
+	mkdirSync(join(work, "tmp"), { recursive: true });
+	const log = join(work, "rch.log");
+	const state = join(work, "state.json");
+	const result = await runFixtureAsync(
+		["python3", "-I", "-B", "-", work, mode, capacityBin, log, state],
+		{
+			cwd: source,
+			env: {
+				...env,
+				TMPDIR: join(work, "tmp"),
+				GIT_CEILING_DIRECTORIES: work,
+				RCH_STUB_LOG: log,
+				RCH_STUB_STATE: state,
+				RCH_STUB_MODE: mode === "refuse" ? "refuse" : "admit",
+				RCH_WORKER: mode === "refuse" ? "contabo-2" : "contabo-3",
+				OMP_KIT_RCH_MAINTENANCE_LOCK: join(work, "maintenance.lock"),
+				RCH_CAP_PREFLIGHT_MODULE: process.env.RCH_CAP_PREFLIGHT_MODULE ?? join(source, "scripts/commit-preflight.py"),
+				PATH: `${capacityBin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+			},
+			floor_s: fixtureDeadlineS(180),
+			stdin: RCH_CAPACITY_PY,
+		},
+	);
+	const decoder = new TextDecoder();
+	const out = decoder.decode(result.stdout).trim();
+	const err = decoder.decode(result.stderr).trim();
+	let doc: CapacityDoc | null = null;
+	try { doc = JSON.parse(out.split("\n").pop() ?? ""); } catch { doc = null; }
+	return { rc: result.rc, out, err, doc };
+}
+
+test("RCHCAPPREFLIGHT refusal never dispatches", async () => {
+	const got = await runCapacityHarness("refuse", "refuse");
+	expect(got.doc, `RCHCAPPREFLIGHT_REFUSAL_JSON ${got.out}\\n${got.err}`).not.toBeNull();
+	const doc = got.doc!;
+	expect(doc.rc, doc.out).toBe(1);
+	expect(doc.out).toContain("REFUSED RCH_CAPACITY_REFUSED:");
+	expect(doc.out).toContain("worker=contabo-2");
+	expect(doc.out).toContain("free_bytes=32212254721");
+	expect(doc.out).toContain("reclaimed_bytes=1048576");
+	expect(doc.out).toContain("reclaim_attempted=true");
+	expect(doc.out).toContain("reason=insufficient_capacity");
+	const needed = Number(doc.out?.match(/needed_bytes=(\d+)/)?.[1] ?? "0");
+	expect(needed, "real stage transfer bytes must be included in the capacity need").toBeGreaterThan(32212254721);
+	expect(doc.out).not.toContain("== export-test-remote:");
+	expect(doc.out).not.toContain("EXPORT-TREE-DIGEST");
+	const log = doc.log ?? [];
+	expect(log.some(argv => argv[0] === "gc" && argv.includes("--apply") && argv.includes("contabo-2"))).toBe(true);
+	expect(log.some(argv => argv[0] === "exec")).toBe(false);
+	expect(JSON.stringify(log)).not.toContain("contabo-3");
+}, fixtureDeadlineS(120) * 1000);
+
+test("RCHCAPPREFLIGHT named capacity gates actual remote dispatch", async () => {
+	const got = await runCapacityHarness("admit", "admit");
+	expect(got.doc, `RCHCAPPREFLIGHT_ADMIT_JSON ${got.out}\\n${got.err}`).not.toBeNull();
+	const doc = got.doc!;
+	expect(doc.rc_storage, doc.out_storage).toBe(0);
+	expect(doc.out_storage).toContain(`EXPORT-TREE-DIGEST ${doc.expected}`);
+	expect(doc.out_storage).toContain("Ran 1 tests across 1 files.");
+	expect(doc.worktree_b).toBe("export const bytes = 'unstaged';\n");
+	const storageLog = doc.log_storage ?? [];
+	const storageExec = storageLog.filter(argv => argv[0] === "exec");
+	expect(storageExec.length).toBe(1);
+	expect(storageExec[0].includes("--job")).toBe(true);
+	expect(storageExec[0].includes("--require-remote")).toBe(true);
+	expect(storageExec[0].join(" ")).toContain("--worker contabo-3");
+	expect(storageExec[0].join(" ")).toContain("tests/cli/b.test.ts");
+	const storageAdmit = storageLog
+		.map((argv, index) => ({ argv, index }))
+		.filter(item => item.argv[0] === "admit");
+	expect(storageAdmit.length).toBe(1);
+	expect(storageAdmit[0].argv.includes("--job")).toBe(true);
+	expect(storageAdmit[0].argv.join(" ")).toContain("--worker contabo-3");
+	expect(storageAdmit[0].argv.join(" ")).toContain("scripts/suite-metrics.py");
+	expect(storageAdmit[0].argv.join(" ")).toContain("tests/cli/b.test.ts");
+	const storageList = storageLog.findIndex(argv => argv[0] === "workers" && argv[1] === "list");
+	expect(storageList).toBeGreaterThanOrEqual(0);
+	expect(storageList).toBeLessThan(storageAdmit[0].index);
+	expect(storageAdmit[0].index).toBeLessThan(storageLog.findIndex(argv => argv[0] === "exec"));
+	expect(JSON.stringify(storageLog)).not.toContain("contabo-2");
+
+	expect(doc.rc_oversized, doc.out_oversized).toBe(0);
+	expect(doc.out_oversized).toContain("preflight-route: remote selected=3 unseen=0");
+	expect(doc.out_oversized).toContain(`EXPORT-TREE-DIGEST ${doc.expected}`);
+	expect(doc.out_oversized).toContain("GREEN python-suite tests/cli/a.test.py");
+	expect(doc.out_oversized).toContain("Ran 2 tests across 2 files.");
+	expect(doc.out_oversized).toContain(" 0 fail");
+	const oversizedLog = doc.log_oversized ?? [];
+	const execItems = oversizedLog.map((argv, index) => ({ argv, index })).filter(item => item.argv[0] === "exec");
+	expect(execItems.length).toBe(2);
+	for (const item of execItems) {
+		expect(item.argv.includes("--job")).toBe(true);
+		expect(item.argv.includes("--require-remote")).toBe(true);
+		expect(item.argv.join(" ")).toContain("--worker contabo-3");
+		expect(item.argv.join(" ")).not.toContain("contabo-2");
+	}
+	const scriptsExec = execItems.find(item => item.argv.join(" ").includes("tests/cli/a.test.py"));
+	const bunExec = execItems.find(item => item.argv.join(" ").includes("tests/cli/b.test.ts") && item.argv.join(" ").includes("tests/cli/c.test.ts"));
+	expect(scriptsExec).toBeDefined();
+	expect(bunExec).toBeDefined();
+	const stageWorkers = (argv: string[]) => argv[argv.indexOf("--workers") + 1];
+	expect(stageWorkers(scriptsExec!.argv)).toBe("1");
+	expect(stageWorkers(bunExec!.argv)).toBe("2");
+	const listItems = oversizedLog.map((argv, index) => ({ argv, index })).filter(item => item.argv[0] === "workers" && item.argv[1] === "list");
+	const admitItems = oversizedLog.map((argv, index) => ({ argv, index })).filter(item => item.argv[0] === "admit");
+	expect(listItems.length).toBe(2);
+	expect(admitItems.length).toBe(2);
+	for (const item of admitItems) {
+		expect(item.argv.includes("--job")).toBe(true);
+		expect(item.argv.join(" ")).toContain("--worker contabo-3");
+		expect(item.argv.join(" ")).toContain("scripts/suite-metrics.py");
+	}
+	for (let group = 0; group < 2; group++) {
+		expect(listItems[group].index).toBeLessThan(admitItems[group].index);
+		expect(admitItems[group].index).toBeLessThan(execItems[group].index);
+	}
+	expect(JSON.stringify(oversizedLog)).not.toContain("contabo-2");
+}, fixtureDeadlineS(180) * 1000);
