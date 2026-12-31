@@ -1,0 +1,1 @@
+- **SLOTFLAKE1 (ompkit-4wuij):** the SLOTLEASE1 quiet-control test now uses one load-scaled deadline for both the child barrier and the test timeout and asserts overlap from the recorded start/end intervals, removing the timing mismatch that turned main CI red on a loaded runner.
