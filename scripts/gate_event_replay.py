@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import sys
 import time
@@ -428,7 +429,16 @@ def write_event(argv, screen, env, repo):
         row['hook'] = env['OMP_KIT_GATE_EVENT_HOOK']
     attempt = env.get('GATE_EVENT_ATTEMPT')
     if attempt:
-        row.update(attempt=attempt, event_id=attempt)
+        row['attempt'] = attempt
+    invocation_id = env.get('GATE_EVENT_INVOCATION_ID')
+    if invocation_id:
+        row['invocation_id'] = invocation_id
+    event_id = env.get('GATE_EVENT_EVENT_ID')
+    if event_id:
+        row['event_id'] = event_id
+    elif attempt and not invocation_id:
+        # Legacy standalone recorder calls keep the old alias; modern hook runs never use it.
+        row['event_id'] = attempt
     raw_rc = env.get('OMP_KIT_GATE_EVENT_RC')
     if raw_rc is None:
         raw_rc = next((word[3:] for word in env.get('GATE_EVENT_DETAIL', '').split() if word.startswith('rc=')), None)
@@ -441,7 +451,7 @@ def write_event(argv, screen, env, repo):
         row['kind'] = 'pass'
     if env.get('GATE_EVENT_DETAIL'):
         row['detail'] = env['GATE_EVENT_DETAIL']
-    for key in ('seat', 'act', 'target', 'gate', 'kind', 'repo', 'member', 'hook', 'attempt', 'event_id', 'detail'):
+    for key in ('seat', 'act', 'target', 'gate', 'kind', 'repo', 'member', 'hook', 'attempt', 'event_id', 'invocation_id', 'detail'):
         if isinstance(row.get(key), str):
             metadata = capture({'message': row[key]}, screen)
             row[key] = metadata['message'] if metadata['message'] is not None else '[OMITTED]'
@@ -638,13 +648,16 @@ def run_chain(here, kind, argv, *, member_deadline_s=None):
         member_env[KITLIB_GATE_TIMEOUT_ENV] = str(max(override_deadline, KITLIB_GATE_TIMEOUT_DEFAULT_S))
     # Git prints "HEAD" on the first commit even as it reports an unborn revision on stderr.
     target, _lost = observe_git(os.getcwd(), ['rev-parse', '--abbrev-ref', 'HEAD'], keep_failed_stdout=True)
+    invocation_id = f'hook-{secrets.token_hex(12)}'
+    legacy_attempt = f'git-{os.getppid()}'
+    if kind == 'pre-push':
+        legacy_attempt += '-' + str(time.time_ns())
     env = dict(os.environ, GATE_EVENT_ACT=act, OMP_KIT_GATE_EVENT_HOOK=kind,
                GATE_EVENT_TARGET=target.decode('utf-8', errors='replace').strip() if target else '',
                GATE_EVENT_SEAT=effective_seat,
-               GATE_EVENT_ATTEMPT=f'git-{os.getppid()}',
+               GATE_EVENT_ATTEMPT=legacy_attempt,
+               GATE_EVENT_INVOCATION_ID=invocation_id,
                OMP_KIT_GATE_EVENT_MESSAGE_FILE=argv[0] if argv and kind in ('commit-msg', 'prepare-commit-msg') else '')
-    if kind == 'pre-push':
-        env['GATE_EVENT_ATTEMPT'] += '-' + str(time.time_ns())
     policy = event_policy()
     findings, code = [], 0
     has_channel = any((Path(here) / root / 'kitlib-findings.sh').is_file() for root in ('.', 'scripts'))
@@ -717,6 +730,7 @@ def run_chain(here, kind, argv, *, member_deadline_s=None):
                     detail += ' ' + problem[0].decode('ascii')
                 try:
                     write_event(argv, screen, dict(env, GATE_EVENT_LEDGER=ledger, GATE_EVENT_GATE=hook.name,
+                                GATE_EVENT_EVENT_ID=f'{invocation_id}:{number}:{hook.name}',
                                 GATE_EVENT_KIND=('timeout' if timed_out else 'refuse') if rc else 'pass',
                                 GATE_EVENT_DETAIL=detail, OMP_KIT_GATE_EVENT_RC=str(rc),
                                 OMP_KIT_GATE_EVENT_STARTED_EPOCH=str(started_epoch),

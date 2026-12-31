@@ -10,7 +10,7 @@ import { mineHistory } from "./mine-history.ts";
 import { MINE_SOURCES, type MineSource } from "./mine-ledger.ts";
 import { runResumableMine, type MineFileIndex } from "./mine-resume.ts";
 import { classifyMineResult } from "./mine-cause.ts";
-import { captureMineReplay, readMineReplay, type MineReplay } from "./mine-replay.ts";
+import { captureMineReplay, readMineReplay, type MineReplay } from "./mine-replay.ts"; import { resolveGateEventIdentity } from "./gate-event-identity.ts";
 export type { MineSource } from "./mine-ledger.ts";
 
 /** Read existing producers only. No ingest, reindex, tracker import/export or model call. */
@@ -25,7 +25,7 @@ export interface MineScanOptions extends MineOptions {
 	verdictOwners?: Readonly<Record<string, string>>;
 	onFinding?: (finding: MineSourceFinding) => void;
 }
-export interface MineEvidence { citation: string; timestamp: string; producer: string; summary: string; event_id?: string; replay?: MineReplay }
+export interface MineEvidence { citation: string; timestamp: string; producer: string; summary: string; event_id?: string; invocation_id?: string; legacy_identity?: string; identity_ambiguous?: boolean; replay?: MineReplay }
 export interface MineWaste {
 	kind: "commit-retries" | "rework-rounds" | "brief-corrections" | "owner-correction" | "idle-wait";
 	subject: string; causes: string[];
@@ -55,7 +55,7 @@ export interface MineClass {
 export interface MineSourceFinding {
 	class_id: string; project: string; time_ms: number; producer: string; citation: string;
 	summary: string; measured_minutes: number | null; proxy_minutes: number; identity: string;
-	event_id?: string; replay?: MineReplay; related_evidence?: MineEvidence[]; waste?: MineWaste;
+	event_id?: string; invocation_id?: string; legacy_identity?: string; identity_ambiguous?: boolean; replay?: MineReplay; related_evidence?: MineEvidence[]; waste?: MineWaste;
 }
 /** Complete counted occurrence; event identity does not depend on its current class or primary citation. */
 export interface MineOccurrence extends MineEvidence {
@@ -99,8 +99,7 @@ export function mineFindingKey(finding: MineSourceFinding): string {
 }
 export function mineFindingEvidence(finding: MineSourceFinding): MineEvidence & { event_id: string } {
 	return { citation: finding.citation, timestamp: new Date(finding.time_ms).toISOString(), producer: finding.producer,
-		summary: finding.summary, event_id: finding.event_id ?? `mine:${createHash("sha256").update(finding.identity).digest("hex")}`,
-		replay: finding.replay ?? captureMineReplay({}) };
+		summary: finding.summary, event_id: finding.event_id ?? `mine:${createHash("sha256").update(finding.identity).digest("hex")}`, ...(finding.invocation_id ? { invocation_id: finding.invocation_id } : {}), ...(finding.legacy_identity ? { legacy_identity: finding.legacy_identity } : {}), ...(finding.identity_ambiguous ? { identity_ambiguous: true } : {}), replay: finding.replay ?? captureMineReplay({}) };
 }
 export function mineFindingOccurrence(finding: MineSourceFinding): MineOccurrence {
 	return { ...mineFindingEvidence(finding), class_id: finding.class_id, project: finding.project,
@@ -144,9 +143,8 @@ export function mergeMineFindings(first: MineSourceFinding, second: MineSourceFi
 		citations.add(row.citation); return true;
 	});
 	return { ...best, project: best.project.startsWith("@") && !other.project.startsWith("@") ? other.project : best.project,
-		replay: mergeReplay(best.replay, other.replay),
-		measured_minutes: best.measured_minutes ?? other.measured_minutes,
-		related_evidence: related };
+		...(best.invocation_id ?? other.invocation_id ? { invocation_id: best.invocation_id ?? other.invocation_id } : {}), ...((best.legacy_identity ?? other.legacy_identity) ? { legacy_identity: best.legacy_identity ?? other.legacy_identity } : {}),
+		...((best.identity_ambiguous || other.identity_ambiguous) ? { identity_ambiguous: true } : {}), replay: mergeReplay(best.replay, other.replay), measured_minutes: best.measured_minutes ?? other.measured_minutes, related_evidence: related };
 }
 const MAX_ROWS = 10_000_000, MAX_FILES = 16_384, MAX_BYTES = 16 * 1024 * 1024 * 1024;
 const MAX_FILE_BYTES = 1024 * 1024 * 1024, MAX_LINE_BYTES = 8 * 1024 * 1024, MAX_COMMAND_BYTES = 64 * 1024 * 1024;
@@ -279,7 +277,7 @@ export async function scanMine(options: MineScanOptions): Promise<MineReport> {
 	const seen = new Set<string>();
 	const telemetrySeen = new Set<string>();
 	const actions = new Map<string, { surface: string; repo: string | null }>();
-	const pendingFindings = new Map<string, MineSourceFinding>();
+	const pendingFindings = new Map<string, MineSourceFinding>(), modernMemberDigests = new Map<string, Set<string>>();
 	const duplicates = new Map<string, { project: string; reason: string; evidence: MineEvidence }>();
 	const start = performance.now(); let rows = 0, files = 0, bytes = 0, searches = 0;
 	const reworkTransitions: { project: string; bead: string; from: string; to: string; at: number; citation: string; cause: string; fromTime?: number | null }[] = [];
@@ -324,14 +322,14 @@ export async function scanMine(options: MineScanOptions): Promise<MineReport> {
 		const bead = text(row.bead) ?? text(row.target);
 		return bead && beads.has(bead) ? beads.get(bead)! : "@unattributed";
 	}
-	function emit(id: string, project: string, t: number, producer: string, citation: string, summary: string, measured: number | null, proxy: number, identity: string, extra?: Pick<MineSourceFinding, "event_id" | "replay" | "related_evidence" | "waste">) {
+	function emit(id: string, project: string, t: number, producer: string, citation: string, summary: string, measured: number | null, proxy: number, identity: string, extra?: Pick<MineSourceFinding, "event_id" | "invocation_id" | "legacy_identity" | "identity_ambiguous" | "replay" | "related_evidence" | "waste">) {
 		if (t < since || t >= until) return;
 		const replay = extra?.replay ?? captureMineReplay({});
 		const finding: MineSourceFinding = { class_id: id, project, time_ms: t,
 			producer: producer === "CC observations" ? "CC projections" : producer === "CC observations:spool" ? "CC spool" : producer,
 			citation, summary: (captureMineReplay({ message: summary }).message ?? "[Unavailable diagnostic]").slice(0, 400),
 			measured_minutes: measured, proxy_minutes: proxy, identity,
-			...(extra?.event_id ? { event_id: extra.event_id } : {}), ...(extra?.related_evidence ? { related_evidence: extra.related_evidence } : {}), ...(extra?.waste ? { waste: extra.waste } : {}), replay };
+			...(extra?.event_id ? { event_id: extra.event_id } : {}), ...(extra?.invocation_id ? { invocation_id: extra.invocation_id } : {}), ...(extra?.legacy_identity ? { legacy_identity: extra.legacy_identity } : {}), ...(extra?.identity_ambiguous ? { identity_ambiguous: true } : {}), ...(extra?.related_evidence ? { related_evidence: extra.related_evidence } : {}), ...(extra?.waste ? { waste: extra.waste } : {}), replay };
 		const key = mineFindingKey(finding), previous = pendingFindings.get(key);
 		pendingFindings.set(key, previous ? mergeMineFindings(previous, finding) : finding);
 	}
@@ -397,14 +395,16 @@ export async function scanMine(options: MineScanOptions): Promise<MineReport> {
 		const rule = code(data.guard_rule ?? data.rule ?? data.gate ?? data.code ?? data.reason ?? data.hook);
 		const tool = code(data.tool ?? object(data.replay)?.tool ?? data.verb ?? action?.surface ?? data.act ?? (type === "action.result" ? data.code : null) ?? (text(data.hook) ? basename(String(data.hook)) : producer));
 		const exit = data.exit_code ?? data.rc ?? (typeof data.code === "number" ? data.code : undefined);
-		const eventId = text(data.tool_call_id) ?? text(data.toolCallId) ?? text(row.toolCallId) ?? text(row.attempt) ?? text(data.attempt) ?? text(row.event_id) ?? text(row.id);
+		const nativeCallId = text(data.tool_call_id) ?? text(data.toolCallId) ?? text(row.toolCallId) ?? text(row.tool_call_id);
+		const gateIdentity = producer === "gate-events" ? resolveGateEventIdentity(row, modernMemberDigests, warn) : null; if (gateIdentity?.duplicate) return; // exact duplicate delivery of one proved member event
+		const eventId = gateIdentity ? gateIdentity.eventId ?? nativeCallId : nativeCallId ?? text(row.event_id) ?? text(row.id) ?? text(row.attempt) ?? text(data.attempt), invocationId = gateIdentity?.invocationId, legacyIdentity = gateIdentity?.legacyIdentity, identityAmbiguous = gateIdentity?.identityAmbiguous === true;
 		const retained = readMineReplay(data.replay ?? row.replay);
 		const originalCwd = text(data.cwd) ?? text(row.cwd);
 		const originalArguments = data.input ?? data.arguments ?? (typeof data.command === "string" ? { command: data.command } : undefined);
 		const replay = retained ?? captureMineReplay({ tool, ...(originalCwd ? { cwd: originalCwd } : {}),
 			...(originalArguments !== undefined ? { arguments: originalArguments } : {}),
 			...(typeof data.commit_message === "string" ? { message: data.commit_message } : {}), ...(data.custody !== undefined ? { custody: data.custody } : {}) });
-		const extra = { ...(eventId ? { event_id: eventId } : {}), replay };
+		const extra = { ...(eventId ? { event_id: eventId } : {}), ...(invocationId ? { invocation_id: invocationId } : {}), ...(legacyIdentity ? { legacy_identity: legacyIdentity } : {}), ...(identityAmbiguous ? { identity_ambiguous: true } : {}), replay };
 		if (type === "bead.status" || producer === "bead-transitions") {
 			const to = text(data.to_status) ?? text(data.status), from = text(data.from_status);
 			const bead = text(row.bead) ?? text(data.bead) ?? "unknown";

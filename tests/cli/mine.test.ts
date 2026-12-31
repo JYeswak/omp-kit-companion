@@ -6,7 +6,8 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync, symlinkSync, utimesSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { runMine, scanMine, renderMine, type MineOptions } from "../../src/mine.ts";
+import type { MineOptions } from "../../src/mine.ts";
+const { runMine, scanMine, renderMine } = await import(process.env.MINE_MODULE ?? "../../src/mine.ts");
 import { resolveRealBr } from "../../src/kitlib/readonly-br.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
@@ -157,6 +158,71 @@ test("MINEDEFECTS merged replay preserves actual commit context instead of diagn
 	expect(replay?.staged_paths).toEqual(["src/owned.ts"]);
 	expect(replay?.diff_sha256).toBe(digest);
 	expect(replay?.missing).not.toContain("message");
+});
+
+test("MINEDEFECTS modern hook member rows keep invocation and member-event identities distinct", async () => {
+	const f = fixture(false), source = join(f.home, ".local", "state", "omp-kit", "gate-events.jsonl");
+	const gate = (eventId: string, member: string, detail: string) => ({
+		ts: "2026-10-15T14:00:00Z", started_at: "2026-10-15T13:59:59Z", seat: "FoggyTower", act: "commit", target: "main",
+		gate: "MEMBER_REFUSED", member, kind: "refuse", repo: f.alpha, attempt: "git-4242", event_id: eventId,
+		invocation_id: "inv-1", rc: 1, detail,
+	});
+	put(source, jsonl([
+		gate("ev-native", "00-alpha", "MEMBER_REFUSED: first member refusal"),
+		gate("ev-sibling", "01-beta", "MEMBER_REFUSED: second member refusal"),
+	]));
+	put(nativePath(f, "native-join"), jsonl([
+		{ type: "session", id: "native-join", cwd: f.alpha },
+		nativeCall("ev-native", "git commit -F .git/COMMIT_EDITMSG", "2026-10-15T13:59:00Z"),
+		nativeResult("ev-native", "MEMBER_REFUSED: first member refusal", "2026-10-15T14:00:00Z", true),
+	]));
+	const report = await runMine(f.options);
+	const occurrences = report.occurrences.filter(row => row.class_id.startsWith("commit-refusal:"));
+	expect(occurrences).toHaveLength(2);
+	expect(occurrences.map(row => row.event_id).sort()).toEqual(["ev-native", "ev-sibling"]);
+	expect(occurrences.every(row => row.invocation_id === "inv-1")).toBe(true);
+	const joined = occurrences.find(row => row.event_id === "ev-native")!;
+	const sibling = occurrences.find(row => row.event_id === "ev-sibling")!;
+	expect(joined.replay?.arguments).toEqual({ command: "git commit -F .git/COMMIT_EDITMSG" }); expect(sibling.replay?.arguments ?? null).not.toEqual({ command: "git commit -F .git/COMMIT_EDITMSG" });
+});
+
+test("MINEDEFECTS same-shaped invocations and legacy ambiguous rows are not collapsed on git-PPID", async () => {
+	const f = fixture(false), source = join(f.home, ".local", "state", "omp-kit", "gate-events.jsonl");
+	const legacyReplayA = { version: 1, tool: "git-hook", arguments: { hook: "commit-msg", argv: [".git/COMMIT_EDITMSG"] }, cwd: f.alpha, staged_paths: null, diff_sha256: null, message: null, custody: null, redacted: false, truncated: false, missing: ["staged_paths", "diff_sha256", "message", "custody"] };
+	const legacyReplayB = { version: 1, tool: "git-hook", arguments: null, cwd: null, staged_paths: ["src/a.ts"], diff_sha256: "b".repeat(64), message: "fix: observed", custody: { source: "fixture", status: "OWNED" }, redacted: false, truncated: false, missing: ["arguments", "cwd"] };
+	const legacy = (member: string, ts: string, detail: string, replay: object) => ({ ts, started_at: ts, seat: "FoggyTower", act: "commit", target: "main", gate: "MEMBER_REFUSED", member, kind: "refuse", repo: f.alpha, attempt: "git-777", event_id: "git-777", rc: 1, detail, replay });
+	put(source, jsonl([
+		legacy("00-alpha", "2026-10-15T14:00:00Z", "MEMBER_REFUSED: first legacy observation", legacyReplayA),
+		legacy("01-beta", "2026-10-15T14:00:01Z", "MEMBER_REFUSED: second legacy observation", legacyReplayB),
+		...["first", "second"].map((shape, index) => ({ ts: `2026-10-15T15:00:0${index}Z`, started_at: `2026-10-15T14:59:5${index}Z`, seat: "FoggyTower", act: "commit", target: "main",
+			gate: "MEMBER_REFUSED", member: `10-${shape}`, kind: "refuse", repo: f.alpha, attempt: "git-888", event_id: `modern-${shape}`, invocation_id: `inv-${shape}`, rc: 1, detail: `MEMBER_REFUSED: ${shape} invocation` })),
+	]));
+	const report = await runMine(f.options);
+	const occurrences = report.occurrences.filter(row => row.class_id.startsWith("commit-refusal:"));
+	expect(occurrences).toHaveLength(4);
+	expect(report.classes.find(row => row.id.startsWith("commit-refusal:"))?.count).toBe(4);
+	const legacyRows = occurrences.filter(row => row.citation.endsWith(":1") || row.citation.endsWith(":2"));
+	expect(legacyRows).toHaveLength(2);
+	expect(legacyRows.every(row => row.legacy_identity === "git-777" && row.identity_ambiguous === true)).toBe(true);
+	expect(new Set(legacyRows.map(row => row.event_id)).size).toBe(2);
+	expect(legacyRows.every(row => row.event_id?.startsWith("legacy-ambiguous:git-777:"))).toBe(true);
+	const first = legacyRows.find(row => row.citation.endsWith(":1"))!;
+	const second = legacyRows.find(row => row.citation.endsWith(":2"))!;
+	expect(first.replay?.arguments).toEqual({ hook: "commit-msg", argv: [".git/COMMIT_EDITMSG"] });
+	expect(first.replay?.cwd).toBe(f.alpha);
+	expect(first.replay?.message).toBeNull();
+	expect(first.replay?.missing).toEqual(expect.arrayContaining(["staged_paths", "diff_sha256", "message", "custody"]));
+	expect(second.replay?.arguments).toBeNull();
+	expect(second.replay?.cwd).toBeNull();
+	expect(second.replay?.staged_paths).toEqual(["src/a.ts"]);
+	expect(second.replay?.diff_sha256).toBe("b".repeat(64));
+	expect(second.replay?.message).toBe("fix: observed");
+	expect(second.replay?.missing).toEqual(expect.arrayContaining(["arguments", "cwd"]));
+	const modernRows = occurrences.filter(row => row.citation.endsWith(":3") || row.citation.endsWith(":4"));
+	expect(modernRows).toHaveLength(2);
+	expect(modernRows.map(row => row.event_id).sort()).toEqual(["modern-first", "modern-second"]);
+	expect(modernRows.map(row => row.invocation_id).sort()).toEqual(["inv-first", "inv-second"]);
+	expect(report.warnings.some(warning => warning.includes("git-777") && /ambiguous/i.test(warning))).toBe(true);
 });
 
 test("MINEDEFECTS resumable source cells deduplicate by event id and keep distinct CC errors", async () => {

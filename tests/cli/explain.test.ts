@@ -10,6 +10,7 @@ const scratch = ownedTmp("explain-cli-tests");
 afterAll(() => scratch.cleanup());
 let sequence = 0;
 const decoder = new TextDecoder();
+const { buildExplainReport } = await import(process.env.EXPLAIN_MODULE ?? "../../src/explain.ts");
 interface ExplainFixture {
 	repo: string;
 	secret: string;
@@ -94,6 +95,19 @@ async function fixture(withEvents = true, extraRefusals = 0, includeInterleaved 
 		writeFileSync(ledger, oldRows + [...rows, ...extraRows, ...interleavedRows].map(row => JSON.stringify(row)).join("\n") + "\n", { mode: 0o600 });
 	}
 	return { repo, secret, env, ledger };
+}
+
+async function moduleReport(f: ExplainFixture, seat: string, last = 50) {
+	const saved = { ...process.env };
+	for (const [key, value] of Object.entries(f.env)) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+	try { return await buildExplainReport(seat, last); }
+	finally {
+		for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+		Object.assign(process.env, saved);
+	}
 }
 
 async function invoke(f: ExplainFixture, args: string[]) {
@@ -200,6 +214,66 @@ test("EXPLAIN1 refuses contract lookup outside trusted repository roots", async 
 	expect(data.sources.gate_contracts.reason).toContain("outside trusted fleet roots");
 	expect(result.stdout).not.toContain(marker);
 });
+test("EXPLAIN1 keeps legacy rows sharing an ID distinct across seats and same-seat invocations", async () => {
+	const f = await fixture(false);
+	const now = Date.now(), ts = (deltaMs: number) => new Date(now - deltaMs).toISOString();
+	const otherRepo = join(dirname(f.repo), "repo2");
+	mkdirSync(otherRepo, { recursive: true, mode: 0o700 });
+	const row = (seat: string, attempt: string, eventId: string, gate: string, repo: string, deltaMs: number) => ({
+		ts: ts(deltaMs), seat, act: "commit", target: "main", gate, kind: "refuse", repo,
+		member: "pre-commit/49-explain-fixture", attempt, event_id: eventId, detail: `${gate} refused`,
+	});
+	const rows = [
+		// OtherSeat first: a global legacy-ID dedup would drop the FoggyTower row below.
+		row("OtherSeat", "git-999", "git-999", "OTHER_LEGACY", otherRepo, 5000),
+		row("FoggyTower", "git-999", "git-999", "TARGET_LEGACY", f.repo, 4000),
+		// Two separate same-seat invocations sharing the legacy git-PPID hint stay distinct attempts.
+		row("FoggyTower", "git-555", "git-555", "SAME_SEAT_LEGACY", f.repo, 3000),
+		row("FoggyTower", "git-555", "git-555", "SAME_SEAT_LEGACY", f.repo, 2000),
+	];
+	writeFileSync(f.ledger, `${rows.map(item => JSON.stringify(item)).join("\n")}\n`, { mode: 0o600 });
+	const report = await moduleReport(f, "FoggyTower", 10);
+	expect(report.commit_first_try.attempts).toBe(3);
+	expect(report.commit_first_try.refused).toBe(3);
+	expect(report.refusals.find((item: { cause: string }) => item.cause === "TARGET_LEGACY")).toBeDefined();
+	expect(report.refusals.find((item: { cause: string }) => item.cause === "SAME_SEAT_LEGACY")?.count).toBe(2);
+});
+
+test("EXPLAIN1 dedupes a proved modern member-event duplicate across .1/current and joins sibling rows once", async () => {
+	const f = await fixture(false);
+	const now = Date.now(), ts = (deltaMs: number) => new Date(now - deltaMs).toISOString();
+	const modern = (eventId: string, member: string, deltaMs: number, detail: string) => ({
+		ts: ts(deltaMs), started_at: ts(deltaMs - 100), seat: "FoggyTower", act: "commit", target: "main",
+		gate: "MODERN_REFUSED", kind: "refuse", repo: f.repo, member, attempt: "git-321", event_id: eventId,
+		invocation_id: "inv-modern-1", detail,
+	});
+	const first = modern("ev-1", "00-alpha", 3000, "first member");
+	const sibling = modern("ev-2", "01-beta", 2900, "second member");
+	writeFileSync(`${f.ledger}.1`, `${JSON.stringify(first)}\n`, { mode: 0o600 });
+	writeFileSync(f.ledger, `${JSON.stringify(first)}\n${JSON.stringify(sibling)}\n`, { mode: 0o600 });
+	const report = await moduleReport(f, "FoggyTower", 10);
+	expect(report.commit_first_try.attempts).toBe(1);
+	expect(report.commit_first_try.refused).toBe(1);
+	expect(report.refusals.reduce((sum: number, item: { count: number }) => sum + item.count, 0)).toBe(2);
+	expect(report.refusals.map((item: { member: string | null }) => item.member).sort()).toEqual(["00-alpha", "01-beta"]);
+	expect(report.sources.gate_events.ambiguous_events).toBe(0);
+});
+
+test("EXPLAIN1 reports conflicting modern member-event payloads instead of keeping only the first", async () => {
+	const f = await fixture(false);
+	const now = Date.now(), ts = (deltaMs: number) => new Date(now - deltaMs).toISOString();
+	const row = (gate: string, detail: string, deltaMs: number) => ({
+		ts: ts(deltaMs), seat: "FoggyTower", act: "commit", target: "main", gate, kind: "refuse", repo: f.repo,
+		member: "00-alpha", attempt: "git-321", event_id: "ev-conflict", invocation_id: "inv-conflict", detail,
+	});
+	writeFileSync(`${f.ledger}.1`, `${JSON.stringify(row("CONFLICT_A", "first payload", 3000))}\n`, { mode: 0o600 });
+	writeFileSync(f.ledger, `${JSON.stringify(row("CONFLICT_B", "second payload", 2900))}\n`, { mode: 0o600 });
+	const report = await moduleReport(f, "FoggyTower", 10);
+	expect(report.sources.gate_events.ambiguous_events).toBe(1);
+	expect(report.refusals.map((item: { cause: string }) => item.cause).sort()).toEqual(["CONFLICT_A", "CONFLICT_B"]);
+	expect(report.text).toContain("identity ambiguity");
+});
+
 test("EXPLAIN1 help exposes the seat and bounded-history flags", async () => {
 	const f = await fixture(false);
 	const result = await invoke(f, ["explain", "--help"]);

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync, realpathSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -7,6 +8,7 @@ import { discoverFleetRepos } from "./sha.ts";
 import { readJsonl } from "./kitlib/jsonl.ts";
 import { readInto } from "./kitlib/positioned-read.ts";
 import { captureMineReplay } from "./mine-replay.ts";
+import { classifyGateEventIdentity } from "./gate-event-identity.ts";
 
 const TAIL_BYTES = 1024 * 1024;
 const TAIL_ROWS = 10_000;
@@ -28,7 +30,9 @@ type ExplainEvent = {
 	member: string | null;
 	attempt: string | null;
 	event_id: string | null;
+	invocation_id: string | null;
 	detail: string | null;
+	fingerprint: string;
 };
 type TailRead = {
 	status: SourceStatus;
@@ -38,6 +42,7 @@ type TailRead = {
 	tail_window_bytes: number;
 	truncated_before: boolean;
 	incomplete_after: boolean;
+	ambiguous_events: number;
 };
 type Attempt = {
 	id: string | null;
@@ -46,6 +51,7 @@ type Attempt = {
 	end_ms: number;
 	rows: ExplainEvent[];
 	refused: boolean;
+	isolated?: boolean;
 };
 
 interface ExplainReport {
@@ -69,7 +75,7 @@ interface ExplainReport {
 	rule_fires: Array<{ member: string | null; count: number; latest_at: string }>;
 	commit_first_try: { status: "READ" | "PARTIAL" | "UNVERIFIED"; attempts: number; passed: number; refused: number; rate_pct: number | null };
 	sources: {
-		gate_events: { status: SourceStatus; rows_read: number; invalid_rows: number; tail_window_bytes: number; truncated_before: boolean; incomplete_after: boolean };
+		gate_events: { status: SourceStatus; rows_read: number; invalid_rows: number; tail_window_bytes: number; truncated_before: boolean; incomplete_after: boolean; ambiguous_events: number };
 		gate_contracts: { status: "READ" | "PARTIAL" | "UNAVAILABLE"; repos_read: number; reason: string | null };
 		dcg: { status: "UNATTRIBUTED"; records: null; reason: string };
 		rule_fires: { status: "PARTIAL" | "UNAVAILABLE"; records: null; reason: string };
@@ -95,7 +101,8 @@ function eventRow(value: unknown): ExplainEvent | null {
 		|| (typeof raw.repo === "string" && raw.repo.length > 4096)
 		|| (typeof raw.member === "string" && raw.member.length > 512)
 		|| (typeof raw.attempt === "string" && raw.attempt.length > 256)
-		|| (typeof raw.event_id === "string" && raw.event_id.length > 256)) return null;
+		|| (typeof raw.event_id === "string" && raw.event_id.length > 256)
+		|| (typeof raw.invocation_id === "string" && raw.invocation_id.length > 256)) return null;
 	return {
 		ts: raw.ts as string,
 		seat: raw.seat as string | null,
@@ -106,7 +113,9 @@ function eventRow(value: unknown): ExplainEvent | null {
 		member: typeof raw.member === "string" ? raw.member : null,
 		attempt: typeof raw.attempt === "string" && raw.attempt !== "" ? raw.attempt : null,
 		event_id: typeof raw.event_id === "string" && raw.event_id !== "" ? raw.event_id : null,
+		invocation_id: typeof raw.invocation_id === "string" && raw.invocation_id !== "" ? raw.invocation_id : null,
 		detail: typeof raw.detail === "string" ? raw.detail : null,
+		fingerprint: createHash("sha256").update(JSON.stringify(raw)).digest("hex"),
 	};
 }
 
@@ -151,7 +160,7 @@ function tailOffset(fd: number, size: number): { offset: number; truncated: bool
 }
 
 function readTail(path: string): TailRead {
-	const empty = (status: SourceStatus): TailRead => ({ status, events: [], rows_read: 0, invalid_rows: 0, tail_window_bytes: 0, truncated_before: false, incomplete_after: false });
+	const empty = (status: SourceStatus): TailRead => ({ status, events: [], rows_read: 0, invalid_rows: 0, tail_window_bytes: 0, truncated_before: false, incomplete_after: false, ambiguous_events: 0 });
 	if (!isAbsolute(path) || resolve(path) !== path) return empty("UNAVAILABLE");
 	let fd: number;
 	try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW); }
@@ -186,7 +195,7 @@ function readTail(path: string): TailRead {
 			status: partial ? "PARTIAL" : "READ", events,
 			rows_read: parsed.rows.length + parsed.errors.length, invalid_rows: invalidRows,
 			tail_window_bytes: Math.max(0, info.size - offset), truncated_before: truncated || parsed.more,
-			incomplete_after: incompleteAfter,
+			incomplete_after: incompleteAfter, ambiguous_events: 0,
 		};
 	} catch { return { ...empty("UNAVAILABLE"), truncated_before: truncated, incomplete_after: true }; }
 }
@@ -196,13 +205,47 @@ function readGateHistory(): TailRead {
 	const rotated = readTail(`${currentPath}.1`);
 	const current = readTail(currentPath);
 	const events = [...rotated.events, ...current.events];
-	const seen = new Set<string>();
-	const unique = events.filter(event => {
-		if (!event.event_id) return true;
-		if (seen.has(event.event_id)) return false;
-		seen.add(event.event_id);
-		return true;
-	}).sort((a, b) => (timestampMs(a.ts) ?? 0) - (timestampMs(b.ts) ?? 0));
+	const seenModern = new Map<string, string>(), seenIdentified = new Map<string, string>();
+	const seenFingerprints = new Set<string>(), ambiguousIds = new Set<string>();
+	const unique: ExplainEvent[] = [];
+	for (const event of events) {
+		const identity = classifyGateEventIdentity(event);
+		if (identity.kind === "modern-member") {
+			if (identity.ambiguity || identity.member_event_id === null) {
+				if (seenFingerprints.has(`modern-ambiguous:${event.fingerprint}`)) continue;
+				seenFingerprints.add(`modern-ambiguous:${event.fingerprint}`);
+				ambiguousIds.add(`modern-ambiguous:${identity.invocation_id}:${event.event_id ?? event.ts}`);
+				unique.push(event);
+				continue;
+			}
+			const prior = seenModern.get(identity.member_event_id);
+			if (prior === undefined) {
+				seenModern.set(identity.member_event_id, event.fingerprint);
+				unique.push(event);
+			} else if (prior !== event.fingerprint) {
+				ambiguousIds.add(`modern:${identity.member_event_id}`);
+				unique.push(event);
+			}
+			continue;
+		}
+		if (identity.kind === "legacy-ambiguous") {
+			if (seenFingerprints.has(`legacy:${event.fingerprint}`)) continue;
+			seenFingerprints.add(`legacy:${event.fingerprint}`);
+			unique.push(event);
+			continue;
+		}
+		if (event.event_id) {
+			const prior = seenIdentified.get(event.event_id);
+			if (prior === undefined) {
+				seenIdentified.set(event.event_id, event.fingerprint);
+				unique.push(event);
+			} else if (prior !== event.fingerprint) {
+				ambiguousIds.add(`event:${event.event_id}`);
+				unique.push(event);
+			}
+		} else unique.push(event);
+	}
+	unique.sort((a, b) => (timestampMs(a.ts) ?? 0) - (timestampMs(b.ts) ?? 0));
 	let status: SourceStatus;
 	if (current.status === "READ") status = rotated.status === "PARTIAL" || rotated.status === "UNAVAILABLE" ? "PARTIAL" : "READ";
 	else if (current.status === "PARTIAL") status = "PARTIAL";
@@ -214,6 +257,7 @@ function readGateHistory(): TailRead {
 		tail_window_bytes: rotated.tail_window_bytes + current.tail_window_bytes,
 		truncated_before: rotated.truncated_before || current.truncated_before || current.status === "MISSING",
 		incomplete_after: rotated.incomplete_after || current.incomplete_after || current.status === "MISSING" || current.status === "UNAVAILABLE",
+		ambiguous_events: ambiguousIds.size,
 	};
 }
 
@@ -227,19 +271,27 @@ function attemptsForSeat(events: ExplainEvent[], seat: string): Attempt[] {
 	for (const event of rows) {
 		const at = timestampMs(event.ts);
 		if (at === null) continue;
-		const idKey = event.attempt === null ? null : `${event.act.length}:${event.act}${event.attempt.length}:${event.attempt}`;
+		const identity = classifyGateEventIdentity(event);
+		let idKey: string | null = null, isolated = false;
+		if (identity.kind === "modern-member") {
+			if (identity.ambiguity || identity.member_event_id === null) isolated = true;
+			else idKey = `inv:${event.act.length}:${event.act}${identity.invocation_id.length}:${identity.invocation_id}`;
+		} else if (identity.kind === "legacy-ambiguous") isolated = true;
+		else if (identity.kind === "identified" && identity.attempt !== null) idKey = `${event.act.length}:${event.act}${identity.attempt.length}:${identity.attempt}`;
+		else if (event.attempt !== null) idKey = `${event.act.length}:${event.act}${event.attempt.length}:${event.attempt}`;
 		let attempt = idKey === null ? undefined : identified.get(idKey);
 		if (attempt) {
 			attempt.start_ms = Math.min(attempt.start_ms, at);
 			attempt.end_ms = Math.max(attempt.end_ms, at);
 			attempt.rows.push(event);
-		} else if (event.attempt === null && previousAttempt !== null && previousAttempt.id === null
+		} else if (idKey === null && !isolated && previousAttempt !== null && previousAttempt.id === null && !previousAttempt.isolated
 			&& previousAttempt.act === event.act && at - previousAttempt.end_ms <= ATTEMPT_FALLBACK_MS) {
 			attempt = previousAttempt;
 			attempt.end_ms = Math.max(attempt.end_ms, at);
 			attempt.rows.push(event);
 		} else {
-			attempt = { id: event.attempt, act: event.act, start_ms: at, end_ms: at, rows: [event], refused: false };
+			attempt = { id: identity.kind === "modern-member" ? identity.invocation_id : event.attempt, act: event.act,
+				start_ms: at, end_ms: at, rows: [event], refused: false, isolated };
 			attempts.push(attempt);
 			if (idKey !== null) identified.set(idKey, attempt);
 		}
@@ -366,6 +418,8 @@ function renderText(report: Omit<ExplainReport, "text">): string {
 		lines.push(`Rule fire ${fire.member ?? "unknown"}: ${fire.count} recorded; latest ${fire.latest_at}`);
 	if (report.rule_fire_groups_omitted) lines.push(`${report.rule_fire_groups_omitted} rule-fire groups omitted by the ${MAX_REPORT_GROUPS}-group display cap.`);
 	lines.push(`Sources: gate-events=${report.sources.gate_events.status}, gate-contracts=${report.sources.gate_contracts.status}, dcg=${report.sources.dcg.status}, rule-fires=${report.sources.rule_fires.status}`);
+	if (report.sources.gate_events.ambiguous_events > 0)
+		lines.push(`Gate-events identity ambiguity: ${report.sources.gate_events.ambiguous_events} conflicting modern identity group(s) retained.`);
 	if (report.sources.gate_contracts.reason) lines.push(`Gate-contract coverage: ${report.sources.gate_contracts.reason}`);
 	lines.push(`DCG coverage: ${report.sources.dcg.reason}`);
 	lines.push(`Rule-fire coverage: ${report.sources.rule_fires.reason}`);
@@ -467,7 +521,7 @@ export async function buildExplainReport(seat: string, last = 50): Promise<Expla
 		complete,
 	};
 	const source: ExplainReport["sources"] = {
-		gate_events: { status: history.status, rows_read: history.rows_read, invalid_rows: history.invalid_rows, tail_window_bytes: history.tail_window_bytes, truncated_before: history.truncated_before, incomplete_after: history.incomplete_after },
+		gate_events: { status: history.status, rows_read: history.rows_read, invalid_rows: history.invalid_rows, tail_window_bytes: history.tail_window_bytes, truncated_before: history.truncated_before, incomplete_after: history.incomplete_after, ambiguous_events: history.ambiguous_events },
 		gate_contracts: { status: contractStatus, repos_read: contracts.size, reason: contractReason },
 		dcg,
 		rule_fires: {

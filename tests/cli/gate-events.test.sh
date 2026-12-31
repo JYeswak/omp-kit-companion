@@ -472,6 +472,48 @@ with owned_tmp('gate-event-replay') as scratch:
     cold = json.loads(ledger.read_text().splitlines()[-1])
     assert cold['repo'] == str(unborn) and cold['target'] == 'HEAD', cold
 
+    # [a] build: two isolated hook runner invocations under one parent emit distinct
+    # invocation and member-event identities; sibling members join once. The planted
+    # predecessor shell runner (git-$PPID alias) collides on the same parent.
+    ident_new = base / 'identity-new-hooks'
+    shutil.copytree(pristine_hooks, ident_new)
+    for member in (ident_new / 'hooks.d' / 'commit-msg').glob('[0-9][0-9]-*'):
+        member.unlink()
+    ident_members = ident_new / 'hooks.d' / 'commit-msg'
+    alpha = ident_members / '00-alpha'
+    beta = ident_members / '01-beta'
+    alpha.write_text('#!/bin/sh\nexit 0\n')
+    beta.write_text('#!/bin/sh\nprintf "fixture refusal\\n" >&2\nexit 5\n')
+    alpha.chmod(0o700)
+    beta.chmod(0o700)
+    ident_old = base / 'identity-old-hooks'
+    shutil.copytree(ident_new, ident_old)
+    install_old_runner(ident_old / 'commit-msg')
+    same_parent = ['sh', '-c', 'sh "$1" "$2"; sh "$1" "$2"', 'sh']
+    pre_identity = len(ledger.read_text().splitlines())
+    new_run = execute([*same_parent, str(ident_new / 'commit-msg'), str(message)], cwd=repo, env=runner_env, check=False)
+    assert new_run.rc == 5, new_run
+    identity_rows = [json.loads(line) for line in ledger.read_text().splitlines()][pre_identity:]
+    assert len(identity_rows) == 4, identity_rows
+    assert all(row.get('invocation_id') and row.get('event_id') for row in identity_rows), identity_rows
+    by_invocation = {}
+    for row in identity_rows:
+        by_invocation.setdefault(row['invocation_id'], []).append(row)
+    assert len(by_invocation) == 2 and all(len(rows) == 2 for rows in by_invocation.values()), by_invocation
+    assert len({row['event_id'] for row in identity_rows}) == 4, identity_rows
+    assert len({row['attempt'] for row in identity_rows}) == 1, identity_rows
+    assert all(row['invocation_id'] != row['attempt'] and row['event_id'] != row['attempt'] for row in identity_rows), identity_rows
+    assert sorted((row['member'], row['kind'], row['rc']) for row in identity_rows) == sorted(
+        [('00-alpha', 'pass', 0), ('01-beta', 'refuse', 5)] * 2), identity_rows
+    assert all(row['repo'] == str(repo) and row['duration_s'] >= 0 and row['started_at'] <= row['ts'] for row in identity_rows), identity_rows
+    pre_old = len(ledger.read_text().splitlines())
+    old_run = execute([*same_parent, str(ident_old / 'commit-msg'), str(message)], cwd=repo, env=runner_env, check=False)
+    assert old_run.rc == 5, old_run
+    old_rows = [json.loads(line) for line in ledger.read_text().splitlines()][pre_old:]
+    assert len(old_rows) == 4, old_rows
+    assert all(not row.get('invocation_id') and row.get('event_id') == row.get('attempt') for row in old_rows), old_rows
+    assert len({row['attempt'] for row in old_rows}) == 1 and len({row['event_id'] for row in old_rows}) == 1, old_rows
+
     copy_bin = base / 'copy-failure'; copy_bin.mkdir()
     cp = copy_bin / 'cp'
     cp.write_text('#!/bin/sh\ncase "$1" in */gate_event_replay.py) exit 42;; esac\nexec "$REAL_CP" "$@"\n')
