@@ -1246,6 +1246,7 @@
     "tests/cli/verify-published.test.ts": 350,
     "tests/cli/verify-readback-predicate.test.ts": 77,
     "tests/cli/verify-refusal-acts.test.ts": 144,
+    "tests/cli/verify-remote.test.ts": 1672,
     "tests/cli/verify-replay-env.test.ts": 262,
     "tests/cli/verify-scratch-cleanup.test.ts": 6,
     "tests/cli/verify-selector-match.test.ts": 8,
