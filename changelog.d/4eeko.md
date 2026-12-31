@@ -1,0 +1,1 @@
+- Commit preflight now reads `OMP_KIT_LOAD_OVERRIDE` for its load-scaled default command deadline, reports the deadline, load, core count and factor when a member times out, and takes the widest 60 s bound when the host load cannot be read.
