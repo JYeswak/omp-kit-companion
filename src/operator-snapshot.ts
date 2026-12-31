@@ -77,14 +77,27 @@ const VOLATILE_CACHE_DIR_NAMES: Record<string, true> = {
  * UPDPOST1 a third time (0.2.149 install, receipt 67237002 ended PARTIAL on `model-activity/2026-11-24.jsonl`): model-activity/ (the
  * per-day model-work ledgers every seat's extensions/kit-model-activity.ts appends to) and kitlib-jsonl/ (the lock files each
  * kitlib jsonl writer takes beside such a ledger, src/kitlib/jsonl.ts), both rewritten by running seats on their own clock.
+ * UPDPOST1 build-box replay (2026-12-31): the installed default service jobs and seat extensions write these
+ * state-root paths on their own clocks and were still watched: seat/ and seat-names/ (extensions/kit-seat.ts,
+ * extensions/kit-seat-identity.ts), fleet-lessons/ (src/fleet-lessons.ts, the installed fleet-lessons job),
+ * close-permit/ (src/verify-close-permit.ts, written and removed by the installed close-pass job's verify),
+ * approval/ (src/approval-binding.ts), brief-cache/ (src/brief.ts), checkouts/ (src/fleet-guard/checkout-lifecycle.ts),
+ * land-fleet/ (src/land-fleet-lock.ts), loop-close.json and loop-close-runs.jsonl (src/loop-close.ts, the
+ * loop-close job), and ovnfs-reap.json (src/checkout-reap-command.ts, the ovnfs-reaper job). A write by any
+ * other process to an operator file still fails.
  * Everything else under the state root stays watched.
  */
-const LIVE_FLEET_TOP_FILES: Record<string, true> = { "gate-events.jsonl": true, "mail-wake.jsonl": true, "native-tool-attempts.json": true, "scratch-budgets.json": true };
+const LIVE_FLEET_TOP_FILES: Record<string, true> = {
+	"gate-events.jsonl": true, "mail-wake.jsonl": true, "native-tool-attempts.json": true, "scratch-budgets.json": true,
+	"loop-close.json": true, "loop-close-runs.jsonl": true, "ovnfs-reap.json": true,
+};
 const LIVE_FLEET_TOP_PREFIXES: readonly string[] = ["kit-update-job-", "git-lock-rate.", "upgrade-notice-"];
 const LIVE_FLEET_SUBDIRS: Record<string, true> = {
 	"chief": true, "goal-state": true, "inbox-wake": true, "model-evidence": true, "scratch-users": true, "send-drop": true, "send-locks": true, "tern-pending": true, "write-ledger": true,
 	"pregrade": true, "verify-evidence": true, "verify-ledger-control": true, "tracker-snapshot": true, "reopen-rate": true, "suite-lease": true, "checkout-archive": true, "scratch-quarantine": true,
 	"model-activity": true, "kitlib-jsonl": true,
+	"seat": true, "seat-names": true, "fleet-lessons": true, "close-permit": true, "approval": true, "brief-cache": true,
+	"checkouts": true, "land-fleet": true,
 };
 /** Anchored file prefixes inside one named subdirectory: the rest of that subdirectory stays watched. */
 const LIVE_FLEET_SUBDIR_PREFIXES: Record<string, readonly string[]> = { "jobs": ["imessage-bridge."] };
@@ -130,7 +143,7 @@ function liveFleetAnchor(stateRoot: string, path: string): string | null {
 	if (Object.hasOwn(LANE_QUEUE_PRODUCERS, rel)) return path;
 	const slash = rel.indexOf("/");
 	if (slash === -1) {
-		if (LIVE_FLEET_TOP_FILES[rel] === true) return path;
+		if (LIVE_FLEET_TOP_FILES[rel] === true || LIVE_FLEET_SUBDIRS[rel] === true) return path;
 		if (LIVE_FLEET_TOP_PREFIXES.some(prefix => rel.startsWith(prefix))) return path;
 		return null;
 	}
