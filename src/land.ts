@@ -38,7 +38,7 @@ import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, reco
 import { formatSwitchTimeout } from "./land-checkout-detail.ts";
 import { landCheckoutDeadlineSeconds, releaseExactParentCheckout, reusableExactParentCheckout, settleExactParentCheckout } from "./land-large-repo.ts";
 export { releaseExactParentCheckout };
-import { prCiForCommit, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice } from "./land-ci-reuse.ts";
+import { prCiForCommit, prCiWorkflows, recordPrCi, type PrCiVerdict } from "./pr.ts"; import { exactCandidateGreenPrCi, exactCandidateGreenPrCiNotice } from "./land-ci-reuse.ts"; import { closureMismatch, dispatchGate, priorPolicyVerdict, type GateRoute } from "./pr-dispatch.ts";
 import { patchIdentityDrift, parseNumstatBinary, parseRawDiff, reparentReceiptSummary, retestSingleReparent, verbatimPatchIdFromDiff, type RebaseRecord, type RetestRecord } from "./land-reparent.ts";
 export { parseNumstatBinary, parseRawDiff, patchIdentityDrift, type RawDiffEntry } from "./land-reparent.ts";
 import { incarnationSync, isDead, normalizeStart, safePid } from "./kitlib/proc.ts";
@@ -1999,6 +1999,15 @@ function landedBaseTimeMs(repo: string, base: string): number | null {
 	}
 }
 
+type PriorPolicyCustody = { reviewed: string; pr: number; url: string | null }; type QualifiedPriorPolicy = { base: string; successor: string; reviewed: string; pr: number; runId: number; attempt: number; proposedRunId: number; proposedAttempt: number };
+function protectedPriorPolicyRoute(repo: string): GateRoute | null { const declared = prCiWorkflows(repo); if (declared.kind !== "declared") return null; const gate = dispatchGate(repo, declared.names); const route = gate.kind === "routes" && gate.routes.length === 1 ? gate.routes[0]! : null; return route !== null && route.kind === "pr" && route.path === ".github/workflows/ci.yml" ? route : null; }
+function priorPolicyTransition(repo: string, candidate: string | null, ci: PrCiVerdict): boolean { const route = protectedPriorPolicyRoute(repo); return route !== null && candidate !== null && ci.state === "unavailable" && ci.pr !== null && ci.pr > 0 && closureMismatch(repo, route, candidate) !== null; }
+function protectedPriorPolicyProof(repo: string, custody: PriorPolicyCustody, successor: string, base: string): { replay: QualifiedPriorPolicy | null; refusal: CliResult | null } {
+	const route = protectedPriorPolicyRoute(repo); const verdict = route === null ? { state: "unavailable" as const, detail: "the protected prior-policy route is not installed on the observed main base", failed: [] as readonly string[] } : priorPolicyVerdict(repo, route, custody.reviewed, custody.pr, custody.url, { base, successor }); const replay = verdict.state === "green" ? verdict.replay : undefined;
+	if (replay !== undefined && replay.base === base && replay.successor === successor && replay.reviewed === custody.reviewed && replay.pr === custody.pr && Number.isSafeInteger(replay.runId) && replay.runId > 0 && Number.isSafeInteger(replay.attempt) && replay.attempt > 0) return { replay, refusal: null };
+	const state = verdict.state; const code = state === "red" ? "LAND_PR_CI_RED" : state === "pending" ? "LAND_PR_CI_PENDING" : "LAND_PR_CI_UNAVAILABLE";
+	return { replay: null, refusal: refused(code, `The exact protected prior-policy replay for ${successor.slice(0, 12)} on ${base.slice(0, 12)} is ${state}: ${state === "green" ? "it did not bind the exact base, successor, reviewed head and PR" : verdict.detail}`, `Resolve the protected prior-policy replay for base ${base}, successor ${successor}, reviewed ${custody.reviewed}, PR #${custody.pr}, then run land again; nothing was published.`) };
+}
 /** LOCKAFTERPUSH1: runs only after verified readback AND a durable exact receipt. Any readback or
  * receipt-write failure never reaches it, so those paths keep both locks until terminal outcome. */
 export type AfterPushReadback = (readback: { candidateSha: string; pushedSha: string; base: string }) => void;
@@ -2006,7 +2015,7 @@ export type AfterPushReadback = (readback: { candidateSha: string; pushedSha: st
 // Fresh and stranded candidates share one publisher; custody refusals name the saved commit.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean; reviewAuto?: boolean; precomputedFullSuite?: PrecomputedFullSuite },
+	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean; reviewAuto?: boolean; precomputedFullSuite?: PrecomputedFullSuite; prior_policy?: PriorPolicyCustody },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 	afterPushReadback?: AfterPushReadback,
 ): Promise<CliResult> {
@@ -2046,7 +2055,7 @@ async function publishQualifiedCandidate(
 		? checkPreflight.result
 		: pushCheckResult("UNRUN", "not_run", checkPreflight.result.sha256);
 	let fullSuiteVerdict: FullSuiteVerdict | undefined;
-	let checkedCandidateSha: string | null = null;
+	let checkedCandidateSha: string | null = null; let priorPolicyQualified: QualifiedPriorPolicy | null = null; let priorPolicyRefusal: CliResult | null = null;
 	let scratchNotice: string | null = null;
 	const serviceBoundary: { error?: CliResult["errors"] } = {};
 	try {
@@ -2066,6 +2075,8 @@ async function publishQualifiedCandidate(
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))
 					return { allow: false, reason: "EXACT_PARENT_CHANGED" };
 				checkedCandidateSha = candidateSha;
+				if (input.prior_policy !== undefined && priorPolicyQualified === null) { const proof = protectedPriorPolicyProof(repo, input.prior_policy, candidateSha, baseSha);
+					if (proof.replay === null) { priorPolicyRefusal = proof.refusal; return { allow: false, reason: proof.refusal?.errors?.[0]?.code ?? "PRIOR_POLICY_REFUSED" }; } priorPolicyQualified = proof.replay; }
 				// Bind the exact bytes about to transport; a failed binding refuses before any transport.
 				if (!recordBoundTransportIntent(repo, { attempt: candidate, candidate: candidateSha, base: baseSha, publication_ref: LAND_PUBLICATION_REF, mode: input.pushRepo === undefined ? "patch" : "exact-parent" })) return { allow: false, reason: "PRE_TRANSPORT_INTENT_PERSIST_FAILED" };
 				// Reuse the immutable parent's proof of absence only after matching both endpoints.
@@ -2135,7 +2146,7 @@ async function publishQualifiedCandidate(
 			: undefined;
 		const convergenceData: ConvergeResult = { ...convergence };
 		delete convergenceData.push_output;
-		const failure = published ? undefined : serviceBoundary.error?.[0] ?? exactParentFailure ?? suiteFailure ?? (checkResult.status === "FAIL"
+		const failure = published ? undefined : priorPolicyRefusal?.errors?.[0] ?? serviceBoundary.error?.[0] ?? exactParentFailure ?? suiteFailure ?? (checkResult.status === "FAIL"
 			? { code: "LAND_CHECK_FAILED", message: `The registered repo check failed for the exact publication candidate${checkResult.diagnostic_path ? `; diagnostics: ${checkResult.diagnostic_path}` : ""}`, remediation: checkResult.diagnostic_path ? `Inspect diagnostics at ${checkResult.diagnostic_path}, then repair the check or candidate; it was not published.` : "Repair the check or candidate; it was not published." }
 			: checkUnavailable
 				? { code: "LAND_CHECK_UNRUN", message: `The registered repo check did not complete: ${checkResult.reason ?? "unknown"}`, remediation: "Restore the registered check tooling and retry; no publication was authorized." }
@@ -2172,7 +2183,7 @@ async function publishQualifiedCandidate(
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,
-			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(published && postPushText !== null ? { text: postPushText } : {}), ...(receiptStatus !== null ? { receipt: receiptStatus } : {}), ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...checkoutFields },
+			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(published && postPushText !== null ? { text: postPushText } : {}), ...(receiptStatus !== null ? { receipt: receiptStatus } : {}), ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...(priorPolicyQualified !== null ? { prior_policy: priorPolicyQualified } : {}), ...checkoutFields },
 			...(failure ? { errors: [failure] } : {}),
 			verification: overall === "UNRUN" ? "UNVERIFIED" : "PERFORMED",
 		};
@@ -3635,7 +3646,6 @@ async function rebaseReviewedCandidate(repo: string, candidate: string): Promise
 		},
 	};
 }
-
 /** Materialize the merge as an unreferenced commit; callers must prove its patch before pinning it. */
 async function transplantReviewedCommit(repo: string, parent: string, candidate: string, base: string): Promise<{ commit: string } | CliResult> {
 	const failed = (code: string, message: string) => refused(code, message, "Rebuild the reviewed change on current origin/main and obtain approval; no ref, checkout or publication was created.");
@@ -3659,14 +3669,12 @@ async function transplantReviewedCommit(repo: string, parent: string, candidate:
 	return made.rc === 0 && !made.timed_out && !made.killed && /^[0-9a-f]{40,64}$/.test(next) ? { commit: next } :
 		failed("LAND_EXACT_PARENT_REBASE_REFUSED", `The rebased commit for ${candidate} could not be created: ${previewText(new TextDecoder().decode(made.stderr).trim() || `git exited ${String(made.rc)}`, 300)}`);
 }
-
 const CHAIN_PATCH_FLAGS = ["--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color"];
 const CHAIN_APPROVAL_COMMAND = `git log --reverse --format=%H --patch ${CHAIN_PATCH_FLAGS.join(" ")} --no-notes BASE..TIP -- | shasum -a 256`;
 type ChainReceipt = {
 	reviewed_base: string; reviewed_tip: string; approved_diff_sha256: string; base: string;
 	commits: { reviewed_sha: string; published_sha: string; diff_sha256: string }[];
 };
-
 async function prepareReviewedChain(repo: string, reviewedBase: string, tip: string, base: string, digest: string): Promise<ChainReceipt | CliResult> {
 	const listed = git(repo, ["rev-list", "--parents", "--max-count=3", `${reviewedBase}..${tip}`]);
 	const [last, first, extra] = listed.out.trim().split("\n");
@@ -3702,7 +3710,6 @@ async function prepareReviewedChain(repo: string, reviewedBase: string, tip: str
 	}
 	return { reviewed_base: reviewedBase, reviewed_tip: tip, approved_diff_sha256: digest, base, commits };
 }
-
 function resolveReviewedRange(repo: string, value: string): { base: string; tip: string } | null {
 	const [start, end, extra] = value.trim().split("..");
 	if (!start || !end || end.startsWith(".") || extra !== undefined) return null;
@@ -3710,13 +3717,11 @@ function resolveReviewedRange(repo: string, value: string): { base: string; tip:
 	const tip = git(repo, ["rev-parse", "--verify", "--end-of-options", `${end}^{commit}`]);
 	return base.code === 0 && !base.interrupted && tip.code === 0 && !tip.interrupted ? { base: base.out.trim(), tip: tip.out.trim() } : null;
 }
-
 type PreparedExactParent = LandCommitBytes & {
 	owner: string; checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined; precomputedFullSuite?: PrecomputedFullSuite;
-	carried_gate?: { candidate: string; base: string; patch_id: string };
+	carried_gate?: { candidate: string; base: string; patch_id: string }; prior_policy?: PriorPolicyCustody;
 	chain?: { receipt: ChainReceipt; members: LandCommitBytes[] };
 };
-
 async function prepareExactParentAttempt(
 	repo: string, request: ParsedCommand, timing: ExactLandAttemptTiming, holds: LandHoldScope,
 	service?: ExactLandServiceContext, carriedGate?: { candidate: string; base: string; patch_id: string }, ci?: PrCiVerdict,
@@ -3828,9 +3833,8 @@ async function prepareExactParentAttempt(
 	return { ...members[members.length - 1]!, base, paths, owner: owner.owner,
 		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt, precomputedFullSuite: await precomputeExactParentFullSuite({ candidate, base, admissionDeadlineAt: admission.deadlineAt, pushSuite: process.env.PRE_PUSH_FULL_SUITE, compute: () => runFullSuiteVerdict(repo, base, candidate) }), ...(request.flags.has("--queue") ? { reservationExempt: true } : {}),
 		...(chain === undefined ? {} : { chain: { receipt: chain, members } }),
-		...(carriedGate?.candidate === candidate ? { carried_gate: carriedGate } : {}) };
+		...(carriedGate?.candidate === candidate ? { carried_gate: carriedGate } : {}), ...(ci?.state === "unavailable" && ci.pr !== null && ci.pr > 0 && ci.sha !== "" ? { prior_policy: { reviewed: ci.sha, pr: ci.pr, url: ci.url } } : {}) };
 }
-
 async function publishExactParentAttempt(
 	repo: string, prepared: PreparedExactParent, timing: ExactLandAttemptTiming,
 	deferTipEvent: (event: PublishedLandTip) => void, releaseTipLock: () => void,
@@ -3960,7 +3964,6 @@ async function publishExactParentAttempt(
 		: `Nothing was published; ${released}.`;
 	return finish({ ...out, data: { ...data, ...(reconcile !== null ? { local_reconcile: reconcile } : {}) } }, text);
 }
-
 /** Judge from canonical main, not the checkout's stale refs or NFS view; fetch the exact reviewed tip if needed. */
 function liftCheckoutRequest(located: Extract<CheckoutRoot, { kind: "checkout" }>, request: ParsedCommand): { request: ParsedCommand } | { error: CliResult } {
 	const canonicalCommand = `cd ${located.source} && omp-kit land --checkout ${located.name} --bead <id> --review auto --message <msg> --apply --yes`;
@@ -3989,7 +3992,6 @@ function liftCheckoutRequest(located: Extract<CheckoutRoot, { kind: "checkout" }
 	}
 	return { request: { ...request, flags } };
 }
-
 // LANDSTATUS1 (ompkit-ra4v7): a break-glass land (outside the pipeline) moves its bead to in_review and records one owner per transition; the pipeline's own land carries PIPELINE_LAND_ENV and is left alone.
 /** Set by the pipeline for its own land: that route is not break-glass and moves the tracker itself. */
 export const PIPELINE_LAND_ENV = "OMP_KIT_PIPELINE_LAND";
@@ -4014,7 +4016,6 @@ function trackerRun(repo: string, args: string[]): { rc: number | null; out: str
 		return { rc: null, out: "", err: error instanceof Error ? error.message : String(error) };
 	}
 }
-
 /** The `Bead:` trailer values of one commit, in order, each once. */
 function landedBeads(repo: string, sha: string): string[] {
 	const read = git(repo, ["log", "-1", "--format=%(trailers:key=Bead,valueonly,unfold)", sha]);
@@ -4141,7 +4142,6 @@ function afterLand(repo: string, result: CliResult): CliResult {
 		return { ...result, data: { ...data, tracker: { beads: [], moved: [], unchanged: [], refused: [{ detail: `tracker move failed: ${error instanceof Error ? error.message : String(error)}` }], break_glass: { recorded: 0, ledger: null } } } };
 	}
 }
-
 export async function landCommand(invoked: ParsedCommand, native?: LandServicePlatform): Promise<CliResult> {
 	if (!invoked.flags.has("--apply")) return refused("LAND_APPLY_REQUIRED", "land is a mutation and requires --apply", "Review the exact owner, paths, base and candidate, then pass --apply --yes.");
 	const root = git(process.cwd(), ["rev-parse", "--show-toplevel"]);
@@ -4210,7 +4210,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				if (prCi.state === "red")
 					return refused("LAND_PR_CI_RED", `The pull request for ${candidate.slice(0, 12)} failed hosted CI: ${prCi.failed.join(", ") || prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Repair the candidate and push it again with \`omp-kit pr open --bead <id>\`; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
 				return refused("LAND_PR_CI_PENDING", `The pull request for ${candidate.slice(0, 12)} has CI that has not concluded: ${prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
-			} else if (prCi.state !== "green") {
+			} else if (priorPolicyTransition(repo, candidate, prCi)) { console.error(`omp-kit land: prior-policy CI transition for ${candidate!.slice(0, 12)}; requiring the exact protected replay before publication`); } else if (prCi.state !== "green") {
 				// A decision can waive absent CI, never a PR's actual result.
 				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"));
 				const scoped = bootstrap.ok && prCi.state === "absent" && prCi.pr === null;

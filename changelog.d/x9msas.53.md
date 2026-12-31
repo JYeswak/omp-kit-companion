@@ -1,0 +1,1 @@
+- `omp-kit land --exact-parent` now lets a reviewed CI transition on a moved main form its exact-base successor and requires the protected prior-policy replay bound to that base, successor, reviewed head and PR before publication; a red or unavailable protected replay refuses and leaves the fresh main unchanged.

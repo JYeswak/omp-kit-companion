@@ -560,6 +560,200 @@ test("the bootstrap exception does not apply once a pull request carries another
 	}
 });
 
+const POLICY_SLUG = "JYeswak/omp-kit-companion";
+const POLICY_CI = ".github/workflows/ci.yml";
+const POLICY_WRAPPER = ".github/workflows/gate-transition.yml";
+
+function policyTransitionCI(): string {
+	return `name: CI
+on:
+  pull_request:
+  workflow_call:
+    inputs:
+      source_sha:
+        type: string
+      defer_signed_consumers:
+        type: boolean
+jobs:
+  fast-tests:
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@${"0".repeat(40)}
+        with:
+          ref: \${{ inputs.source_sha }}
+`;
+}
+
+/** A real exact-parent fixture whose bare main moved after the reviewed CI transition's prior-policy event. */
+function priorPolicyTransitionFixture(conclusion: "success" | "failure") {
+	const setup = exactParentSetup();
+	const { work, fakeBin, bare } = setup;
+	const baseline = policyTransitionCI();
+	const trustedWrapper = readFileSync(join(repoRoot, POLICY_WRAPPER), "utf8");
+	git(work, ["switch", "-q", "-c", "policy-base", setup.base]);
+	mkdirSync(join(work, ".github/workflows"), { recursive: true });
+	writeFileSync(join(work, POLICY_CI), baseline);
+	writeFileSync(join(work, POLICY_WRAPPER), trustedWrapper);
+	git(work, ["add", "--", POLICY_CI, POLICY_WRAPPER]);
+	git(work, ["commit", "-m", "fixture: install trusted prior-policy files [test]"]);
+	const policyBase = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["switch", "-q", "-c", "policy-reviewed", policyBase]);
+	writeFileSync(join(work, POLICY_CI), `${baseline}# independently reviewed CI transition\n`);
+	git(work, ["add", "--", POLICY_CI]);
+	git(work, ["commit", "-m", "fixture: propose the reviewed CI transition [test]"]);
+	const reviewed = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["switch", "-q", "-c", "policy-peer", policyBase]);
+	writeFileSync(join(work, "peer.txt"), "main moved after the prior-policy event\n");
+	git(work, ["add", "--", "peer.txt"]);
+	git(work, ["commit", "-m", "fixture: advance main after the prior-policy event [test]"]);
+	const base = git(work, ["rev-parse", "HEAD"]).trim();
+	git(work, ["-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/main"]);
+	git(work, ["update-ref", "refs/remotes/origin/main", base]);
+	git(work, ["switch", "-q", "main"]);
+	const log = join(fakeBin, "gh-calls.log");
+	const state = join(fakeBin, "replay-successor");
+	const script = join(fakeBin, "gh");
+	writeFileSync(script, [
+		"#!/bin/sh",
+		`SLUG=${JSON.stringify(POLICY_SLUG)}`,
+		`BASE=${JSON.stringify(base)}`,
+		`REVIEWED=${JSON.stringify(reviewed)}`,
+		`POLICY_BASE=${JSON.stringify(policyBase)}`,
+		`WRAPPER=${JSON.stringify(POLICY_WRAPPER)}`,
+		`CI=${JSON.stringify(POLICY_CI)}`,
+		`CONCLUSION=${JSON.stringify(conclusion)}`,
+		`STATE=${JSON.stringify(state)}`,
+		`LOG=${JSON.stringify(log)}`,
+		`REPO=${JSON.stringify(JSON.stringify({ id: 13, full_name: POLICY_SLUG, private: false }))}`,
+		'printf "%s\\n" "$*" >> "$LOG"',
+		'if [ "$1 $2" = "pr list" ]; then cat <<JSON',
+		'[{"number":7,"url":"https://example.invalid/pr/7","headRefOid":"$REVIEWED"}]',
+		"JSON",
+		"exit 0; fi",
+		'if [ "$1 $2" = "pr view" ]; then cat <<JSON',
+		'{"headRefOid":"$REVIEWED","baseRefName":"main","baseRefOid":"$BASE","url":"https://example.invalid/pr/7","headRefName":"wip/fixture"}',
+		"JSON",
+		"exit 0; fi",
+		'if [ "$1 $2" = "pr checks" ]; then printf \'[]\\n\'; exit 0; fi',
+		'[ "$1" = "api" ] || exit 1',
+		'path=$2; shift 2',
+		'case "$path" in',
+		'  "repos/$SLUG/git/ref/heads/main") cat <<JSON',
+		'{"ref":"refs/heads/main","object":{"type":"commit","sha":"$BASE"}}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/pulls/7") cat <<JSON',
+		'{"number":7,"state":"open","head":{"sha":"$REVIEWED","ref":"wip/fixture","repo":$REPO},"base":{"sha":"$BASE","ref":"main","repo":$REPO}}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/workflows/gate-transition.yml") cat <<JSON',
+		'{"id":56,"path":"$WRAPPER","state":"active"}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/workflows/ci.yml") cat <<JSON',
+		'{"id":57,"path":"$CI","state":"active"}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/workflows/gate-transition.yml/dispatches")',
+		'    for arg in "$@"; do case "$arg" in inputs\\[successor\\]=*) printf "%s" "${arg#inputs\\[successor\\]=}" > "$STATE" ;; esac; done',
+		"    cat <<JSON",
+		'{"workflow_run_id":123}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/workflows/gate-transition.yml/runs?head_sha=$REVIEWED&event=pull_request&per_page=100") cat <<JSON',
+		'{"total_count":1,"workflow_runs":[{"id":122,"run_attempt":1,"workflow_id":56,"path":"$WRAPPER","event":"pull_request","head_sha":"$REVIEWED","head_branch":"wip/fixture","display_title":"prior-policy PR 7 $REVIEWED","repository":$REPO,"head_repository":$REPO,"status":"completed","conclusion":"success","pull_requests":[{"number":7,"head":{"sha":"$REVIEWED","repo":$REPO},"base":{"sha":"$POLICY_BASE","ref":"main","repo":$REPO}}],"referenced_workflows":[]}]}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/workflows/ci.yml/runs?head_sha=$REVIEWED&event=pull_request&per_page=100") cat <<JSON',
+		'{"total_count":1,"workflow_runs":[{"id":124,"run_attempt":1,"workflow_id":57,"path":"$CI","event":"pull_request","head_sha":"$REVIEWED","head_branch":"wip/fixture","display_title":"prior-policy PR 7 $REVIEWED","repository":$REPO,"head_repository":$REPO,"pull_requests":[{"number":7,"state":"open","head":{"sha":"$REVIEWED","repo":$REPO},"base":{"sha":"$BASE","ref":"main","repo":$REPO}}],"status":"completed","conclusion":"success"}]}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/runs/124/attempts/1/jobs?per_page=100") cat <<JSON',
+		'{"total_count":1,"jobs":[{"name":"cli-contracts (ubuntu-24.04)","status":"completed","conclusion":"success","run_id":124,"run_attempt":1,"head_sha":"$REVIEWED"}]}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/runs/124") cat <<JSON',
+		'{"id":124,"run_attempt":1,"workflow_id":57,"path":"$CI","event":"pull_request","head_sha":"$REVIEWED","head_branch":"wip/fixture","display_title":"prior-policy PR 7 $REVIEWED","repository":$REPO,"head_repository":$REPO,"pull_requests":[{"number":7,"state":"open","head":{"sha":"$REVIEWED","repo":$REPO},"base":{"sha":"$BASE","ref":"main","repo":$REPO}}],"status":"completed","conclusion":"success"}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/runs/123") SUCCESSOR=$(cat "$STATE"); cat <<JSON',
+		'{"id":123,"run_attempt":1,"workflow_id":56,"path":"$WRAPPER","event":"workflow_dispatch","head_sha":"$BASE","head_branch":"main","display_title":"prior-policy replay PR 7 $REVIEWED base $BASE successor $SUCCESSOR","repository":$REPO,"head_repository":$REPO,"pull_requests":[],"status":"completed","conclusion":"$CONCLUSION","referenced_workflows":[{"path":"$SLUG/$CI@$BASE","ref":"refs/heads/main","sha":"$BASE"}]}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/actions/runs/123/attempts/1/jobs?per_page=100") cat <<JSON',
+		'{"total_count":8,"jobs":[{"name":"replay-scope","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"},{"name":"replay-policy / resolve-omp-versions","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"},{"name":"replay-policy / cli-contracts (ubuntu-24.04)","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"},{"name":"replay-policy / fast-tests (1)","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"},{"name":"replay-policy / fast-tests (2)","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"},{"name":"replay-policy / fast-tests (3)","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"},{"name":"replay-policy / fast-tests (4)","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"},{"name":"replay-policy / fast-tests (5)","status":"completed","conclusion":"success","run_id":123,"run_attempt":1,"head_sha":"$BASE"}]}',
+		"JSON",
+		"    ;;",
+		'  "repos/$SLUG/git/commits/"*) CHILD=${path##*/}; cat <<JSON',
+		'{"sha":"$CHILD","parents":[{"sha":"$BASE"}]}',
+		"JSON",
+		"    ;;",
+		"  *) exit 1 ;;",
+		"esac",
+		"",
+	].join("\n"));
+	chmodSync(script, 0o755);
+	// The provider-facing origin identifies the GitHub repository; pushes and fetches still use the local bare remote.
+	const gitWrapper = join(fakeBin, "git");
+	writeFileSync(gitWrapper, [
+		"#!/bin/sh",
+		'if [ "$1" = "remote" ] && [ "$2" = "get-url" ] && [ "$3" = "origin" ]; then printf "%s\\n" "https://github.com/JYeswak/omp-kit-companion.git"; exit 0; fi',
+		'exec /usr/bin/git "$@"',
+		"",
+	].join("\n"));
+	chmodSync(gitWrapper, 0o755);
+	return { work, fakeBin, bare, base, reviewed, log, gh: script, env: setup.env, hold: [{ agent: "DarkFern", path: POLICY_CI, exclusive: true, remaining_seconds: 3600 }] };
+}
+
+function priorPolicyLandRun(f: ReturnType<typeof priorPolicyTransitionFixture>) {
+	const planted = process.env.LAND_PRIOR_POLICY_CONSUMER_MODULE;
+	const entry = planted === undefined ? [cliPath] : ["-e", `
+		import { mock } from "bun:test";
+		const parent = await import(process.env.LAND_PRIOR_POLICY_CONSUMER_MODULE);
+		mock.module(${JSON.stringify(join(repoRoot, "src/land.ts"))}, () => parent);
+		const { runCli } = await import(${JSON.stringify(cliPath)});
+		process.exitCode = await runCli(process.argv.slice(1));
+	`, "--"];
+	const env = commandEnvironment(f.work, f.hold, { amDir: f.fakeBin, gitEnv: { ...f.env, OMP_KIT_GH: f.gh } });
+	const run = runFixture(["bun", ...entry, "land", "--exact-parent", f.reviewed, "--apply", "--yes", "--json"],
+		{ cwd: f.work, env: stringEnvironment(env), floor_s: fixtureDeadlineS(120) });
+	return { rc: run.rc, body: JSON.parse(new TextDecoder().decode(run.stdout)) as Record<string, unknown>, stderr: new TextDecoder().decode(run.stderr) };
+}
+
+test("PRIORPOLICYLAND1 red exact base policy leaves main unchanged", () => {
+	const f = priorPolicyTransitionFixture("failure");
+	const run = priorPolicyLandRun(f);
+	expect(responseCode(run.body), JSON.stringify(run.body)).toBe("LAND_PR_CI_RED");
+	expect(remoteHead(f.work)).toBe(f.base);
+	const calls = readFileSync(f.log, "utf8");
+	expect(calls).toContain(`inputs[reviewed_sha]=${f.reviewed}`);
+	expect(calls).toContain("actions/runs/123");
+	const dispatch = calls.split("\n").find((line) => line.includes("gate-transition.yml/dispatches"));
+	expect(dispatch).toContain(`inputs[base]=${f.base}`);
+	expect(dispatch).toContain("inputs[pr]=7");
+});
+
+test("PRIORPOLICYLAND1 moved-main successor lands only on protected exact replay", () => {
+	const f = priorPolicyTransitionFixture("success");
+	const run = priorPolicyLandRun(f);
+	expect(run.rc, `${JSON.stringify(run.body)}\n${run.stderr}`).toBe(0);
+	const published = remoteHead(f.work);
+	expect(published).not.toBe(f.base);
+	expect(published).not.toBe(f.reviewed);
+	expect(git(f.work, ["show", "-s", "--format=%P", published]).trim()).toBe(f.base);
+	expect(git(f.work, ["diff", `${published}^`, published, "--"])).toBe(git(f.work, ["diff", `${f.reviewed}^`, f.reviewed, "--"]));
+	expect(run.body.data).toMatchObject({ prior_policy: { base: f.base, successor: published, reviewed: f.reviewed, pr: 7, runId: 123, attempt: 1, proposedRunId: 124, proposedAttempt: 1 } });
+	const calls = readFileSync(f.log, "utf8");
+	const dispatch = calls.split("\n").find((line) => line.includes("gate-transition.yml/dispatches"));
+	expect(dispatch).toContain(`inputs[base]=${f.base}`);
+	expect(dispatch).toContain(`inputs[successor]=${published}`);
+	expect(dispatch).toContain(`inputs[reviewed_sha]=${f.reviewed}`);
+	expect(dispatch).toContain("inputs[pr]=7");
+	expect(calls).toContain(`actions/workflows/ci.yml/runs?head_sha=${f.reviewed}`);
+});
+
 // LANDSTRANDED1 (ompkit-1ra0d.220): the --paths route can adopt an existing stranded tip, so that tip can
 // already have a pull request. The gate must read it there too, or a red candidate would publish anyway.
 const STRANDED_MESSAGE = "feat(land): publish reserved fixture [test]\n\nBead: ompkit-1ra0d.220";
