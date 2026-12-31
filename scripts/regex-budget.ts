@@ -9,9 +9,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { judgeReference, REFERENCE_RATIO_CLAMP, type ReferenceVerdict } from "../src/regex-budget-classifier.ts";
-export { judgeReference, REFERENCE_RATIO_CLAMP } from "../src/regex-budget-classifier.ts";
-export type { ReferenceVerdict } from "../src/regex-budget-classifier.ts";
+import { judgeReference, judgeTracking, MIN_WRITE_EDIT_TRACKING_BASELINE_MS, REFERENCE_RATIO_CLAMP, type ReferenceVerdict, type TrackingRow, type TrackingVerdict } from "../src/regex-budget-classifier.ts";
+export { judgeReference, judgeTracking, REFERENCE_RATIO_CLAMP, TRACKING_BAND } from "../src/regex-budget-classifier.ts";
+export type { ReferenceVerdict, TrackingRow, TrackingVerdict } from "../src/regex-budget-classifier.ts";
 import { run } from "../src/kitlib/run.ts";
 import { OMP_SRC, loadRuleFile, loadRules } from "./rule-class.ts";
 import type { LoadedRule } from "./rule-class.ts";
@@ -33,17 +33,6 @@ export const DEFAULT_WRITE_EDIT_STREAM_FILE = path.join(KIT, "scripts/fixtures/r
  * beside the conditions so the stream budget follows how fast this host runs regexes right now. */
 export const DEFAULT_REFERENCE_FILE = path.join(KIT, "scripts/fixtures/rx-reference-conditions.json");
 const DEFAULT_MANAGER_REFERENCE_FILE = path.join(KIT, "scripts/fixtures/rx-manager-reference-conditions.json");
-/** Tracking guard: when scaling is what lets a stream pass, the unchanged rules' own slowdown (now / calibration-run
- * per-rule medians) and the reference ratio may differ by at most this factor, else INCONCLUSIVE. Measured under
- * `taskpolicy -c background`: reference vs rule mix 4.50 vs 4.00 (1.13x live), 4.50 vs 3.86 (1.17x write/edit),
- * 4.78 vs 4.21 (1.14x live) and 5.54 vs 4.00 (1.385x live, the largest). 1.385 x about 1.15 headroom = 1.6. The
- * verdict stays total/ratio against the base budget, so a reference that slows more than the rules can loosen it by
- * at most this factor. */
-export const TRACKING_BAND = 1.6;
-/** Fewer matched baseline milliseconds than this cannot verify tracking (about a quarter of the live stream). */
-const MIN_TRACKING_BASELINE_MS = 100;
-/** Write/edit has its own smaller calibration baseline (233 ms); 50 ms is about a quarter of it. */
-const MIN_WRITE_EDIT_TRACKING_BASELINE_MS = 50;
 /** Reference sweeps per gate sample (~190 ms each on the calibration host); spread evenly over the sample's workers. */
 const REFERENCE_SWEEPS_PER_SAMPLE = 8;
 /** Exit code for INCONCLUSIVE; callers already defer to CI on 75. */
@@ -295,43 +284,6 @@ export function failsStreamBudget(totalMs: number, budgetMs: number = STREAM_BUD
 	return !Number.isFinite(totalMs) || !Number.isFinite(budgetMs) || totalMs > budgetMs;
 }
 
-export type TrackingRow = { rule: string; condition_index: number; pattern_sha256: string; ms: number };
-export type TrackingVerdict = {
-	/** NOT_NEEDED: the stream passes without scaling (or fails anyway), so the reference bought nothing. */
-	status: "OK" | "NOT_NEEDED" | "DIVERGED" | "UNVERIFIED";
-	reason?: "REFERENCE_TRACKING_DIVERGED" | "REFERENCE_TRACKING_UNVERIFIED";
-	message?: string;
-	/** Matched conditions' current medians over their calibration-run medians; null without a usable match. */
-	mix_ratio: number | null;
-	matched_conditions: number;
-	matched_baseline_ms: number;
-	band: number;
-};
-
-/** Compare the unchanged rules' own slowdown with the reference ratio. Conditions match the calibration baseline only
- * by rule, index and pattern hash, so new or edited (possibly slow) rules never count as host slowdown. */
-export function judgeTracking(now: readonly TrackingRow[], baseline: readonly TrackingRow[] | undefined, referenceRatio: number | null, needed: boolean, minimumBaselineMs: number = MIN_TRACKING_BASELINE_MS): TrackingVerdict {
-	const baselineMs = new Map((baseline ?? []).map(row => [row.rule + "#" + row.condition_index + "#" + row.pattern_sha256, row.ms]));
-	let nowMs = 0;
-	let matchedBaselineMs = 0;
-	let matched = 0;
-	for (const row of now) {
-		const base = baselineMs.get(row.rule + "#" + row.condition_index + "#" + row.pattern_sha256);
-		if (base === undefined || !Number.isFinite(row.ms) || !Number.isFinite(base)) continue;
-		nowMs += row.ms;
-		matchedBaselineMs += base;
-		matched++;
-	}
-	const mixRatio = matchedBaselineMs > 0 ? nowMs / matchedBaselineMs : null;
-	const verdict = { mix_ratio: mixRatio, matched_conditions: matched, matched_baseline_ms: matchedBaselineMs, band: TRACKING_BAND };
-	if (!needed) return { status: "NOT_NEEDED", ...verdict };
-	if (mixRatio === null || mixRatio <= 0 || matchedBaselineMs < minimumBaselineMs || referenceRatio === null || !(referenceRatio > 0))
-		return { status: "UNVERIFIED", reason: "REFERENCE_TRACKING_UNVERIFIED", message: "scaling decides this stream but only " + matchedBaselineMs.toFixed(1) + "ms of calibrated rules matched (need " + minimumBaselineMs + "ms)", ...verdict };
-	const divergence = Math.max(mixRatio / referenceRatio, referenceRatio / mixRatio);
-	if (divergence > TRACKING_BAND)
-		return { status: "DIVERGED", reason: "REFERENCE_TRACKING_DIVERGED", message: "rule-mix ratio " + mixRatio.toFixed(2) + " and reference ratio " + referenceRatio.toFixed(2) + " differ " + divergence.toFixed(2) + "x (band " + TRACKING_BAND + "x)", ...verdict };
-	return { status: "OK", ...verdict };
-}
 
 /** Return the median only when at least five finite timings were observed. */
 export function medianMs(samples: readonly number[]): number {
