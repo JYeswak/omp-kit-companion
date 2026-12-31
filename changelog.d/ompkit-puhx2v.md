@@ -1,0 +1,1 @@
+- `scripts/install-plant-parent.sh` installs the portable planted-witness harness (`scripts/plant-parent.sh` with its sourced `scripts/kitlib-proc.sh`) into any Git repo, and restores a missing or altered copy on re-run; both files now ship in the release archive.
