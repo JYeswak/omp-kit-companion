@@ -590,7 +590,7 @@ jobs:
   cli-contracts:
     name: cli-contracts (${{ matrix.os }})
     if: ${{ always() && github.event.repository.private == false && needs.resolve-omp-versions.result == 'success' }}
-    needs: [resolve-omp-versions, stock-extensions, fresh-gate-contract, fast-tests, fast-lint, ladder, cli-contracts-suites]
+    needs: [resolve-omp-versions, stock-extensions, fresh-gate-contract, fast-tests, fast-lint, ladder, cli-contracts-suites, pr-long-tests]
     strategy:
       fail-fast: false
       matrix:
@@ -607,18 +607,22 @@ jobs:
           FAST_TESTS_RESULT: ${{ needs.fast-tests.result }}
           FAST_LINT_RESULT: ${{ needs.fast-lint.result }}
           LADDER_RESULT: ${{ needs.ladder.result }}
+          PR_LONG_RESULT: ${{ needs.pr-long-tests.result }}
+          LONG_TESTS: ${{ needs.fast-lint.outputs.long_tests }}
         run: |
           set -euo pipefail
           expected_lint=skipped
           expected_full=success
+          expected_pr_long=skipped
           if [[ "$FAST_EVENT" == "true" ]]; then
             expected_lint=success
             expected_full=skipped
+            if [[ -n "$LONG_TESTS" && "$LONG_TESTS" != "[]" ]]; then expected_pr_long=success; fi
           fi
           for row in "stock extensions:$STOCK_EXTENSIONS_RESULT:success" \
                      "fresh gate:$FRESH_GATE_RESULT:success" "fast tests:$FAST_TESTS_RESULT:success" \
                      "fast lint:$FAST_LINT_RESULT:$expected_lint" "ladder:$LADDER_RESULT:$expected_full" \
-                     "CLI contract suites:$SUITES_RESULT:$expected_full"; do
+                     "CLI contract suites:$SUITES_RESULT:$expected_full" "PR long tests:$PR_LONG_RESULT:$expected_pr_long"; do
             IFS=: read -r name result expected <<< "$row"
             if [[ "$result" != "$expected" ]]; then
               echo "$name result: $result (expected $expected)" >&2
@@ -831,6 +835,8 @@ jobs:
 
   fast-lint:
     if: github.event.repository.private == false && (github.event_name == 'push' || github.event_name == 'pull_request')
+    outputs:
+      long_tests: ${{ steps.pr-long.outputs.tests }}
     # decision: use the same standard Ubuntu label as the ladder; reason: no new runner class or lint environment; who: AmberHeron; when: 2026-12-12
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -845,6 +851,18 @@ jobs:
         with:
           # decision: use the exact Python minor from the full ladder; reason: lint behavior parity; who: AmberHeron; when: 2026-12-12
           python-version: "3.11"
+      - name: Select affected long tests for this pull request
+        id: pr-long
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tests="$(python3 -B .github/long-tier-tools.py pr-long --root . --base "$BASE_SHA" --head "$HEAD_SHA" --json)"
+          printf 'tests=%s\n' "$tests" >> "$GITHUB_OUTPUT"
+          echo "PR long tests selected: $tests" >&2
       - name: Install regexploit and its JavaScript parser
         env:
           TMPDIR: ${{ runner.temp }}
@@ -873,6 +891,73 @@ jobs:
       - name: Run actionlint
         # decision: use the exact actionlint pin from the full ladder; reason: workflow judge parity; who: AmberHeron; when: 2026-12-12
         run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12 -color=false
+
+  pr-long-tests:
+    # PR only: run the long-tier Bun tests whose direct subject files changed.
+    if: ${{ github.event.repository.private == false && github.event_name == 'pull_request' && needs.fast-lint.result == 'success' && needs.fast-lint.outputs.long_tests != '' && needs.fast-lint.outputs.long_tests != '[]' }}
+    needs: [resolve-omp-versions, fast-lint]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Install and verify the pinned hosted test role
+        env:
+          OMP_VERSION: ${{ needs.resolve-omp-versions.outputs.certified }}
+        run: bash scripts/hosted-test-role.sh
+      - name: Install bubblewrap for Linux integration containment
+        run: |
+          set -euo pipefail
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -s "$ubuntu_sources"
+          apt_ubuntu=(sudo apt-get -o "Dir::Etc::sourcelist=$ubuntu_sources" -o "Dir::Etc::sourceparts=/dev/null")
+          "${apt_ubuntu[@]}" update
+          "${apt_ubuntu[@]}" install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --version
+      - name: Generate ignored source manifest
+        run: |
+          mkdir -p var/agent-tmp
+          sh scripts/build-manifest.sh
+      - name: Fetch the reviewed OMP memory source fixture ci.yml pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$RUNNER_TEMP/omp-reviewed"
+          mkdir -p "$source_dir"
+          tarball=$(grep -o 'oh-my-pi-pi-coding-agent-[0-9][0-9.]*\.tgz' .github/workflows/ci.yml | head -n 1)
+          fxver=${tarball%.tgz}
+          fxver=${fxver#oh-my-pi-pi-coding-agent-}
+          npm pack --quiet --ignore-scripts --pack-destination "$source_dir" "@oh-my-pi/pi-coding-agent@${fxver}"
+          tar -xzf "$source_dir/$tarball" -C "$source_dir" \
+            package/package.json package/dist/cli.js \
+            package/src/memory-backend/redact.ts \
+            package/src/memory-backend/settings.ts \
+            package/src/memory-backend/resolve.ts \
+            package/src/config/settings.ts
+      - name: Run only the selected long tests
+        env:
+          LONG_TESTS: ${{ needs.fast-lint.outputs.long_tests }}
+          OMP_MEMORY_SOURCE_PATH: ${{ runner.temp }}/omp-reviewed/package/dist/cli.js
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/test-reports"
+          python3 - <<'PY' > "$RUNNER_TEMP/pr-long-files.txt"
+          import json, os
+          for path in json.loads(os.environ["LONG_TESTS"]):
+              print(path)
+          PY
+          mapfile -t files < "$RUNNER_TEMP/pr-long-files.txt"
+          bun scripts/test-quarantine.ts run --junit "$RUNNER_TEMP/test-reports/junit-pr-long.xml" \
+            --report "$RUNNER_TEMP/test-reports/quarantine-pr-long.json" -- \
+            bun test --timeout 120000 "${files[@]}"
 
   build-candidates:
     needs: resolve-omp-versions
