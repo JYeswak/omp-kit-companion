@@ -374,8 +374,6 @@ substep() {
 	SUBSTEP=$1; SUBSTEP_T0=$now
 	[ -z "$SUBSTEP" ] || say "substep $SUBSTEP start=$now"
 }
-
-
 # Attribute only version lines this release actually rewrote, not each file's
 # latest commit (which may own unrelated work). The stale-worktree member
 # consumes these SHAs; its normal checks still judge all other attribution.
@@ -859,9 +857,11 @@ curl_capability="$(bounded 10 curl -fsS --parallel -o /dev/null --write-out '%{e
 bounded 60 gh auth status --hostname github.com >/dev/null 2>&1 || die "gh is not authenticated to github.com"
 # Preserve signing-host capacity admission without queueing qualification (J-2026-12-19-70: load is diagnostic only).
 if command -v omp-kit >/dev/null; then
-	. "$ROOT/scripts/release-load-wait.sh"
-	release_lane_probe
-	[ "$admit_rc" -eq 0 ] || die "heavy admission probe failed (rc $admit_rc): $(printf '%s' "$admit_out" | tail -n 3)"
+	. "$ROOT/scripts/release-load-wait.sh"; admit_rc=0; admit_out="$(OMP_KIT_DISK_OBSERVER=statfs bounded 60 omp-kit heavy --lane release --no-wait --label release-preflight -- true 2>&1)" || admit_rc=$?
+	if [ "$admit_rc" -eq 75 ]; then
+		load_text=$(printf '%s\n' "$admit_out" | awk '$0 == "" { next } $0 !~ /^(RESOURCE_DEFERRED: |deferred: )LOAD1 [0-9]+(\.[0-9]+)? (exceeds [0-9]+(\.[0-9]+)? \([0-9]+ cores (x|×) [0-9]+(\.[0-9]+)?\)|reaches release ceiling [0-9]+(\.[0-9]+)?) \((--no-wait|queue timeout)\)$/ { bad = 1; exit } { r = $0; sub(/^[^:]*: /, "", r); sub(/ \((--no-wait|queue timeout)\)$/, "", r); if (!seen) { print r; seen = 1 } } END { if (bad || !seen) exit 1 }') || die "heavy work cannot be admitted now; fix this first: $(printf '%s' "$admit_out" | tail -n 3)"
+		printf 'release-local: load reported, not gated: %s\n' "$load_text" >&2; admit_rc=0
+	elif [ "$admit_rc" -ne 0 ]; then die "heavy admission probe failed (rc $admit_rc): $(printf '%s' "$admit_out" | tail -n 3)"; fi
 else
 	echo "release-local: no omp-kit on PATH; heavy admission probe skipped" >&2
 fi
