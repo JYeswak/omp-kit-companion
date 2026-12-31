@@ -65,7 +65,7 @@ async function freshClone(name: string): Promise<{ repo: string; script: string 
 	const stagedMembers = (await sh(["sh", "-c", `for f in "${chain}"/*-omp-kit-staged-*; do [ -x "$f" ] && printf '%s\\n' "$f"; done`], repo)).out
 		.split("\n").filter(Boolean);
 	expect(stagedMembers.length).toBeGreaterThanOrEqual(12);
-	writeFileSync(join(scratch.path, name + ".message.txt"), "test: idxpin1 fixture\n\nBead: ompkit-a2osb\n");
+	writeFileSync(join(scratch.path, name + ".message.txt"), "test: idxpin1 fixture [test]\n\nBead: ompkit-a2osb\n");
 	return { repo, script };
 }
 
