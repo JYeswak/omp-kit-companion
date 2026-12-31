@@ -233,12 +233,14 @@ test("H03 partial scan and duplicate claim: unknown holds cursor and ready event
 	try {
 		const line = lineFixture(tmp, () => unknown("Board settlement /tasks", "Board /tasks answered HTTP 503"));
 		const boardUnknown = await readNext(line.repo, tmp.path, line.rows, line.board);
-		expect(boardUnknown.code).toBe(0);
-		if (boardUnknown.code !== 0) throw Error("board unknown next failed");
+		expect(boardUnknown.code).toBe(3);
+		if (boardUnknown.code !== 3) throw Error("board unknown next did not stop");
 		expect(boardUnknown.data.stage).toBe("UNKNOWN");
 		expect(boardUnknown.data.settlement?.kind).toBe("unknown");
 		expect(boardUnknown.data.next_action).toBeNull();
+		expect("actions" in boardUnknown.data).toBe(false);
 		expect(boardUnknown.commands).toEqual([]);
+		expect(boardUnknown.errors[0]?.code).toBe("UNKNOWN");
 
 		const partialRepo = join(tmp.path, "partial-tracker");
 		mkdirSync(join(partialRepo, ".omp"), { recursive: true });
@@ -251,12 +253,14 @@ test("H03 partial scan and duplicate claim: unknown holds cursor and ready event
 				issues: async () => unknown("br list", "tracker read failed") } as Adapters,
 			{ run: async argv => argv[0] === "git" ? runResult(`${realpathSync(partialRepo)}\n`) : runResult("", 1),
 				now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(trackerUnknown.code).toBe(0);
-		if (trackerUnknown.code !== 0) throw Error("tracker unknown next failed");
+		expect(trackerUnknown.code).toBe(3);
+		if (trackerUnknown.code !== 3) throw Error("tracker unknown next did not stop");
 		expect(trackerUnknown.data.stage).toBe("UNKNOWN");
 		expect(trackerUnknown.data.settlement?.kind).toBe("unknown");
 		expect(trackerUnknown.data.next_action).toBeNull();
+		expect("actions" in trackerUnknown.data).toBe(false);
 		expect(trackerUnknown.commands).toEqual([]);
+		expect(trackerUnknown.errors[0]?.code).toBe("UNKNOWN");
 	} finally {
 		tmp.cleanup();
 	}
@@ -389,7 +393,8 @@ test("H03 Board adapter pagination: nonterminal cap and bad cursors stay UNKNOWN
 		const after = url.searchParams.get("after") ?? "";
 		const query = url.searchParams.get("for") ? "for" : "owner";
 		requests.push(`${mode}:${query}:${after}`);
-		if (mode === "missing") return Response.json({ tasks: [], cursor: "c1" });
+		if (mode === "missing") return Response.json({ tasks: [], has_more: "unknown", cursor: "c1" });
+		if (mode === "absent") return Response.json({ tasks: [], cursor: "absent" });
 		if (mode === "repeat") return Response.json({ tasks: [], has_more: true, cursor: after === "" ? "same" : "same" });
 		if (mode === "terminal") return Response.json({ tasks: [], has_more: false, cursor: "end" });
 		if (mode === "terminal-ready") return Response.json({ tasks: [
@@ -416,15 +421,16 @@ test("H03 Board adapter pagination: nonterminal cap and bad cursors stay UNKNOWN
 		const board = async () => await realBoardAdapter()({ repo, agent: "PeachLeopard" });
 		const line = { repo, rows: [] as Record<string, unknown>[], board };
 		const first = await readNext(repo, tmp.path, line.rows, line.board);
-		expect(first.code).toBe(0);
-		if (first.code !== 0) throw Error("first adapter next failed");
+		expect(first.code).toBe(3);
+		if (first.code !== 3) throw Error("first adapter next did not stop");
 		expect(first.data.settlement).toEqual({ kind: "unknown", reason: "incomplete-read" });
 		expect(first.data.next_action).toBeNull();
+		expect("actions" in first.data).toBe(false);
 		expect(calls).toBe(8);
 		const firstBatch = requests.slice(0, 8);
 		const second = await readNext(repo, tmp.path, line.rows, line.board);
-		expect(second.code).toBe(0);
-		if (second.code !== 0) throw Error("second adapter next failed");
+		expect(second.code).toBe(3);
+		if (second.code !== 3) throw Error("second adapter next did not stop");
 		expect(second.data.settlement).toEqual({ kind: "unknown", reason: "incomplete-read" });
 		expect(requests.slice(8, 16)).toEqual(firstBatch);
 		expect(calls).toBe(16);
@@ -434,6 +440,12 @@ test("H03 Board adapter pagination: nonterminal cap and bad cursors stay UNKNOWN
 		expect((await readNext(repo, tmp.path, line.rows, line.board)).data.settlement).toEqual({ kind: "unknown", reason: "incomplete-read" });
 		mode = "short";
 		expect((await readNext(repo, tmp.path, line.rows, line.board)).data.settlement).toEqual({ kind: "unknown", reason: "incomplete-read" });
+		mode = "absent";
+		const absent = await readNext(repo, tmp.path, line.rows, line.board);
+		expect(absent.code).toBe(0);
+		expect(absent.data.settlement).toEqual({ kind: "exhausted" });
+		expect(absent.data.next_action).toBeNull();
+		expect(absent.data.actions).toEqual([]);
 		mode = "terminal";
 		const terminal = await readNext(repo, tmp.path, line.rows, line.board);
 		expect(terminal.data.settlement).toEqual({ kind: "exhausted" });

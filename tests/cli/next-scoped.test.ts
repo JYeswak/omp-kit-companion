@@ -294,11 +294,14 @@ test("next: failed or partial ready source is UNKNOWN, never a guessed empty wai
 		const failed = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
 			fallbackAdapters(rows), { run: async argv => String(argv[0]).endsWith("br") && argv.includes("ready")
 				? runResult("", 1, "fixture ready failure") : base(argv), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(failed.code).toBe(0);
-		if (failed.code !== 0) throw Error("fixture next failed");
+		expect(failed.code).toBe(3);
+		if (failed.code !== 3) throw Error("fixture next did not stop on UNKNOWN producer");
 		expect(failed.data.stage).toBe("UNKNOWN");
 		expect(failed.data.next_action).toBeNull();
+		expect("actions" in failed.data).toBe(false);
 		expect(failed.commands).toEqual([]);
+		expect(failed.errors[0]?.code).toBe("UNKNOWN");
+		expect(failed.errors[0]?.message).toMatch(/ready producer unavailable/);
 		expect(failed.warnings.join("\n")).toMatch(/ready producer unavailable/);
 
 		// A full producer page is a partial source: refuse before selecting.
@@ -306,11 +309,14 @@ test("next: failed or partial ready source is UNKNOWN, never a guessed empty wai
 			row(`other-${String(i).padStart(2, "0")}`, { priority: i, labels: ["mission:other"], external_ref: `other:other-${i}` }));
 		const partial = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
 			fallbackAdapters(many), { run: fallbackRun(many, repo), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(partial.code).toBe(0);
-		if (partial.code !== 0) throw Error("fixture next failed");
+		expect(partial.code).toBe(3);
+		if (partial.code !== 3) throw Error("fixture next did not stop on partial inventory");
 		expect(partial.data.stage).toBe("UNKNOWN");
 		expect(partial.data.next_action).toBeNull();
+		expect("actions" in partial.data).toBe(false);
 		expect(partial.commands).toEqual([]);
+		expect(partial.errors[0]?.code).toBe("UNKNOWN");
+		expect(partial.errors[0]?.message).toMatch(/inventory incomplete/);
 		expect(partial.warnings.join("\n")).toMatch(/inventory incomplete/);
 	} finally {
 		tmp.cleanup();
@@ -365,11 +371,14 @@ test("next: malformed row in a full raw ready page is UNKNOWN, not complete 49",
 					return runResult(JSON.stringify([...rows, malformed]));
 				return base(argv);
 			}, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(result.code).toBe(0);
-		if (result.code !== 0) throw Error("fixture next failed");
+		expect(result.code).toBe(3);
+		if (result.code !== 3) throw Error("fixture next did not stop on malformed ready row");
 		expect(result.data.stage).toBe("UNKNOWN");
 		expect(result.data.next_action).toBeNull();
+		expect("actions" in result.data).toBe(false);
 		expect(result.commands).toEqual([]);
+		expect(result.errors[0]?.code).toBe("UNKNOWN");
+		expect(result.errors[0]?.message).toMatch(/malformed native row/);
 		expect(result.warnings.join("\n")).toMatch(/malformed native row/);
 		expect(result.warnings.join("\n")).not.toMatch(/no admissible ready work/);
 	} finally {
@@ -389,11 +398,14 @@ test("next: ready envelope missing boolean has_more is UNKNOWN, never selection 
 					return runResult(JSON.stringify({ issues: rows }));
 				return base(argv);
 			}, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(result.code).toBe(0);
-		if (result.code !== 0) throw Error("fixture next failed");
+		expect(result.code).toBe(3);
+		if (result.code !== 3) throw Error("fixture next did not stop on incomplete ready envelope");
 		expect(result.data.stage).toBe("UNKNOWN");
 		expect(result.data.next_action).toBeNull();
+		expect("actions" in result.data).toBe(false);
 		expect(result.commands).toEqual([]);
+		expect(result.errors[0]?.code).toBe("UNKNOWN");
+		expect(result.errors[0]?.message).toMatch(/has_more must be boolean/);
 		expect(result.warnings.join("\n")).toMatch(/has_more must be boolean/);
 		expect(result.warnings.join("\n")).not.toMatch(/no admissible ready work/);
 	} finally {
@@ -435,11 +447,14 @@ test("next: explicit has_more true continuation is UNKNOWN, never selection", as
 					return runResult(JSON.stringify({ issues: rows, has_more: true }));
 				return base(argv);
 			}, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(result.code).toBe(0);
-		if (result.code !== 0) throw Error("fixture next failed");
+		expect(result.code).toBe(3);
+		if (result.code !== 3) throw Error("fixture next did not stop on continuation");
 		expect(result.data.stage).toBe("UNKNOWN");
 		expect(result.data.next_action).toBeNull();
+		expect("actions" in result.data).toBe(false);
 		expect(result.commands).toEqual([]);
+		expect(result.errors[0]?.code).toBe("UNKNOWN");
+		expect(result.errors[0]?.message).toMatch(/has_more is true|partial native response/);
 		expect(result.warnings.join("\n")).toMatch(/has_more is true|partial native response/);
 		expect(result.warnings.join("\n")).not.toMatch(/no admissible ready work/);
 	} finally {

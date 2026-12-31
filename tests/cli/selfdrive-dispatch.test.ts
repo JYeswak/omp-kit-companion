@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import type { NextData } from "../../src/next.ts";
+import type { NextData, NextResult } from "../../src/next.ts";
 import type { Action, Fact, Stage, StageFact } from "../../src/next-stage.ts";
 import { classifySendResult, dispatchSelfdrive, readSelfdriveLedger, renderSelfdrivePrompt, selfdriveLedgerPath,
 	validateSelfdriveEnvelope, SELFDRIVE_MAX_FACT_AGE_MS, SELFDRIVE_STALL_ESCALATE_MIN, type SelfdriveDispatchOptions,
@@ -168,6 +168,33 @@ test("fresh and stale digest: stale required input is RED while optional UNKNOWN
 		} finally { fx2.tmp.cleanup(); }
 	} finally { fx.tmp.cleanup(); }
 }, fixtureDeadlineS() * 1000);
+
+test("stopped next UNKNOWN keeps its named producer in the selfdrive refusal and ledger", async () => {
+	const fx = fixture(); try {
+		let sends = 0;
+		const stopped = {
+			code: 3,
+			data: { overall: "UNKNOWN", stage: "UNKNOWN",
+				stage_fact: { name: "tracker", source: "'br' 'ready' '--limit' '50'", value: "partial native ready response", at: new Date(NOW).toISOString(), status: "UNKNOWN" },
+				next_action: null, facts_digest: DIGEST },
+			commands: [], verification: "NOT_RUN",
+			errors: [{ code: "UNKNOWN", message: "UNKNOWN producer read incomplete: tracker ('br ready --limit 50'): partial native ready response", remediation: "Restore the producer read." }],
+			warnings: [],
+		} as unknown as NextResult;
+		const red = await dispatchSelfdrive(options(fx, { nextResult: stopped, now: () => NOW,
+			deliver: async () => { sends += 1; return proven; } }));
+		expect(red.code).toBe(2);
+		expect(red.outcome).toBe("SELFDRIVE_INPUT_EXPIRED");
+		expect(red.delivered).toBe(false);
+		expect(sends).toBe(0);
+		expect(red.errors[0]?.message).toContain("tracker");
+		expect(red.errors[0]?.message).toContain("partial native ready response");
+		expect(red.errors[0]?.message).not.toBe("omp-kit next did not produce a stage and action");
+		const ledger = readSelfdriveLedger(selfdriveLedgerPath(fx.resultDir));
+		expect(ledger.some(row => row.event === "red" && row.fact === "tracker"
+			&& String(row.source).includes("br") && String(row.reason).includes("partial native ready response"))).toBe(true);
+	} finally { fx.tmp.cleanup(); }
+});
 
 test("fresh and stale digest: equal proven digest escalates once after the stall window", async () => {
 	const fx = fixture(); try {
