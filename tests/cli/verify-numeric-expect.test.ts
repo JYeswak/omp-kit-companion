@@ -93,6 +93,33 @@ test("F04: malformed dotted named-field clauses cannot pass as literal prefixes"
 	expect(valid.pass, valid.detail).toBe(true);
 });
 
+test("W21FIELD1: full numeric values and dotted fields judge the same on box extraction and direct expectations", () => {
+	const boxes = parseBoxes([
+		"- [ ] [a] [build] `printf 'jobs.done=1,000\\n'` -> field jobs.done <= 2; count checked",
+		"- [ ] [b] [build] `printf 'jobs.done=2\\n'` expect: field jobs.done <= 2. Count checked.",
+		"- [ ] [c] [build] `printf 'jobs.other=2\\n'` -> field jobs.done <= 2; count checked",
+		"- [ ] [d] [build] `printf 'jobs_done=2\\n'` -> field jobs_done <= 2; count checked",
+	].join("\n"));
+	const expectations = boxes.map(box => expectedOf(box.body));
+	expect(expectations).toEqual([
+		"field jobs.done <= 2",
+		"field jobs.done <= 2",
+		"field jobs.done <= 2",
+		"field jobs_done <= 2",
+	]);
+	// A planted out-of-bound count is refused both from the direct expectation and the extracted box clause.
+	expect(judge("field jobs.done <= 2", 0, "jobs.done=3\n").pass).toBe(false);
+	expect(judge(expectations[0]!, 0, "jobs.done=1,000\n").pass).toBe(false);
+	expect(judge(expectations[0]!, 0, "jobs.done=3\n").pass).toBe(false);
+	// A real small value in the dotted field passes; a wrong field or value is rejected.
+	expect(judge(expectations[1]!, 0, "jobs.done=2\n").pass).toBe(true);
+	expect(judge(expectations[2]!, 0, "jobs.other=2\n").pass).toBe(false);
+	expect(judge("field jobs.done <= 2", 0, "jobs.done=20\n").pass).toBe(false);
+	// Underscore control and nonzero-command refusal remain intact.
+	expect(judge(expectations[3]!, 0, "jobs_done=2\n").pass).toBe(true);
+	expect(judge(expectations[1]!, 1, "jobs.done=2\n").pass).toBe(false);
+});
+
 test("ZEROFAILSILENT1 silent zero fail: a silent rc-0 run satisfies a zero-fail expectation; one failure does not", () => {
 	// A pass/fail linter whose success output is silence plus rc 0 (ompkit-0ckbe.16 box [a]).
 	expect(judge("0 fail", 0, "").pass).toBe(true);
