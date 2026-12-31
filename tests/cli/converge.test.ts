@@ -770,3 +770,30 @@ async function lockCrossDevice(mode: "copied" | "foreign" | "forged" | "unbound"
 }
 test("CONVERGELOCK1_A reclaims a verified dead copied converge lock on another device", () => lockCrossDevice("copied"), fixtureDeadlineS(25) * 1000);
 test.each(["foreign", "forged", "unbound", "live"] as const)("CONVERGELOCK1_A holds unqualified copied scope: %s", (mode) => lockCrossDevice(mode), fixtureDeadlineS(25) * 1000);
+
+type CommandResult = { code: number; data: { overall?: string; state?: string; reason?: string | null; applied?: boolean; conflicts?: readonly { path: string; kind: string }[]; [key: string]: unknown }; errors?: readonly { code: string; message: string; remediation: string }[]; verification?: string };
+async function commandSpecimen() {
+	const modulePath = process.env.CONVERGE_MODULE ?? "../../src/converge.ts";
+	return (await import(modulePath)).convergeCommand as (request: { command: typeof command; flags: ReadonlyMap<string, string | true>; json: boolean; robot: boolean }) => Promise<CommandResult>;
+}
+test("CONVERGELOCK1_C report: report mode keeps code 0, empty errors and unchanged refs", async () => {
+	const w = world(); remote(w, "f1", "remote\n"); git(w.a, "fetch", "-q", "origin");
+	const refs = git(w.a, "for-each-ref", "--format=%(refname) %(objectname)"), index = readFileSync(join(w.a, ".git/index"));
+	const result = await (await commandSpecimen())({ command, flags: new Map<string, string | true>([["--repo", w.a], ["--no-fetch", true]]), json: true, robot: false });
+	expect(result.code, `not ok CONVERGELOCK1_C report: ${JSON.stringify(result)}`).toBe(0);
+	expect(result.errors ?? []).toEqual([]); expect(result.data).toMatchObject({ state: "FAST_FORWARD", applied: false }); expect(result.data).not.toHaveProperty("overall");
+	expect(git(w.a, "for-each-ref", "--format=%(refname) %(objectname)")).toBe(refs); expect(readFileSync(join(w.a, ".git/index"))).toEqual(index); expect(read(w.a, "f1")).toBe("f1 v0\n");
+});
+test("CONVERGELOCK1_C refuses: a dirty-overlap refusal maps to the typed envelope", async () => {
+	const w = world(); remote(w, "f1", "remote\n"); put(w.a, "f1", "peer\n"); const before = state(w.a);
+	const execute = await commandSpecimen();
+	const result = await execute({ command, flags: new Map<string, string | true>([["--repo", w.a], ["--apply", true]]), json: true, robot: false });
+	expect(result, `not ok CONVERGELOCK1_C refuses: expected typed REFUSED envelope, received ${JSON.stringify(result)}`).toMatchObject({ code: 1, verification: "PERFORMED", data: { overall: "REFUSED", state: "REFUSED", reason: "OVERLAP", applied: false } });
+	expect(result.data.conflicts).toContainEqual({ path: "f1", kind: "DIRTY_OVERLAP" });
+	expect(result.errors).toHaveLength(1); const failure = result.errors?.[0];
+	expect(failure?.code).toBe("OVERLAP"); expect(failure?.message).toContain("OVERLAP"); expect(failure?.message).toContain("f1"); expect(failure?.remediation).toContain("read-only");
+	expect(state(w.a)).toEqual(before);
+	// A thrown Git/I/O failure stays UNVERIFIED code 3 and is never translated into a refusal envelope.
+	const failed = await execute({ command, flags: new Map<string, string | true>([["--repo", join(w.dir, "missing-repo")], ["--no-fetch", true]]), json: true, robot: false });
+	expect(failed).toMatchObject({ code: 3, verification: "UNVERIFIED", data: { overall: "UNVERIFIED" } }); expect(failed.errors?.[0]?.code).toBe("CONVERGE_FAILED");
+});
