@@ -16,11 +16,18 @@ jest.setTimeout(fixtureDeadlineS(60) * 1_000);
 const INSTALLER = join(import.meta.dir, "..", "..", "scripts", "install-plant-parent.sh");
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 
+/** A verify replay exports PLANT_PARENT for the kit repo; a nested fixture must use its own HEAD~1. */
+function childEnv(): Record<string, string> {
+	const env = { ...(process.env as Record<string, string>) };
+	delete env.PLANT_PARENT;
+	return env;
+}
+
 async function git(dir: string, args: string[]): Promise<string> {
 	const r = await run(["git", "-c", "user.name=t", "-c", "user.email=t@x", "-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null", ...args], {
 		cwd: dir,
 		deadline_s: fixtureDeadlineS(30),
-		env: { ...(process.env as Record<string, string>), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+		env: { ...childEnv(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
 	});
 	if (r.rc !== 0) throw new Error(`git ${args.join(" ")} rc ${r.rc}: ${decode(r.stderr).slice(0, 500)}`);
 	return decode(r.stdout).trim();
@@ -60,11 +67,12 @@ test("PLANTSHIP1 planted: a kit install leaves a runnable plant-parent harness i
 		expect(existsSync(lib)).toBe(true);
 
 		// Paired discrimination: the box passes at HEAD and fails against the parent copy.
-		const control = await run(["bun", "test", "tests/cli/mod.test.ts"], { cwd: fx.dir, deadline_s: fixtureDeadlineS(30) });
+		const control = await run(["bun", "test", "tests/cli/mod.test.ts"], { cwd: fx.dir, deadline_s: fixtureDeadlineS(30), env: childEnv() });
 		expect(control.rc).toBe(0);
 		const planted = await run(["sh", "scripts/plant-parent.sh", "src/mod.ts", "PLANT_MOD", "--", "bun", "test", "tests/cli/mod.test.ts"], {
 			cwd: fx.dir,
 			deadline_s: fixtureDeadlineS(30),
+			env: childEnv(),
 		});
 		expect(planted.rc).toBe(1);
 		expect(decode(planted.stdout) + decode(planted.stderr)).toContain("0 pass");

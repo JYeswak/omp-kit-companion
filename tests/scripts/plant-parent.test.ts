@@ -17,11 +17,18 @@ jest.setTimeout(fixtureDeadlineS(30) * 1_000);
 const HELPER = join(import.meta.dir, "..", "..", "scripts", "plant-parent.sh");
 const decode = (b: Uint8Array) => new TextDecoder().decode(b);
 
+/** A verify replay exports PLANT_PARENT for the kit repo; a nested fixture must use its own HEAD~1. */
+function childEnv(): Record<string, string> {
+	const env = { ...(process.env as Record<string, string>) };
+	delete env.PLANT_PARENT;
+	return env;
+}
+
 async function git(dir: string, args: string[]): Promise<string> {
 	const r = await run(["git", "-c", "user.name=t", "-c", "user.email=t@x", "-c", "init.defaultBranch=main", "-c", "core.hooksPath=/dev/null", ...args], {
 		cwd: dir,
 		deadline_s: fixtureDeadlineS(30),
-		env: { ...(process.env as Record<string, string>), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+		env: { ...childEnv(), GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
 	});
 	if (r.rc !== 0) throw new Error(`git ${args.join(" ")} rc ${r.rc}: ${decode(r.stderr).slice(0, 500)}`);
 	return decode(r.stdout).trim();
@@ -58,6 +65,7 @@ test("PLANTENVUNUSED1: a test file that never names ENVVAR is refused and never 
 		const r = await run(["sh", HELPER, "src/mod.ts", "MOD", "--", "sh", "-c", "exit 9", "tests/cli/relative.test.ts"], {
 			cwd: fx.dir,
 			deadline_s: fixtureDeadlineS(30),
+			env: childEnv(),
 		});
 		expect(r.rc).toBe(4);
 		expect(decode(r.stderr)).toContain("PLANT_ENVVAR_UNUSED");
@@ -74,6 +82,7 @@ test("PLANTENVUNUSED1: a test file that names ENVVAR still gets the parent copy 
 		const r = await run(["sh", HELPER, "src/mod.ts", "MOD", "--", "bun", "test", "tests/cli/envvar.test.ts"], {
 			cwd: fx.dir,
 			deadline_s: fixtureDeadlineS(30),
+			env: childEnv(),
 		});
 		expect(decode(r.stderr)).toContain("1 pass");
 		expect(decode(r.stderr)).toContain("0 fail");
