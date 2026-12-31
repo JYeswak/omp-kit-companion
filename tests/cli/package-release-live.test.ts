@@ -32,8 +32,8 @@ test("installed integrations and invariant gate run from the package", async () 
 	expect(report.data?.overall).toBe("OK");
 	expect(matrix.some(row => row.profile === "packaging-probe" && row.integration === "dcg" && row.verdict === "ABSENT")).toBe(true);
 	expect(matrix.every(row => row.profile === "packaging-probe" && row.verdict === "ABSENT")).toBe(true);
-	const ompIdentity = resolveOmpIdentity(process.env);
 	const ladderPath = [join(home, ".local", "opt", "omp-kit", "bin"), process.env.PATH ?? ""].join(delimiter);
+	const ompIdentity = resolveOmpIdentity({ ...process.env, PATH: ladderPath, OMP: "", OMP_BIN: "", OMP_PATH: "", OMP_SRC: "" });
 	const packageEnv = { ...process.env, ...nativeCacheEnv, HOME: home, TMPDIR: output, TMP: output, TEMP: output,
 		XDG_STATE_HOME: join(home, "xdg-state"), XDG_CACHE_HOME: join(home, "xdg-cache"),
 		OMP_KIT_CASE_CWD: caseCwd, OMP_KIT_TEST_WORK_ROOT: output, PATH: ladderPath };
