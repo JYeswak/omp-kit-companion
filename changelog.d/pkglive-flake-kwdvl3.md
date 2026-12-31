@@ -1,0 +1,1 @@
+- Assign an owner and bead to the package-release-live flake in the quarantine registry so the long-tier flake ledger stops failing on missing ownership.

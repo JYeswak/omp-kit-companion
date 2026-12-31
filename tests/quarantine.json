@@ -91,6 +91,18 @@
       "repro": "bun test tests/cli/pipeline-candidate-fetch.test.ts -t 'a candidate that exists only in the builder checkout is fetched home, replays green and lands' under load",
       "reason": "Flake-ledger reported two flakes in the trailing 7 days; on green main run 53015028560 the test expected CLOSED and received BLOCKED:pr-ci-unavailable, then passed on rerun. With no owner the flake-ledger job fails OWNER-REQUIRED on every pull request.",
       "remove_when": "the cause in src/bead-pipeline.ts or its fixture is named and fixed in ompkit-uh7m04, and 50 consecutive local runs pass"
+    },
+    {
+      "test": "tests/cli/package-release-live.test.ts::installed integrations and invariant gate run from the package",
+      "category": "FLAKE-RACE",
+      "owner": "RoseSquirrel-w1",
+      "bead": "ompkit-fp72.120.16.186",
+      "quarantined": "2026-12-31",
+      "expires": "2027-01-07",
+      "evidence": ["53043511833"],
+      "repro": "bun test tests/cli/package-release-live.test.ts -t 'installed integrations and invariant gate run from the package' under package-release load",
+      "reason": "Flake-ledger reported two flakes in the trailing 7 days on main long run 53043511833 with no owner; the same test failed package-release run 52951950001 at regex-budget producer_rc=1. With no owner the flake-ledger job fails OWNER-REQUIRED on every pull request.",
+      "remove_when": "the regex-budget producer timing cause is named and fixed in ompkit-fp72.120.16.186, and 50 consecutive local runs pass"
     }
   ]
 }
