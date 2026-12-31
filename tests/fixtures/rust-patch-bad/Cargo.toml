@@ -1,0 +1,9 @@
+[workspace]
+
+# PLANTED NEGATIVE (SIBLING1 box [c]): a [patch.crates-io] table re-pointing
+# the published asupersync crate at a local checkout. Rule 1 refuses this:
+# the substitution is invisible to the version requirement, so an unreleased
+# break can ride in under a compatible-looking pin (beads_rust precedent:
+# 19-entry patch table rewriting fsqlite-* to a Git branch).
+[patch.crates-io]
+asupersync = { path = "../asupersync" }

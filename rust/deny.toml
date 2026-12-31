@@ -1,0 +1,18 @@
+# deny.toml -- G4 deps gate (cargo deny licenses + bans) for the Rust port.
+# Patch/path substitution is enforced by scripts/check-sibling-discipline.sh
+# (Rule 1), not here: cargo deny cannot see source substitution. This file
+# covers what deny can see: license allowlist, no wildcard requirements,
+# one version per crate.
+[graph]
+targets = [
+	{ triple = "aarch64-apple-darwin" },
+	{ triple = "x86_64-unknown-linux-gnu" },
+]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "ISC", "BSD-3-Clause", "BSD-2-Clause", "Unicode-3.0", "Unicode-DFS-2016"]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"

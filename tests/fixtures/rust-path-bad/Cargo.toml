@@ -1,0 +1,8 @@
+[package]
+name = "thing"
+version = "0.1.0"
+
+# PLANTED NEGATIVE: a path edge pins the build to a disk layout instead of
+# the registry. Rule 1 refuses any path edge, relative or absolute.
+[dependencies]
+helper = { path = "../sibling/crates/helper" }

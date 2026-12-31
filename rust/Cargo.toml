@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+# No members yet: the port consumes nothing, so the consumed set is empty and
+# legitimate (docs/rust-port/SIBLING-SURFACE.md "Consumed symbols"). Add each
+# pipeline-* crate here with its gate bead when written; never to work around
+# Rule 1 (no [patch], no path edge, registry resolve only).
+members = []
+
+[workspace.dependencies]
+# Rule 1 / Rule 4: the single fleet edge, exact-pinned, default-features off.
+# Bump only on a sibling release; the pin is the audit trail. A caret range
+# (or any non-= requirement) fails scripts/check-sibling-discipline.sh.
+asupersync = { version = "=0.6.0", default-features = false }

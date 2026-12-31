@@ -1,0 +1,7 @@
+[workspace]
+
+# PLANTED NEGATIVE: a caret range on the fleet edge. "0.6.0" admits any future
+# 0.6.x, so a sibling release swaps the runtime under a frozen ledger with no
+# gate firing. Rule 1 requires the exact = pin (franken_numpy shape).
+[workspace.dependencies]
+asupersync = "0.6.0"
