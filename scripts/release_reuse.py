@@ -469,7 +469,7 @@ def select_source(runs: Any, history: list[str], requested: str = "") -> str:
     if requested and (not _git_sha(requested) or requested not in history):
         raise ValueError("requested source is outside unreleased main history")
     for sha in history:
-        if has_green_main_ci(runs, sha):  # RELEASEFAST1: only ci.yml gates a release; ci-long.yml is advisory
+        if has_green_main_ci(runs, sha) and long_ci_verdict(runs, sha)["verdict"] == "green":
             if requested and sha != requested:
                 raise ValueError("requested source is superseded by a newer qualified source")
             return sha
