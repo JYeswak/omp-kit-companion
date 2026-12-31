@@ -818,6 +818,7 @@
     "tests/cli/outsider-guide.test.ts": 10,
     "tests/cli/ovnfs-land.test.ts": 13557,
     "tests/cli/ovnfs-shim.test.sh": 668,
+    "tests/cli/ovnfsleak-model.test.ts": 5000,
     "tests/cli/ownership-doctor.test.ts": 206,
     "tests/cli/ownership-registry.test.ts": 39,
     "tests/cli/ownership-scope.test.ts": 462,

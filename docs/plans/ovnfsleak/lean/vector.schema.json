@@ -1,0 +1,82 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "ovnfsleak/lean/vector.schema.json",
+  "title": "OVNFS lifecycle vector",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["trace", "seed", "events", "steps", "final"],
+  "properties": {
+    "trace": { "type": "integer", "minimum": 0 },
+    "seed": { "type": "integer", "minimum": 0 },
+    "events": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/event" } },
+    "steps": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/step" } },
+    "final": { "$ref": "#/definitions/state" }
+  },
+  "definitions": {
+    "phase": {
+      "type": "string",
+      "enum": ["absent", "created", "stamped", "capped", "live", "preserved", "removing", "removed"]
+    },
+    "decision": { "type": "string", "enum": ["committed", "refused"] },
+    "eventKind": {
+      "type": "string",
+      "enum": ["create", "stamp", "capAdmit", "activate", "handoff", "preserve", "beginRemove", "remove", "reconcile", "reap", "census"]
+    },
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "owner", "leaseTick", "instanceId", "observedInstance", "touched", "activeCount", "cap", "ownerLive", "ownerKnown", "hasUniqueWork", "artifactVerified", "durable", "reachable", "casOk", "preserveOk", "emptyReceipt"],
+      "properties": {
+        "kind": { "$ref": "#/definitions/eventKind" },
+        "owner": { "type": "integer", "minimum": 0 },
+        "leaseTick": { "type": "integer", "minimum": 0 },
+        "instanceId": { "type": "integer", "minimum": 0 },
+        "observedInstance": { "type": "integer", "minimum": 0 },
+        "touched": { "type": "integer", "minimum": 0 },
+        "activeCount": { "type": "integer", "minimum": 0 },
+        "cap": { "type": "integer", "minimum": 0 },
+        "ownerLive": { "type": "boolean" },
+        "ownerKnown": { "type": "boolean" },
+        "hasUniqueWork": { "type": "boolean" },
+        "artifactVerified": { "type": "boolean" },
+        "durable": { "type": "boolean" },
+        "reachable": { "type": "boolean" },
+        "casOk": { "type": "boolean" },
+        "preserveOk": { "type": "boolean" },
+        "emptyReceipt": { "type": "boolean" }
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["phase", "owner", "leaseTick", "instanceId", "observedInstance", "touched", "stamped", "capped", "safeToRemove", "preserved", "artifactVerified", "durable", "emptyReceipt", "reachable", "removalCount"],
+      "properties": {
+        "phase": { "$ref": "#/definitions/phase" },
+        "owner": { "type": "integer", "minimum": 0 },
+        "leaseTick": { "type": "integer", "minimum": 0 },
+        "instanceId": { "type": "integer", "minimum": 0 },
+        "observedInstance": { "type": "integer", "minimum": 0 },
+        "touched": { "type": "integer", "minimum": 0 },
+        "stamped": { "type": "boolean" },
+        "capped": { "type": "boolean" },
+        "safeToRemove": { "type": "boolean" },
+        "preserved": { "type": "boolean" },
+        "artifactVerified": { "type": "boolean" },
+        "durable": { "type": "boolean" },
+        "emptyReceipt": { "type": "boolean" },
+        "reachable": { "type": "boolean" },
+        "removalCount": { "type": "integer", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["index", "decision", "state"],
+      "properties": {
+        "index": { "type": "integer", "minimum": 0 },
+        "decision": { "$ref": "#/definitions/decision" },
+        "state": { "$ref": "#/definitions/state" }
+      }
+    }
+  }
+}
