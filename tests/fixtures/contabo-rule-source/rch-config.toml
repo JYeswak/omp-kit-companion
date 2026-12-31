@@ -1,0 +1,10 @@
+# Fixture snapshot of the enforced knobs in $HOME/.config/rch/config.toml
+# (measured 2026-12-09). Free ratio 0.24 exceeds every pct rule below, yet the
+# daemon reports warning: the firing rule lives in the daemon default.
+[selection]
+min_free_gb = 10.0
+[admission]
+min_disk_free_gb = 5.0
+[remediation.disk_pressure]
+warning_avail_pct = 15.0
+critical_avail_pct = 5.0
