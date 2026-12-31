@@ -336,6 +336,41 @@ export function tryPrivateLock(resource: LockResource, options: { state_dir?: st
 	}
 }
 
+/** Nonblocking shared probe: true when no exclusive holder holds the resource.
+ *
+ * Unlike tryPrivateLock, the probe takes LOCK_SH so any number of modern processes probing
+ * the same legacy lock succeed together; only an exclusive holder (the old writer or
+ * acquireFleetLandLock at default scope) makes the probe return false. */
+export function probePrivateSharedLock(resource: LockResource, options: { state_dir?: string } = {}): boolean {
+	const resolved = resolveLock(resource, { state_dir: options.state_dir });
+	const lib = loadLibc();
+	if (lib === null || process.getuid === undefined) throw new PrivateLockError({ code: "UNSUPPORTED_PLATFORM", path: resolved.path, platform: process.platform });
+	privateDir(resolved.state, options.state_dir === undefined ? "parents" : "single");
+	privateDir(resolved.dir, "single");
+	const flags = constants.O_CREAT | constants.O_RDWR | (on("symlink") ? constants.O_NOFOLLOW : 0);
+	let fd: number;
+	try {
+		fd = openSync(resolved.path, flags, 0o600);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ELOOP") throw new PrivateLockError({ code: "SYMLINK", path: resolved.path, which: "lock-file" });
+		throw ioError(resolved.path, error, "open");
+	}
+	try {
+		const opened = fstatSync(fd);
+		if (!opened.isFile() && on("type")) throw new PrivateLockError({ code: "NOT_REGULAR", path: resolved.path });
+		checkOwnerMode(resolved.path, opened, "lock-file");
+		if (opened.nlink !== 1 && on("links")) throw new PrivateLockError({ code: "LINKED", path: resolved.path, nlink: opened.nlink });
+		if (!sameInode(resolved.path, opened) && on("inode")) throw new PrivateLockError({ code: "INODE_REPLACED", path: resolved.path, step: "open" });
+		const rc = on("flock") ? lib.flock(fd, 1 | 4) : 0; // LOCK_SH | LOCK_NB
+		if (rc === 0) return true;
+		const errno = lib.errno();
+		if (errno === lib.EWOULDBLOCK || errno === lib.EINTR) return false;
+		throw new PrivateLockError({ code: "IO_ERROR", path: resolved.path, step: "flock", errno });
+	} finally {
+		closeSync(fd);
+	}
+}
+
 export async function privateLock(resource: LockResource, options: PrivateLockOptions): Promise<PrivateLock> {
 	if (options === null || typeof options !== "object") throw new TypeError("kitlib-lock: options with deadline_s are required");
 	const deadlineS = options.deadline_s;
