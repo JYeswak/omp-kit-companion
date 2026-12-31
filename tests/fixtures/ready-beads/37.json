@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: Run apply and read-only admit through an authorized fixture alias and check only the designated database changes and rejects alias mismatches: `bun test ./tests/cli/planning-convert.test.ts -t \"^control TRACKERROOTLINK1$\"` -> rc 0\n- [ ] [a] [build] planted: Planted negative: the registered fixture passes after resolving its real tracker; the same selection at the parent is refused before any write, and replacing the registered alias with an unrelated fixture target is refused: `bun test ./tests/cli/planning-convert.test.ts -t \"^plant TRACKERROOTLINK1$\"` -> rc 0",
+    "description": "WHAT: (a) Let planning convert --apply and --admit resolve the registered companion tracker alias to its designated real tracker, without accepting arbitrary symlinks or sharing identity with another tracker.\nWHY: Companion and private omp-kit share the official tracker; `safeTrackerRoot` rejects the companion repo\u2019s own path before native graph inspection, despite the designated tracker being reachable by its canonical path. PLANLINKPLAN1 had to substitute the private root before any live write.\nGOAL: The public plan in the companion repository can use that repository\u2019s registered tracker selection for both write and read-only admission.\nNATIVE: In installed v0.2.224, src/planning-convert.ts:675\u2013697 lstat-checks the root\u2019s .beads before resolving a registered mapping and returns `--tracker-root must contain a real .beads directory`. The companion\u2019s .beads symlink points to the private kit store. The designated real path remains the operator workaround.\nEXISTING: Extend `safeTrackerRoot` in src/planning-convert.ts; keep the existing validation of the resolved regular database and tests/cli/planning-convert.test.ts workflow. The planned PLANLINK converter does not supply an alternate tracker resolver.\nDECISION: EXTEND only the registered alias path. Require externally established workspace-to-tracker authorization and recheck its real target; keep failing closed for unregistered, changed, escaping, or different tracker targets. If the mapping cannot be established, print the exact safe selection rule rather than guessing a target.\nBEST: Preserve the no-unrecognized-symlink control while giving the designated shared tracker one validated entry point; do not broadly follow filesystem aliases.\nPaths: src/planning-convert.ts tests/cli/planning-convert.test.ts changelog.d/\nplant-parent: src/planning-convert.ts safeTrackerRoot [a]\n\n## Steps to Reproduce\nUse an isolated repository fixture with a registered shared tracker mapping, a sibling native br tracker containing the expected ID, and a repository-root .beads symlink to that tracker. Run `omp-kit planning convert --admit --plan PLAN.md --mission reports --tracker-root <fixture-repository> --json`. v0.2.224 blocks the registered alias before admission with `--tracker-root must contain a real .beads directory`; passing its designated real tracker path reaches admission instead. The affected apply and admit call sites share `safeTrackerRoot`; test both without writing to any real tracker.",
+    "id": "ompkit-trackerrootlink1-2ws0pc",
+    "issue_type": "bug",
+    "labels": [
+      "bug",
+      "planning",
+      "tracker"
+    ],
+    "status": "open",
+    "title": "TRACKERROOTLINK1: resolve the companion\u2019s registered .beads alias for planning conversion"
+  },
+  "expected": {
+    "codes": [
+      "PATHS_NOT_CLOSED"
+    ]
+  }
+}

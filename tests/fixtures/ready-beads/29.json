@@ -1,0 +1,21 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] The unmutated differential control has a complete worker result and zero disagreements: `out=$(bun scripts/differential-fuzz.ts --limit 128) && printf '%s\n' \"$out\" | jq -e '.planted_divergence == false and .native_checked == .generated and .worker_errors == 0 and .disagreements == 0 and (.zero_native_rules | length) == 0'` -> rc 0\n- [ ] [b] [build] The planted no-pattern-kill rule changes that rule's match set: `out=$(bun scripts/differential-fuzz.ts --limit 128 --plant-divergence) && printf '%s\n' \"$out\" | jq -e '.planted_divergence == true and .native_checked == .generated and .worker_errors == 0 and .disagreements > 0 and .native_fire_counts[\"kit-no-pattern-kill\"] > 0 and .native_fire_counts[\"kit-no-pattern-kill\"] != .kit_fire_counts[\"kit-no-pattern-kill\"]'` -> rc 0",
+    "description": "WHAT: TickReview, reviewing NAMEKILL1 ompkit-dlj7z on 2026-12-07, found that scripts/differential-fuzz.ts:14 plants the rule rules-fleet/kit-no-pattern-kill.md by replacing the first occurrence of 'pkill'. That occurrence is in a YAML comment, so the planted variant matches exactly what the real rule matches and the drill is vacuous. A drill that cannot fail is not a drill (AGENTS.md rule 9).\nCHANGE (to settle at intake): plant by editing the rule's condition (or by an explicit mutant list), and add a check that the planted rule's match set differs from the real one on the fire table.\nGOAL: the fuzz drill for this rule can fail.",
+    "id": "ompkit-nfngc",
+    "issue_type": "bug",
+    "labels": [
+      "line",
+      "needs-intake",
+      "tests"
+    ],
+    "status": "open",
+    "title": "FUZZPLANT1: scripts/differential-fuzz.ts plants kit-no-pattern-kill by replacing the first 'pkill' in the file, which is in a YAML comment, so the drill plants nothing"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

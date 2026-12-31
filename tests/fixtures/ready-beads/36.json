@@ -1,0 +1,18 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: a notes failure prints the member first refusal line beside the step; `sh tests/cli/gate-notes-red.test.sh --case detail` -> rc 0\n- [ ] [b] [build] planted negative: a fragment with two leading category sections fails naming the fragment and the section; `sh tests/cli/gate-notes-red.test.sh --case category` -> rc 0",
+    "description": "WHAT: a failing `notes` step in the fresh gate prints the member's own refusal line - fragment path and the exact rule it broke - instead of only `RED notes producer_rc=1`.\n\nWHY: measured twice on 2026-12-09 while landing `1dde0342a1` (and its amend). The land refused with\n\n```\nLAND_PUBLICATION_REFUSED | The exact candidate 1dde0342a1b28c... did not pass scripts/fresh-gate.sh: RED notes producer_rc=1\n```\n\nand nothing else. The actual reason, recovered only by extracting the commit and running `scripts/check-pushed-notes.sh` by hand, was:\n\n```\nrelease-notes: changelog.d/sdj2m.md: only one optional leading \"### Category\" line is allowed; found \"### Changed\"\nnotes validation: candidate changelog fragments are not promotable\n```\n\nTwo gate cycles (about 8 minutes each) were spent on a message the member had already computed and the runner had already captured in `$WORK/notes.out`. That is the same class as GATECOUNT1, which counted and named failing producers: a RED that names nothing costs a full round trip per occurrence, and this one is trivially avoidable because the text exists.\n\nGOAL: an author reading a refusal knows the file and the rule, first try - measured as refusals per land that need a local reproduction to explain.\n\nNATIVE: the gate already redirects the step's output to a file; the fix is to echo its first refusal line beside the step result, as `gate_notes` does for the full-suite case.\n\nEXISTING: `scripts/fresh-gate.sh:1230` (`gate_notes` -> `check-pushed-notes.sh`), the step registry at `:70`, `scripts/release-notes.ts` (the validator that produces the text), and the GATECOUNT1 pattern in the focused summary.\n\nDECISION: EXTEND the existing step runner to carry the producer's first refusal line, reusing the same rule that names failing producers on the focused summary, rather than adding a second reporting path.\n\nBEST: the best factory-floor answer is that a station's stop always names the defect and the part, never just \"station stopped\"; that is what this builds.\n\nEVIDENCE: `var/agent-tmp/land-sd4.json` and `land-sd5.json` (the refusals), `var/agent-tmp/pn4.txt` (the recovered reason), `var/agent-tmp/pn5.txt` (the same check passing after the fragment was fixed).\n",
+    "id": "ompkit-syku8",
+    "issue_type": "task",
+    "labels": [
+      "pipeline"
+    ],
+    "status": "open",
+    "title": "NOTESRED1: the notes step prints RED notes producer_rc=1 and drops the member reason, so the author cannot see what to fix"
+  },
+  "expected": {
+    "codes": [
+      "PLANT_MISSING"
+    ]
+  }
+}

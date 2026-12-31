@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] Replay `sh tests/cli/check-staged-tempsafe.test.sh` -> 14 pass 0 fail. Original obligation: AC1: planted: staging a new mkdtempSync in a fixture repo is refused with the kitlib replacement named; control: an unchanged pre-existing site does not block; a justified suppression passes, an unjustified one is refused.\n- [ ] [b] [build] Replay `sh tests/cli/check-staged-tempsafe.test.sh` -> 14 pass 0 fail. Original obligation: AC2: install-commit-msg-bead.sh installs the member, and a fresh fixture repo set up by the installer refuses the planted commit.\n- [ ] [c] [build] Replay `sh tests/cli/check-staged-tempsafe.test.sh` -> 14 pass 0 fail. Original obligation: AC3: pre-push gate runs the range ratchet; planted push with a new raw site is refused.",
+    "description": "WHAT: (a) Enforce the original temp-gate refusal and preservation controls; (b) install the original member into a fresh fixture repo; (c) retain the original push-range refusal.\n\nWHY: The original contract below requires one canonical kitlib temp boundary at commit and push, including the installer-owned path.\n\nCONTEXT (original description, unchanged):\nPart of TEMPSAFE1. scripts/tempsafe_check.py judges .py/.ts/.js/.mjs/.sh/.bash: raw-tempdir findings for mkdtemp/mkdtempSync (TS/JS), tempfile.mkdtemp/mkstemp/TemporaryDirectory/NamedTemporaryFile(delete=False) (Python), mktemp -d (shell), outside the kitlib tmp files; suppression `tempsafe: <reason>` (reason required, like pysafe). Ratchet like pysafe_check: --staged against HEAD, --head/--base over a range, --tree for reports. scripts/check-staged-tempsafe.sh pre-commit member (modelled on check-staged-pysafe.sh, bounded by pysafe.py run), installed by scripts/install-commit-msg-bead.sh into every hooked repo; the pre-push gate runs the range ratchet.\n\nReplay binding: existing tests/cli/check-staged-tempsafe.test.sh lines2-10 explicitly identify TEMPGATE1 (ompkit-dhmzg); its actual installed-git cases1-5 cover every original clause. Observed existing harness: 14 pass 0 fail. This supplies executable input, not a new obligation or implementation-authorship claim.\n\n## Steps to Reproduce\n\nRun `sh tests/cli/check-staged-tempsafe.test.sh` on the exact source. Its owned fresh Git fixtures install the actual member, stage a new raw temp call and require native commit refusal naming kitlib with HEAD unchanged; matched unchanged-site and reasoned inert-fixture controls pass. The same harness feeds actual push ranges to the real pre-push gate: the clean tempsafe step is GREEN and the planted raw site is RED naming its file. Observed 14 pass 0 fail; no live checkout hook or profile mutation.\n\n## Original acceptance\n\n- [ ] AC1: planted: staging a new mkdtempSync in a fixture repo is refused with the kitlib replacement named; control: an unchanged pre-existing site does not block; a justified suppression passes, an unjustified one is refused.\n- [ ] AC2: install-commit-msg-bead.sh installs the member, and a fresh fixture repo set up by the installer refuses the planted commit.\n- [ ] AC3: pre-push gate runs the range ratchet; planted push with a new raw site is refused.",
+    "id": "ompkit-dhmzg",
+    "issue_type": "bug",
+    "labels": [
+      "cc",
+      "kind:fix"
+    ],
+    "status": "open",
+    "title": "TEMPGATE1: kit gate refuses raw temp creation outside kitlib at commit and push, in every repo the kit hooks into"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

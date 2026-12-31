@@ -1,0 +1,19 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] every advertised item carries the full contract. `bun skills/frontend-foundations/reference/spec/v2/validate.mjs` -> rc 0\n- [ ] [a] [build] an incomplete item is refused; planted negative: a chart item without encoding is rejected. `bun skills/frontend-foundations/reference/spec/v2/validate.mjs var/agent-tmp/bad-catalog.json` -> rc 1\n- [ ] [a] [build] four instruments are advertised while all eight resolve. `omp-kit site visual show meter --json` -> rc 0",
+    "description": "WHAT: spec v2 item contract, v1 instrument admission and the lifecycle verbs\nWHY: items are declared without the fields the checks enforce\nGOAL: PLAN_VISUALS.md (ompkit-llvhy) reaches Level 1: 12 advertised catalogue items over 4 classes, every visual a pinned id@version that renders from data with a rest state, an equivalent and a planted negative.\nNATIVE: first-checked with the installed kit: `omp-kit site catalog --json` (14 declared items), `bun scripts/site/extract.run.mjs` (per-visual records), `bun skills/frontend-foundations/reference/spec/v2/validate.mjs` (ok, 12 advertised).\nEXISTING: spec v1 instruments + grammar + refusals (validate.mjs), scripts/site/{render,check,check-negatives,extract,new,score}.mjs, the reference-inventory.json measured over eight Jeffrey Emanuel homepages.\nDECISION: EXTEND the existing site pipeline rather than build a second one: the catalogue, checks and scorer all read the same spec directory and the same extractor output.\nBEST: a single contract-governed library with executable refusals is what the reference sites demonstrate (one dense labelled object per page, decoration marked aria-hidden); chosen over per-page hand-built SVG because hand-built art cannot be ranked or refused.\n",
+    "id": "ompkit-llvhy.5",
+    "issue_type": "task",
+    "labels": [
+      "visuals"
+    ],
+    "status": "open",
+    "title": "VISUALS step 4: spec v2 item contract, v1 admission, lifecycle verbs"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

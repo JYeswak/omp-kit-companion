@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] project add for a repo already coordinated by another session refuses PROJECT_REPO_MANAGED naming that session; planted negative: a new repo passes `bun test tests/cli/project-add.test.ts` -> 0 fail",
+    "description": "WHAT: 2026-11-13 adding sessions ompkit and ompkit-muse for ~/Developer/omp-kit (beside the dead omp-test session) made br create refuse BR_CREATE_ADMISSION_UNKNOWN 'fleet policy has conflicting P0 caps or project directors' (scripts/br_create_guard_core.py:387, one coordinator per repo) for every agent. Fixed by hand with decision-recorded fleet-watch edits.\nWHY: staffing a project silently blocks its tracker.\nFIX: project add refuses or offers --join when another session already coordinates the repo, and supports adding worker seats to an existing session.\n\n## PLANARC decomposition\nWHAT: Retain the original multi-part obligation as an actual aggregate and execute its independently ownable slices; Retain both original duplicate-session refusal and its WHAT/FIX promise to join/add worker seats to the one managed repo. Separate collision guard from worker addition; names/role labels never partition the fungible workforce.\nWHY: A title-level link or a similarly named implementation must not erase the original contract.\n## Success Criteria\nEvery original acceptance item and WHAT/FIX/verification commitment remains represented by named retained leaves and its original proof class. The parent stays unfinished until combined evidence satisfies the original contract; no source, rollout or elapsed-time result is claimed by this reconciliation.\n## Pitfalls\n- Preserve the original acceptance text, checked states and historical evidence; do not substitute weaker commands, aliases, unrelated green or adjacent commits.\n- Keep canonical product/private source homes and foreign-owner limits; no destructive data change is authorized.",
+    "id": "ompkit-1ra0d.247.11",
+    "issue_type": "epic",
+    "labels": [
+      "mission:comprehensive",
+      "plan:comprehensive"
+    ],
+    "status": "open",
+    "title": "ONEREPOSESSION1: a second project add for a repo already managed by another session breaks every P1 bead create in that repo"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

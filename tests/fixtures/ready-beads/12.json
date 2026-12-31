@@ -1,0 +1,21 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] The 13 explicitly mapped owner workstream children are closed: `out=$(br --db /Users/example/Developer/omp-kit/.beads/beads.db --no-auto-import --no-auto-flush show ompkit-axz7m.6.1 ompkit-axz7m.6.2 ompkit-axz7m.6.3 ompkit-axz7m.6.4 ompkit-axz7m.6.5 ompkit-axz7m.6.6 ompkit-axz7m.6.7 ompkit-axz7m.6.8 ompkit-axz7m.6.9 ompkit-axz7m.6.10 ompkit-axz7m.6.11 ompkit-axz7m.6.12 ompkit-axz7m.6.13 --json) || exit $?; printf '%s\\n' \"$out\" | jq -e '([.[].id] | sort) == ([\"ompkit-axz7m.6.1\",\"ompkit-axz7m.6.2\",\"ompkit-axz7m.6.3\",\"ompkit-axz7m.6.4\",\"ompkit-axz7m.6.5\",\"ompkit-axz7m.6.6\",\"ompkit-axz7m.6.7\",\"ompkit-axz7m.6.8\",\"ompkit-axz7m.6.9\",\"ompkit-axz7m.6.10\",\"ompkit-axz7m.6.11\",\"ompkit-axz7m.6.12\",\"ompkit-axz7m.6.13\"] | sort) and all(.[]; .status == \"closed\")'` -> rc 0\n- [ ] [b] [build] Non-author evidence covers all 15 named unit contracts: `out=$(br --db /Users/example/Developer/omp-kit/.beads/beads.db --no-auto-import --no-auto-flush comments list ompkit-axz7m.6 --json) || exit $?; printf '%s\\n' \"$out\" | jq -e 'map(select(.issue_id == \"ompkit-axz7m.6\") | .text | fromjson?) | any(.[]; .kind == \"kitlib-owner-coverage\" and .verdict == \"PASS\" and (.candidate_sha | strings | test(\"^[0-9a-f]{40}$\")) and (.evidence_ref | strings | length > 0) and .unit_map_ref != null and .qualified_units != null and .consumer_cutovers_ref != null and .source_registry_package_ref != null and .known_bad_controls_ref != null and (.qualified_units == 15))'` -> rc 0",
+    "description": "Source item: kitlib:kitlib-owners (/Users/example/Developer/omp-kit/var/agent-tmp/kitlib-plan-validation.18649/kitlib-groups.md:27)\n\nWHAT:\n(a) Qualify the named owners unit contracts and canonical owners; (b) complete their eligible consumer cutovers and independent causal qualification without absorbing distinct domain policies.\n\nWHY:\nThis stream turns repeated mechanics into actual reuse instead of a third unused library. Unit contracts and complete detected candidate lists are committed research inputs; no implementation is claimed by this epic.\n\nNO-CLAIM:\nThis is a planned contract/cutover, not a claim that its SDK API, migration, installed gate or independent conformance already exists.\n\n## Success Criteria\nMapped units: KL04, KL09, KL15, KL16, KL17, KL18, KL19, KL20, KL22, KL23, KL25, KL26, KL33, KL38, KL39. Every future implementation/cutover acceptance remains independently verified.\n\nSource metadata:\nexisting: (new)\nparent: ompkit-axz7m\ndiscovered-from: ompkit-axz7m.1",
+    "id": "ompkit-axz7m.6",
+    "issue_type": "epic",
+    "labels": [
+      "kitlib",
+      "layer:owners",
+      "mission:kitlib"
+    ],
+    "status": "open",
+    "title": "KITLIB owners: one semantic authority and safe adapters"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

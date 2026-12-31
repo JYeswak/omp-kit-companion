@@ -1,0 +1,17 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: existing owned managed root at 0755 is tightened to 0700 once with a notice and fresh umask 022 roots are 0700: `bun test tests/cli/state-root-umask.test.ts -t 'existing-0755-leaf'` -> rc 0\n- [ ] [a] [build] control: caller-supplied custom ledger parent at 0755 stays 0755 and is never chmodded: `bun test tests/cli/state-root-umask.test.ts -t 'caller-supplied-ledger'` -> rc 0\n- [ ] [a] [build] Planted negative: foreign owner or symlink state root is refused, never chmodded: `bun test tests/cli/state-root-umask.test.ts -t 'foreign-owner-and-symlink'` -> rc 0",
+    "description": "Measured 2026-12-12 on a Linux worker (contabo-1) while diagnosing ompkit-cjimi.\n\nFact: /root/.local/state/omp-kit is drwxr-xr-x, mtime 2026-12-01T01:05, and /root/.local/state is drwxr-xr-x. The kit's lock path creates the state root 0700 when it is missing (src/kitlib/lock.ts privateDir: mkdirSync(path, { mode: 0o700 })), and it never chmods an existing directory. So the permissive root on that host was created by something OTHER than the lock path, at least 11 days ago, and every lock on it refuses with PERMISSIVE_MODE until a person fixes the mode.\n\nConsequence today: withScratchUsersLock reported that refusal as users-lock-busy, so the scratch reaper skipped every candidate and doctor-access's self-probe child failed; that is fixed by 4c1490b8e5 (typed code surfaced, tests isolated) but the root can still be born permissive on any host where another creator wins the race.\n\nDo: enumerate every place the kit creates ~/.local/state/omp-kit or $XDG_STATE_HOME/omp-kit (src/, scripts/, shell scripts, launchd plist WorkingDirectory+mkdir) and require an explicit 0700 at creation. Do NOT chmod a pre-existing directory (that would change a user's tree without consent); instead report a named, actionable diagnostic on startup (e.g. STATE_ROOT_PERMISSIVE with the path, mode and the command to fix it).\n\nAcceptance: a fresh HOME with umask 022 produces a 0700 state root through every creator (no ifs); a pre-made 0755 root yields the named diagnostic on stdout/stderr and no mutation; a planted control proves the old silent behaviour is gone.",
+    "id": "ompkit-h3pto.15",
+    "issue_type": "bug",
+    "labels": null,
+    "status": "open",
+    "title": "STATEUMASK1: audit every creator of the omp-kit state root for an explicit 0700"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

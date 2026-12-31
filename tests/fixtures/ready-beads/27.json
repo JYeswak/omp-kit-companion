@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: Target casebook suite and exact minimal-mutation inventory: `bun test tests/pipeline/candidate-retention.test.ts -t '^conveyor retained_candidate '` -> 12 pass\n- [ ] [a] [build] planted: Planted negative: P_H43 named behavioral assertion: `sh scripts/plant-parent.sh src/bead-pipeline.ts PIPELINE_MODULE -- bun test tests/pipeline/candidate-retention.test.ts -t '^conveyor retained_candidate P_H43$'` -> rc 1 and prints not ok P_H43\n- [ ] [a] [build] control: Scoped staged module headroom specimen: `bun test tests/pipeline/candidate-retention.test.ts -t '^module ceiling retained_candidate$'` -> 1 pass",
+    "description": "Source item: conveyor:retained-candidate (/Users/example/Developer/omp-kit-companion/docs/plans/conveyor/PLAN_CONVEYOR_v6.md:1308)\n\nWHAT:\n(a) Use existing ref/owned checkout machinery to retain prior proof evidence, check actual subject and authorized scope on restore. Reaper or conflict never prompts blind rebuild. Bind a clean parent snapshot and reject foreign uncommitted content even within a held path.\npaths: src/pipeline-retain-candidate.ts tests/pipeline/candidate-retention.test.ts src/bead-pipeline.ts\nplant-parent: src/bead-pipeline.ts runBeadPipeline [a]\n\nWHY:\nOracle ORACLES_CONVEYOR_v6.md; TARGET: section retained-candidate \u2014 P-F25, P-F26, P-H09, P-U02, P-U03, P-U04, P-U10, P-U11, P-U32, P-D13, P-H43.\nTARGET: Use the named casebook section. One selected parent branch, plus every independent minimal named mutant and neighboring control on the real candidate. At runBeadPipeline wire this slice output to its existing consumer in the same edit. This paired producer/caller ownership is atomic: the parent assertion uses the already reachable invocation, not a new export or absent import.\nTARGET: For staged code ceilings compare immediate parent with candidate; Q5 measured src/bead-pipeline.ts=7878. Net zero is permitted. Record bytes and longest line, with no statement packing. Use the real staged rule only for code extensions.\n\nNO-CLAIM:\nNot live enrollment, product shipping, a role approval or authority to mutate external state. Only the named control and mutation result at this seam.\n\nSource metadata:\nexisting: (new)\ndiscovered-from: P-F25, P-F26, P-H09, P-U02, P-U03, P-U04, P-U10, P-U11, P-U32, P-D13, P-H43\nrelates: ompkit-895ey",
+    "id": "ompkit-lvx48z.34",
+    "issue_type": "task",
+    "labels": [
+      "conveyor",
+      "mission:conveyor"
+    ],
+    "status": "open",
+    "title": "C11a retain one sealed candidate independently of checkout"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [after] Owner-repo test_seat_hourly_throttle proves preview-only checkout argv: `comments=$(br --db /Users/example/Developer/omp-kit/.beads/beads.db --no-auto-import --no-auto-flush comments list ompkit-j1mql --json) && printf '%s\\n' \"$comments\" | jq -e 'any(.[]; (.text // \"\") | select(startswith(\"AC-EVIDENCE a: \")) | ltrimstr(\"AC-EVIDENCE a: \") | fromjson? | ((.source_sha | strings | test(\"^[0-9a-f]{40}$\")) and (.artifact | strings | length > 0) and .test == \"test_seat_hourly_throttle\" and .rc == 0 and .apply_flag_mutant == \"failed\"))'` -> rc 0\n- [ ] [b] [after] Owner-repo checkout age tests preserve the idle cutoff: `comments=$(br --db /Users/example/Developer/omp-kit/.beads/beads.db --no-auto-import --no-auto-flush comments list ompkit-j1mql --json) && printf '%s\\n' \"$comments\" | jq -e 'any(.[]; (.text // \"\") | select(startswith(\"AC-EVIDENCE b: \")) | ltrimstr(\"AC-EVIDENCE b: \") | fromjson? | ((.source_sha | strings | test(\"^[0-9a-f]{40}$\")) and (.artifact | strings | length > 0) and .recent_23_min == \"protected\" and .idle_100_hr == \"removed_in_fixture\" and .any_age_exemption_mutant == \"failed\"))'` -> rc 0\n- [ ] [c] [after] Chief checkout-pass records show zero removals over the full post-fix 24 hours: `comments=$(br --db /Users/example/Developer/omp-kit/.beads/beads.db --no-auto-import --no-auto-flush comments list ompkit-j1mql --json) && printf '%s\\n' \"$comments\" | jq -e 'any(.[]; (.text // \"\") | select(startswith(\"AC-EVIDENCE c: \")) | ltrimstr(\"AC-EVIDENCE c: \") | fromjson? | ((.source_sha | strings | test(\"^[0-9a-f]{40}$\")) and (.artifact | strings | length > 0) and (.checkout_stamp_snapshot | strings | length > 0) and (.reaper_log | strings | length > 0) and .observed_hours >= 24 and .checkout_removals == 0 and .plan_only == true))'` -> rc 0",
+    "description": "Incident 2026-12-01 (Rose #57681/#57689/#57712; DarkGrove #57998): the chief's hourly checkout pass archived-and-removed ACTIVE pod checkouts aged 23-47 min, because clean patch-equivalent checkouts were exempt from the idle cutoff (ovnfs_reap_store.py:191) and the recheck read cwd, not live waves or leases. Fixes already pushed to ~/.claude main: f69cd35f (checkout pass preview-only; supersedes the chief's f7b6503d apply line) and b87d123f (clean patch-equivalent checkouts obey the 72 h idle cutoff; supersedes 2b880b92). Both commits wrongly carry `Bead: ompkit-w5hni` (TERNAUTOUPDATE1); this bead is their meaning-bound owner (Rose #58791). Pushed history is not rewritten. Independent checks already done: ReviewReapContain APPROVE (34+19 pass, --apply mutant fails); ReviewReapRecency APPROVE on the full tree (35+19 pass, any-age mutant fails only the 23-minute test); Rose #58653 approved the test change. Re-enabling checkout removal is out of scope: it needs live custody (waves, leases) bound first, under a separate decision.\n\npaths: skills/omp-kit-chief/scripts/ovnfs_reap_store.py, skills/omp-kit-chief/scripts/test_ovnfs_reap.py\n\nREBOX NOTE (2026-12-09): box [a] and [b] replay inside ~/.claude (cd /Users/example/.claude), where both files already exist; box [c] is an [after] observation. A conveyor run here would need the ~/.claude target rather than companion paths, so the boxes stay hand-replayed by a chief/lead owner until the conveyor supports a non-companion repo target.\n",
+    "id": "ompkit-j1mql",
+    "issue_type": "bug",
+    "labels": [
+      "conveyor",
+      "intake:obsolete-approved"
+    ],
+    "status": "open",
+    "title": "REAPACTIVE1: the chief's hourly checkout pass removed active pod checkouts; contain it to preview and make clean checkouts obey the idle cutoff"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "PATHS_NOT_CLOSED"
+    ]
+  }
+}

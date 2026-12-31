@@ -132,6 +132,7 @@ export async function makeHarness(opts: { mode?: IsolationMode; files?: Record<s
 		writeTrackerRegistry(dir);
 	};
 	registerTracker(repo);
+	if (opts.policy !== "gateless") writeFileSync(join(repo, ".beads", "policy.yaml"), readFileSync(join(import.meta.dir, "../../config/beads-policy.template.yaml"), "utf8"));
 
 	const mkBead = (bead: string, opts: { boxes?: string[]; paths?: string | null; live?: boolean; title?: string; assignee?: string | null; status?: string; plantParent?: string | null } = {}): void => {
 		registerTracker(repo, [bead]);

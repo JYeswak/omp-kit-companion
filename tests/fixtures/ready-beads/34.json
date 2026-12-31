@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] Evidence readback only \u2014 DCG rule-pack evidence distinguishes both original false refusals from their planted unsafe variants: `br show --db /Users/example/Developer/omp-kit/.beads/beads.db --no-auto-import --no-auto-flush --json ompkit-rc-epic-land-fix-release-dogfood-rz5.55.1 | jq -e 'any(.[0].comments[]?; (.author | type == \"string\" and length > 0) and (.text | fromjson? | select(.kind == \"dcg-owned-scratch-heredoc-replay\") | ((.rulepack_sha | (type == \"string\" and test(\"^[a-f0-9]{40}$\"))) and .rule_enabled == true and (.redirect_control_and_negatives_ref | (type == \"string\" and length > 0)) and (.heredoc_control_and_negatives_ref | (type == \"string\" and length > 0)) and (.corpus_replay_ref | (type == \"string\" and length > 0)))))'` -> rc 0",
+    "description": "Two repos, same day. (1) omp-test chief, repeatedly 2026-10-09: dcg blocks '>' redirects to a variable path even when the target is the agent's own owned scratch dir (var/agent-tmp/<label>.<pid>/ with .owner); agents switch to tee or the write tool. (2) cfsios director TopazRiver ~23:45Z: dcg refused a read-only tracker parse written as a JavaScript heredoc (rule heredoc.javascript:exec_sink.argv_unverified) before execution; the worker rewrote it as argv/in-memory. Neither command could mutate anything outside owned scratch. Each refusal costs a turn and teaches agents to route around the guard.\nPlan: COMPREHENSIVE_PLAN_FOR_OMP_KIT.md \u00a711 (ompkit-fp72.19.1.23)\n",
+    "id": "ompkit-rc-epic-land-fix-release-dogfood-rz5.55.1",
+    "issue_type": "bug",
+    "labels": [
+      "intake:upstream",
+      "kind:bug"
+    ],
+    "status": "open",
+    "title": "dcg refuses read-only agent work (dynamic-path redirect into own scratch; read-only heredoc parse), pushing agents into workarounds"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

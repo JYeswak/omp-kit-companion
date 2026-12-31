@@ -1,0 +1,22 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: a break-glass land whose commit carries `Bead: X` records one break-glass row for X and moves it to in_review, as today `bun test tests/cli/land-tracker-move.test.ts` -> rc 0\n- [ ] [b] [build] a land whose commit names its bead only as `Refs: X` (X a tracker id) records the row and moves X; a `Refs:` value that is not a tracker id records nothing for it `bun test tests/cli/land-tracker-move.test.ts -t 'Refs trailer'` -> rc 0\n- [ ] [c] [build] a land whose commit names no bead returns warning LAND_NO_BEAD_TRAILER naming the sha, and still publishes `bun test tests/cli/land-tracker-move.test.ts -t 'no bead trailer'` -> rc 0\n- [ ] [d] [build] planted: against the parent's src/land.ts the Refs-trailer case fails because no row is recorded `sh scripts/plant-parent.sh src/land.ts LAND_MODULE -- bun test tests/cli/land-tracker-move.test.ts -t 'Refs trailer'` -> rc 1",
+    "description": "WHAT: `omp-kit land` (break-glass: --exact-parent, --paths, --patch, outside PIPELINE_LAND_ENV) records a break-glass row in .git/omp-kit/break-glass.jsonl and moves the bead to in_review only for commits carrying a `Bead:` trailer (src/land.ts afterLand, landedBeads, ~3966-3990). A land whose commit names its bead only as `Refs: <bead>` (the CFS repo's convention; every CFS app commit on 2026-12-17) publishes with tracker.beads [] and no warning, so the land is invisible to the CEO tick's conveyor-coverage join and nothing tells the seat. Fix: read the bead ids from `Bead:` and, when there is none, from `Refs:` trailers whose value matches a tracker id in that repo; when neither names a bead, the land result carries a warning (code LAND_NO_BEAD_TRAILER, naming the sha) instead of silence. No change to what may land.\nWHY: J-2026-12-15-07 (every bypass counted against its pod) and J-2026-12-14-11 (a hard right move becomes a kit bead with the refusal text). Measured 2026-12-17 in clutterfreespaces.ios: eight no-CI lands (988fbaf0, acef027b, 05237167, bceb4950, f24bf33b, 62182b43, acca90a0, f9cdd395-via-gh) carry `Refs: cfs-...`; break-glass.jsonl has 0 rows for them (its last row is 2026-12-16T23:16:38 cfs-kvk4c.28); pr-ci.jsonl has each sha with bootstrap J-2026-12-14-13 but no bead. OrangeRiver Board #176534, CrimsonHorizon #176498.\nGOAL: every break-glass land is attributed to its bead in break-glass.jsonl, or the seat is told at land time that it is not.\nNATIVE: git interpret-trailers via `git log --format=%(trailers:key=...)`, as landedBeads already does.\nEXISTING: src/land.ts afterLand/landedBeads/appendBreakGlassRows; tests/cli/land-tracker-move.test.ts.\nDECISION: EXTEND landedBeads to fall back to Refs trailers that resolve to tracker ids, and add the warning; no new ledger.\nBEST: one source of attribution (the commit's trailers), checked against the tracker so a free-text Refs is never recorded as a bead.\n\npaths: src/land.ts, tests/cli/land-tracker-move.test.ts, changelog.d/<bead>.md\n\n## Steps to Reproduce\n1. In a repo with no hosted CI, commit with only `Refs: <bead>` and run `omp-kit land --exact-parent <sha> --allow-absent-pr-ci <id> --apply --yes --json`.\n2. Read .git/omp-kit/break-glass.jsonl and the land JSON's data.tracker.\n3. Observed: no row and no tracker block; expected: a row for the bead, or a warning that none was named.",
+    "id": "ompkit-fvtku",
+    "issue_type": "bug",
+    "labels": [
+      "conveyor",
+      "land",
+      "shipfast"
+    ],
+    "status": "open",
+    "title": "LANDBEADTRAILER1: a break-glass land whose commit says Refs: instead of Bead: records no break-glass row and warns no one"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "PATHS_NOT_CLOSED"
+    ]
+  }
+}

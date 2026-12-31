@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] a build started in a checkout created by ovnfs new is offloaded instead of falling back, and the reason is recorded; planted negative: a checkout path outside the canonical root still reports a local fallback naming the path, so the check cannot pass by ignoring the refusal. `rch diagnose bun run build` -> rc 0\n- [ ] [b] [build] the fix is one of the two named options and the other is refused or left untouched, with the guard still narrow; planted negative: widening the canonical root to / without a stated subtree makes the topology check refuse. `rch status --json` -> rc 0",
+    "description": "WHAT: Agent checkouts created by `ovnfs new` default to `/Users/example/checkouts`, which is outside RCH's canonical root `/Users/example/Developer`, so every build and test started in one of them is refused remote offload and runs locally on the Studio. Measured on 2026-12-17 from `rch status`: 8 local fallback builds on this host in the last 24 hours, every one of them for a path under `/Users/example/checkouts/`. Fix: either point the ovnfs checkout mount at `/Users/example/Developer/checkouts` (which already exists), or widen `[path_topology] canonical_root` / `RCH_CANONICAL_PROJECT_ROOT` to cover the checkout root, so the offload actually happens.\n\nWHY: The whole point of the Contabo workers is that the Studio stops doing the heavy lifting. Today it did the opposite: the Studio ran a 16-way TTS render to load average 140 on 32 cores, and in the same 24 hours 8 builds that should have been remote were executed locally because their cwd did not resolve under the canonical root. PeachLeopard's ruling of 2026-12-17 is that worker disk is not for non-build work, so the fix has to be on the routing side, not by buying more disk. This is also the reason the load advisory exists: at load1 >= 80 the heavy queue stops admitting work and every seat's push fails with exit 75.\n\nGOAL: A build or test started in any agent checkout is offloaded when a worker is healthy, and `rch status` reports zero local fallbacks attributable to a path outside the canonical root.\nNATIVE: `rch status` (reports the fallbacks), `rch diagnose` (explains a per-command decision), `ovnfs new --mount DIR` (chooses where checkouts live), `[path_topology] canonical_root` and `RCH_CANONICAL_PROJECT_ROOT` (the topology guard).\nEXISTING: `/Users/example/Developer/checkouts` already exists; `ovnfs` mount defaults to `/Users/example/checkouts` and can be overridden per invocation or in `~/.o2/ovnfs.yml`.\nDECISION: owner's choice between (a) moving the default checkout mount under the canonical root and (b) widening the canonical root to include the checkout mount. PeachLeopard said not to change the RCH config locally, so this bead records both and lets the RCH owner pick.\nBEST: (a), because it keeps the topology guard narrow and makes the checkout root a child of the project root by construction, rather than teaching the guard about a second tree.\n\nEVIDENCE (one exact line from `rch status`, 2026-12-17):\n8 local fallback build(s) on this host in the last 24h (4x project /Users/<redacted>/checkouts/w1-ompkit-lvg5x-build-5 is outside canonical root /Users/<redacted>/Developer (input resolves outside canonical root (input: /Users/<redacted>/checkouts/w1-ompkit-lvg5x-build-5, detail: resolved=/Users/<redacted>/checkouts/w1-ompkit-lvg5x-build-5 root=/Users/<redacted>/Developer))\n",
+    "id": "ompkit-8frt8",
+    "issue_type": "bug",
+    "labels": [
+      "area:release",
+      "release"
+    ],
+    "status": "open",
+    "title": "Agent checkouts sit outside the RCH canonical root, so every build in one runs locally"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

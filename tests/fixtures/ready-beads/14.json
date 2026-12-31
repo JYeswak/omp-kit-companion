@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: Preview writes zero; execution of its exact suggested command reaches the intended tracker and emits one impression: `bun test tests/cli/planlink-writer-place.test.ts -t '^control writer-place$'` -> rc 0\n- [ ] [a] [build] planted: Planted negative: Bind suggested command to wrong tracker; target readback does not find expected ID: `bun test tests/cli/planlink-writer-place.test.ts -t '^plant writer-place$'` -> rc 0",
+    "description": "Source item: planlink:writer-place (/Users/example/Developer/omp-kit-companion/docs/plans/planlink/PLAN_PLANLINK_v5.md:1596)\n\nWHAT:\n(a) Use one native transport and audit the concrete consumer-visible emitted command. Covers PL-01 PL-05 PL-06 F15 F16.\npaths: scripts/beads_place.py tests/cli/planlink-writer-place.test.ts changelog.d/\nplant-parent: scripts/beads_place.py main [a]\nGOAL: Use one native transport and audit the concrete consumer-visible emitted command.\nNATIVE: Non-author boundary recheck at scripts/beads_place.py:161 (source pin 10b1729cb7cd3b2bd90062d43918206d4f37808f).\nEXISTING: Extend the owner seam main at scripts/beads_place.py:161; bind original Astra and DeepSeek review evidence instead of author-generated expected output.\nDECISION: Keep all existing route flags and trusted inputs. Test using a fresh native tracker; no live execution, mailbox write or external issue mutation. The independent ID enumeration, not producer telemetry, is the oracle. TARGET: Each successful route returns a writer evidence receipt {v:1,route,trackerId,effectRepo,issueId,operationId,outcome:'created'|'reuse'|'restore'|'dry-run',at,releaseId:string|null}; use producer-events operationId, one exact native ID after readback, and no observation when a preview writes nothing. Only created enters adoption; retain noncreated receipts solely as provenance. Route names follow the item slug except writer-place = place-exec.\nBEST: Preview writes zero; execution of its exact suggested command reaches the intended tracker and emits one impression; witness the independently reviewed contrary result before any live effect.\nPitfalls: Synthetic cases only, exact parent, no empty selection or generic fallthrough, no live tracker writes from the acceptance harness.\n\nWHY:\nBind suggested command to wrong tracker; target readback does not find expected ID. This is the isolated fault a green test must rule out.\n\nNO-CLAIM:\nNo live conversion, approval, or authorization to use the resulting build outside the owning release guard.\n\nSource metadata:\nexisting: (new)\ndiscovered-from: (none)",
+    "id": "ompkit-chats8.45",
+    "issue_type": "task",
+    "labels": [
+      "mission:planlink"
+    ],
+    "status": "open",
+    "title": "Cover the place writer route"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "PATHS_NOT_CLOSED"
+    ]
+  }
+}

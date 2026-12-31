@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] a named verb pins an exact candidate sha from a checkout into the canonical repo under refs/review/<bead>/<sha12> and prints the ref, with a test\n- [ ] [b] [build] planted negative: a sha whose message does not name the bead is refused with a named reason, so a pin cannot bind the wrong bead",
+    "description": "WHAT: Every land needs the candidate pinned into the canonical repo; `omp-kit --help` has no verb for it, so the seat runs raw `git -C <canonical> fetch --no-tags <checkout> <sha>:refs/review/<bead>/<sha12>`.\nWHY: Measured 2026-12-17 more than a dozen times in this session across omp-kit-companion and skill-library-growth. Two hand-rolled consequences were already bugs: a typo in the ref name, and forgetting to pin at all (LAND_EXACT_PARENT_UNKNOWN).\nGOAL: Pinning a candidate is one named command that validates the sha, derives the ref name from the bead, and reports the full ref back.",
+    "id": "ompkit-ubnwd",
+    "issue_type": "task",
+    "labels": [
+      "conveyor",
+      "eco-E3"
+    ],
+    "status": "open",
+    "title": "PINREQ1: no verb pins a reviewed candidate from an ovnfs checkout into the canonical repo's refs/review"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

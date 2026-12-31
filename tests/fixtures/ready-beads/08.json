@@ -1,0 +1,19 @@
+{
+  "bead": {
+    "acceptance_criteria": "bun scripts/affected-tests.ts --root . --changed-file package.json returns a stable set (today 14 of 622). Change only 'version' and 'omp.version' and assert the selected set is identical. Change 'exports' or 'dependencies' in a scratch checkout and assert every importer of that entry appears. Planted negative: change 'type' module->commonjs (or an exports subpath) and confirm the file that would normally be carried runs (it is in the closure of a changed specifier). Existing tests/cli/affected-tests.test.ts assertions stay as-is.",
+    "description": "AFFECTEDSCOPE1: C69 is REFUTED: the live selector already scopes a version bump. bun scripts/affected-tests.ts --root . --changed-file package.json selects 14 of 622; wave 1's 518/518 came from a hand-written resolver treating package.json as a global seed, and the held FILEREUSE patch no longer applies. Residual value is proving the shipped scope is honest. C69.\n\nSource: ecosystem simplification review 2026-12-12 (chief PeachLeopard). Claim C69: wave-1 /Users/example/.local/state/omp-kit/chief/research/wave1/claims.json; adversarial verdict /Users/example/.local/state/omp-kit/chief/research/wave2/C69.md; report /Users/example/.local/state/omp-kit/chief/research/wave2/final.md.\n\nDO NOT: Do not revive the held FILEREUSE patch or treat package.json as a global seed. Do not weaken affected-tests.test.ts.",
+    "id": "ompkit-6ripe",
+    "issue_type": "task",
+    "labels": [
+      "simplify-2026-12-12"
+    ],
+    "status": "open",
+    "title": "AFFECTEDSCOPE1: Prove affected-tests.ts scopes a package.json version-only edit to ~14 tests"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

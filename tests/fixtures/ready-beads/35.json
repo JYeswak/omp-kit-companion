@@ -1,0 +1,16 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [x] [a] [build] control: the reaper exits at REAPER_MAX_S=2 with stdin held open; a forked child that resets lets it exit promptly at REAPER_MAX_S=600. `python3 tests/scripts/pysafe_test.py ReaperResetTest` -> OK\n- [ ] [b] [build] planted: with the reset disabled the registry pipe stays open and the fork-child test reddens. `PLANT_REAPER_RESET_NOOP=1 python3 tests/scripts/pysafe_test.py ReaperResetTest` -> 1 fail\n",
+    "description": "WHAT: pysafe gains reaper_child_reset() (a fork child closes the inherited registry pipe) and REAPER_MAX_S (the reaper stops and sweeps on its own bound); release-verdict-start.py calls the reset in its detached child.\nWHY: a fork-without-exec child holds the reaper's pipe open, so the reaper never sees EOF and never sweeps; measured tonight, seven leaked release-verdict-start workers, one six hours old holding the remote-verdict lane, and a stalled caller sampled in __select whose only child was the reaper.\nGOAL: a leaked registry fd costs a bounded process, never a stranded reaper or a blocked caller; a fork child releases the pipe immediately.\nNON-GOAL: this does not fix the red release-verdict-batch midpoint case; that was re-tested with and without these changes and still fails, so its cause is elsewhere and remains open.\nNATIVE: one close + one alarm; both in the module that owns the pipe.\nEXISTING: GROUPREAP1 reaper design; PARENTRACE1 lazy start.\nDECISION: EXTEND pysafe with the reset + bound and wire the only bare fork site.\nBEST: the honest claim is 'leaks are bounded', not 'the flake is fixed'.\n\nPATHS: scripts/pysafe.py, scripts/release-verdict-start.py, tests/scripts/pysafe_test.py\n",
+    "id": "ompkit-ryzi3",
+    "issue_type": "bug",
+    "labels": [
+      "conveyor"
+    ],
+    "status": "open",
+    "title": "REAPERRESET1: bound the reaper and reset it in a forked child"
+  },
+  "expected": {
+    "codes": []
+  }
+}

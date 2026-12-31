@@ -1,0 +1,23 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: exact matching complete CI success stays usable when an unrelated cache row is stale; selected stale/missing and selected terminal failure preserve typed nonzero envelopes: `bun test tests/cli/ci-wait.test.ts` -> rc 0\n- [ ] [b] [build] planted: consumer that exits on nonzero without preserving JSON fails the selected stale/failure envelope assertions: `CI_WAIT_PLANT=drop-envelope bun test tests/cli/ci-wait.test.ts` -> rc 1",
+    "description": "WHAT: adopt the existing exact-repo/sha/workflow native CI wait path in release-operator guidance and preserve its complete typed JSON even on nonzero return. Unrelated stale repo rows do not decide the selected CI run. For selected cache missing/stale or no matching run, report the actual typed unavailable reason and do not authorize release. No raw GitHub polling fallback or gate weakening.\nWHY: v0.2.181 5e290386 local-cache watcher bg_629 finished at 273.12 seconds; its result=$(omp-kit ci status --json) || exit wrapper discarded the nonzero envelope. The native command deliberately returns 3 for global unavailable and presents typed data (src/cli.ts:5127-5156); the discarded actual root condition is unknown, not evidence of invalid JSON. The exact hosted CI later passed (48838199188; rdt1b comment #33773). ci wait already exists; do not build a second wait API. Distinct from CIOK1 all-stale overall wording and CIGATE1 release authority.\npaths: docs/guides/release.md, tests/cli/ci-wait.test.ts, changelog.d/ci-exact-status-evidence.md",
+    "id": "ompkit-ci-exact-status-evidence-qa9y4",
+    "issue_type": "bug",
+    "labels": [
+      "ci",
+      "kind:fix",
+      "observability",
+      "release"
+    ],
+    "status": "open",
+    "title": "GH2CIEXACT1: preserve typed local CI verdicts in release waits"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "PATHS_NOT_CLOSED"
+    ]
+  }
+}

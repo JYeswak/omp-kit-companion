@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: Repeated official use returns the first exact path while retaining user edits; a new-plan specimen contains all J-32 sections; TARGET: `bun test tests/cli/planlink-start-command.test.ts -t '^control start-command$'` -> rc 0\n- [ ] [a] [build] planted: Planted negative: Allow an overwrite of a previously edited stub; content digest changes on repeat: `bun test tests/cli/planlink-start-command.test.ts -t '^plant start-command$'` -> rc 0",
+    "description": "Source item: planlink:start-command (/Users/example/Developer/omp-kit-companion/docs/plans/planlink/PLAN_PLANLINK_v5.md:844)\n\nWHAT:\n(a) Create exactly one deterministic pending stub for an existing plan or one complete unregistered draft for a new plan. Covers PL-09 F09 F10.\npaths: src/planning-start.ts tests/cli/planlink-start-command.test.ts changelog.d/\nplant-parent: src/commands.ts planning [a]\nGOAL: Create exactly one deterministic pending stub for an existing plan or one complete unregistered draft for a new plan.\nNATIVE: Non-author boundary recheck at src/commands.ts:9 (source pin 10b1729cb7cd3b2bd90062d43918206d4f37808f).\nEXISTING: Extend the owner seam planning at src/commands.ts:9; bind original Astra and DeepSeek review evidence instead of author-generated expected output.\nDECISION: Print exact current-issue next actions from draft through reviewed current slice and Link; robots never wait on input. Preserve missing content as unqualified. Use native atomic file creation and separately record first durable file.\nBEST: Repeated official use returns the first exact path while retaining user edits; a new-plan specimen contains all J-32 sections; witness the independently reviewed contrary result before any live effect.\nPitfalls: Synthetic cases only, exact parent, no empty selection or generic fallthrough, no live tracker writes from the acceptance harness.\n\nWHY:\nAllow an overwrite of a previously edited stub; content digest changes on repeat. This is the isolated fault a green test must rule out.\n\nNO-CLAIM:\nNo live conversion, approval, or authorization to use the resulting build outside the owning release guard.\n\nSource metadata:\nexisting: (new)\ndiscovered-from: (none)",
+    "id": "ompkit-chats8.17",
+    "issue_type": "task",
+    "labels": [
+      "mission:planlink"
+    ],
+    "status": "open",
+    "title": "W1: start one draft without overwriting an existing plan"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "PATHS_NOT_CLOSED"
+    ]
+  }
+}

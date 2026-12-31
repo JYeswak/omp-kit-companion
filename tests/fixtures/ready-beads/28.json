@@ -1,0 +1,20 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] control: Target casebook suite and exact minimal-mutation inventory: `bun test tests/pipeline/service-startup.test.ts -t '^conveyor service_job '` -> 3 pass\n- [ ] [a] [build] planted: Planted negative: P_H24 named behavioral assertion: `sh scripts/plant-parent.sh src/service.ts CONVEYOR_PARENT_MODULE -- bun test tests/pipeline/service-startup.test.ts -t '^conveyor service_job P_H24$'` -> rc 1 and prints not ok P_H24\n- [ ] [a] [build] control: Scoped staged module headroom specimen: `bun test tests/pipeline/service-startup.test.ts -t '^module ceiling service_job$'` -> 1 pass",
+    "description": "Source item: conveyor:service-job (/Users/example/Developer/omp-kit-companion/docs/plans/conveyor/PLAN_CONVEYOR_v6.md:2080)\n\nWHAT:\n(a) Render and start only the existing locked job entry, with explicit preview, cap 1, verified host, old-writer drain, actor-independent route and immutable cohort pin. Fixture qualification precedes signed installed canary.\npaths: src/service.ts tests/pipeline/service-startup.test.ts\nplant-parent: src/service.ts installService [a]\n\nWHY:\nOracle ORACLES_CONVEYOR_v6.md; TARGET: section service-job \u2014 P-H24, P-D14.\nTARGET: Use the named casebook section. One selected parent branch, plus every independent minimal named mutant and neighboring control on the real candidate.\nTARGET: For staged code ceilings compare immediate parent with candidate; Q5 measured src/service.ts=2018. Net zero is permitted. Record bytes and longest line, with no statement packing. Use the real staged rule only for code extensions.\n\nNO-CLAIM:\nNot live enrollment, product shipping, a role approval or authority to mutate external state. Only the named control and mutation result at this seam.\n\nSource metadata:\nexisting: (new)\ndiscovered-from: P-H24, P-D14\nrelates: ompkit-fzkta",
+    "id": "ompkit-lvx48z.65",
+    "issue_type": "task",
+    "labels": [
+      "conveyor",
+      "mission:conveyor"
+    ],
+    "status": "open",
+    "title": "C12 use existing locked signed service entry"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}

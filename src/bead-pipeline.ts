@@ -30,6 +30,8 @@ import type { DerivedPath, PathDerivation } from "./admit-derive.ts";
 export { acceptanceDerivation, acceptanceFilesAtParent, acceptanceNamedPaths, acceptanceObjectsAtParent, acceptancePathsUncovered, acceptanceScratchPaths, acceptanceUncoveredAtParent, censusNoPathsAcceptance, declaredCovers, fragmentPathFor, parseDeclaredPaths } from "./admit-derive.ts";
 export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
+import { acceptanceProblems, HOUSE_ROLE_WORD, isTestPath } from "./acceptance-grammar.ts";
+export { isTestPath };
 import { readTrackerStreak, renderStats, type StreakSummary } from "./pipeline-stats.ts";
 export { renderStats, STREAK_MILESTONES } from "./pipeline-stats.ts";
 export type { StatsRow } from "./pipeline-stats.ts";
@@ -2326,21 +2328,9 @@ export async function fragmentRequired(ledger: PipelineLedger, env: Env, timeout
 }
 /** A change under these roots ships, so the land's notes gate wants its release-note fragment (scripts/release-notes.ts SHIPPED_PATH). */
 const SHIPPED_PATH = /^(?:src|rules|scripts|extensions|installer)\//;
-/** A test root: everything beneath one (tests, fixtures, data) is test material. */
-const TEST_ROOT = /^(?:tests?|spec|__tests__|Tests)\//;
-/** A test file anywhere in the tree: *.test.*, *.spec.*, *_test.*, *Tests.*. */
-const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.).|^test_.+\.py$/;
 /** Roots that never ship as product code: documentation, fleet rules, skills, the case corpus and release notes. */
 const NON_PRODUCT_ROOT = /^(?:docs|rules-fleet|skills|cases|changelog\.d)\//;
-/**
- * Whether a repo-relative path is a test or test data, in any layout: under a test root (`test/`, `tests/`, `spec/`,
- * `__tests__/`, `Tests/`, which also holds its fixtures), or a file named `*.test.*`, `*.spec.*`, `*_test.*`, `*Tests.*` or
- * `test_*.py` (co-located tests such as `extensions/x.test.ts`, `Tests/XTests.swift` or `pkg/test_daily.py`). The red-green proof overlays
- * exactly the paths this accepts onto the parent, and a candidate needs one of them.
- */
-export function isTestPath(path: string): boolean {
-	return TEST_ROOT.test(path) || TEST_BASENAME.test(path.slice(path.lastIndexOf("/") + 1));
-}
+/** The TESTPATH1 test classifier is imported from acceptance-grammar.ts (one copy). */
 
 /**
  * Whether every changed path is test material or documentation-class (root README.md, docs/, rules-fleet/, skills/,
@@ -2947,7 +2937,8 @@ export function admissibility(fields: BeadFields): LegacyAdmission;
 export function admissibility(fields: BeadFields, preview: PreviewContext): PreviewDecision;
 export function admissibility(fields: BeadFields, preview?: PreviewContext): LegacyAdmission | PreviewDecision {
 	let control: SpecIssue | null = null;
-	if (!fields.acceptance.boxes.some((box) => box.role === "control")) {
+	const roleWord = (box: { role?: string; body?: string }, role: "control" | "planted"): boolean => box.role === role || (typeof box.body === "string" && HOUSE_ROLE_WORD.exec(box.body)?.[1]?.toLowerCase() === role);
+	if (!fields.acceptance.boxes.some((box) => roleWord(box, "control"))) {
 		const corrected = admissionCorrection(fields.acceptance.boxes, "no control box");
 		control = { code: "CONTROL_MISSING", field: "control", detail: "no control box: write `control:` as the leading word of one acceptance box (it is judged by its stated rc)"
 			+ (corrected === null ? "" : `; corrected shape: ${corrected}`) };
@@ -6401,17 +6392,20 @@ async function runCheck(request: ParsedCommand): Promise<CliOk> {
 		const fields = await readBeadFields(env, input.bead, timeoutS, input.repo, true);
 		const paths = csvFlag(request, "--paths");
 		if (paths.length > 0) fields.paths = paths;
-		if (input.parent === "") return reply(admissibility(fields, input));
+		const filing = acceptanceProblems({ id: input.bead, description: fields.sizing.description, acceptanceCriteria: fields.sizing.acceptanceText, fields, repo: input.repo });
+		const decided = (verdict: PreviewDecision): CliOk => filing.length === 0 ? reply(verdict) : reply(previewRefusal([...filing, ...(verdict.ok ? [] : verdict.issues.filter((issue) => !filing.some((problem) => problem.code === issue.code)))], input));
+		if (filing.some((problem) => problem.code === "ACCEPTANCE_IN_DESCRIPTION")) return reply(previewRefusal(filing, input));
+		if (input.parent === "") return decided(admissibility(fields, input));
 		if (fields.paths.length === 0) {
 			const derivation = await acceptanceDerivation(env, input.repo, fields.acceptance.boxes, input.parent, timeoutS);
 			fields.derivation = derivation;
 			const problem = derivationRefusal(fields.paths, derivation);
-			if (problem !== null) return reply(previewRefusal([{ code: "OWNED_PATHS", field: "paths", detail: problem }], input));
+			if (problem !== null) return decided(previewRefusal([{ code: "OWNED_PATHS", field: "paths", detail: problem }], input));
 			fields.paths = derivation.paths;
 		}
 		fields.newPaths = await acceptanceUncoveredAtParent(env, input.repo, input.bead, fields.paths, fields.acceptance.boxes, input.parent, timeoutS);
 		fields.plantParentProblem = await plantedParentProblemAtParent(env, input.repo, fields.plantParentDecl, fields.acceptance.boxes, input.parent, timeoutS);
-		return reply(admissibility(fields, { ...input, packets: packetProbes({ ...input, paths: fields.paths }, fields.acceptance, input.resultDir) }));
+		return decided(admissibility(fields, { ...input, packets: packetProbes({ ...input, paths: fields.paths }, fields.acceptance, input.resultDir) }));
 	} catch (error) {
 		if (error instanceof PipelineRefusal) return reply(previewRefusal([{ code: error.code, field: "bead", detail: error.message }], input));
 		throw error;

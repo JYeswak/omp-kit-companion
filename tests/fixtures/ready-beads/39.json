@@ -1,0 +1,22 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [build] The dated baseline for the original study is available in the owning source export: `test -s docs/evidence/ci-doctrine-20261019/baseline-ours.md` -> rc 0\n- [ ] [b] [live] The reviewer identifies the rerunnable baseline and the pinned comparative doctrine study: `br --no-auto-import --no-auto-flush --db /Users/example/Developer/omp-kit/.beads/beads.db comments list ompkit-v66l.27 --json | jq -e '[.[] | (.text | fromjson?)] | any(.[]; .kind == \"CIDOCTRINE1_STUDY\" and ((.baseline_sha | type == \"string\" and test(\"^[0-9a-f]{40}$\")) and (.baseline_path | type == \"string\" and length > 0) and (.baseline_commands | length > 0) and (.predeclared_targets | type == \"object\" and has(\"ci_wall_p50\") and has(\"macos_minutes_per_push\") and has(\"queue_p90\") and has(\"success_percent\") and has(\"push_to_release\") and has(\"release_to_installed\") and has(\"top_sinks\")) and (.repo_reviews | length >= 10 and (map(.repo) | unique | length) >= 10 and all(.[]; (.citation | type == \"string\" and length > 0) and (.run_stats_ref | type == \"string\" and length > 0) and (.verdicts_ref | type == \"string\" and length > 0)))))'` -> rc 0\n- [ ] [c] [live] At least three independently measured ADOPT delivery children are closed: `set -e; ids=$(br --no-auto-import --no-auto-flush --db /Users/example/Developer/omp-kit/.beads/beads.db comments list ompkit-v66l.27 --json | jq -er '[.[] | (.text | fromjson?) | select(.kind == \"CIDOCTRINE1_ADOPTIONS\")] | last | .adoptions | select(length >= 3 and (map(.id) | unique | length) == length and all(.[]; (.id | test(\"^ompkit-[a-z0-9.-]+$\")) and (.landed_sha | type == \"string\" and test(\"^[0-9a-f]{40}$\")) and (.before_ref | type == \"string\" and length > 0) and (.after_ref | type == \"string\" and length > 0) and (.success_before | type == \"number\") and (.success_after | type == \"number\") and .success_after >= .success_before)) | map(.id) | join(\" \")'); [ -n \"$ids\" ]; br --no-auto-import --no-auto-flush --db /Users/example/Developer/omp-kit/.beads/beads.db show ompkit-v66l.27 --json | jq -e --arg ids \"$ids\" 'length == 1 and (($ids | split(\" \")) - [.[0].dependents[] | select(.dependency_type == \"parent-child\" and .status == \"closed\") | .id] | length == 0)'` -> rc 0",
+    "description": "WHAT: companion CI and the release pipeline (ci.yml, release train, qualify, signing, local pre-push gates) were designed from first principles, without studying the Dicklesworthstone CI corpus that the rest of our stack comes from. Tonight's symptoms: CI runs queue 3-4 deep on macOS runners; the release train cancels superseded runs and publishes about every 40 min; package-release tests ran into bun's 5 s timeout under load; notes, README-size and stale-worktree gates refused pushes after the commit was made; the updater stranded PENDING on 4 of 4 releases. Joshua J-2026-10-18-22 (verbatim): 'why aren't we studying the ci processes in the dicklesworthstone repos and using it as guidance on making ours fast, reliable, and as automated as possible'. METHOD: the upstream-doctrine-mining skill (read, don't infer; measured run stats; ADOPT/ADAPT/ALREADY-HAVE/NOT-APPLICABLE verdicts with file:line), Gate 0 baseline of our own pipeline first. Study agents running 2026-10-19 02:00Z: CIStudyRust, CIStudyRelease, CIBaseline.\nPlan: COMPREHENSIVE_PLAN_FOR_OMP_KIT.md \u00a711 W7 + \u00a77.5 (ompkit-v66l)",
+    "id": "ompkit-v66l.27",
+    "issue_type": "epic",
+    "labels": [
+      "ci",
+      "kit",
+      "release"
+    ],
+    "status": "open",
+    "title": "CIDOCTRINE1: make companion CI fast, reliable and automated from measured Dicklesworthstone CI doctrine (J-2026-10-18-22)"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING",
+      "LIVE_ARGV"
+    ]
+  }
+}

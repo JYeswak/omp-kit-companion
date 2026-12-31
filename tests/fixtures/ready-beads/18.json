@@ -1,0 +1,19 @@
+{
+  "bead": {
+    "acceptance_criteria": "- [ ] [a] [test] in an omp build with the upstream change, a subagent whose declared model's credentials fail does not start on the parent model: it is refused with a named error, or starts only with resolvedModelIsFallback:true recorded in its session's first model_change record; control: a reachable declared model starts and records that model `bun test <upstream test file for the executor fallback>` -> rc 0",
+    "description": "WHAT: upstream oh-my-pi. The native executor's resolveModelOverrideWithAuthFallback (source /Users/example/.local/opt/omp-kit/omp-src/18.16.0/node_modules/@oh-my-pi/pi-coding-agent/src, found by SimAM1 2026-11-05) can substitute the parent model for a declared subagent model when credentials fail after the kit's preflight. AGENTMODEL1 (ompkit-xa5s.45, landed 5ccd65f12c) refuses Opus-class resolution at the task tool_call and at before_subagent_spawn, but cannot see a substitution made later inside core. WHY: box [a] of xa5s.45; the 2026-10-24 measurement found 294/307 subagents silently on the parent's Opus. Needs an upstream change: refuse, or require an explicit recorded fallback surfaced as resolvedModelIsFallback:true before the child starts.",
+    "id": "ompkit-fp72.120.16.294",
+    "issue_type": "task",
+    "labels": [
+      "intake:upstream"
+    ],
+    "status": "open",
+    "title": "AUTHFALLBACK1: omp core can replace a declared subagent model with the parent after a credential failure, silently"
+  },
+  "expected": {
+    "codes": [
+      "CONTROL_MISSING",
+      "PLANT_MISSING"
+    ]
+  }
+}
