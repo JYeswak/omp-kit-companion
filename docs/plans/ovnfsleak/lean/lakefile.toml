@@ -1,0 +1,10 @@
+name = "ovnfs_lifecycle"
+version = "0.1.0"
+defaultTargets = ["OvnfsLifecycle", "ovnfs-model"]
+
+[[lean_lib]]
+name = "OvnfsLifecycle"
+
+[[lean_exe]]
+name = "ovnfs-model"
+root = "Main"
