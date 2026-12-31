@@ -325,14 +325,16 @@ export function launchdLoaded(print: LaunchctlPrint): boolean | null {
 	return print.query_ok === false ? null : print.loaded;
 }
 
+/** A loaded job whose launchd state is a spawn flood: the observed stale-launcher crash loop. */
+export function launchdCrashLooping(print: LaunchctlPrint): boolean { return (print.runs ?? 0) > 100 && (print.state ?? "") === "spawn scheduled"; }
+
+/** Reload an already-loaded job only when launcher bytes changed or launchd is crash-looping. */
+export function launchdReloadRequired(launcherChanged: boolean, print: LaunchctlPrint): boolean { return launcherChanged || launchdCrashLooping(print); }
+
 const LABEL_PATTERN = /^[A-Za-z0-9._-]+$/;
 
 function servicePath(home: string): string {
-	const userBins = [
-		resolve(home, ".local", "bin"),
-		resolve(home, ".bun", "bin"),
-		resolve(home, ".cargo", "bin"),
-	];
+	const userBins = [resolve(home, ".local", "bin"), resolve(home, ".bun", "bin"), resolve(home, ".cargo", "bin")];
 	return [...userBins, "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"].join(":");
 }
 
@@ -1254,7 +1256,7 @@ export function checkService(input: DoctorInput): ServiceCheck[] {
 	} else {
 		checks.push({ id: "last-exit", status: "PASS", message: `Last exit code ${input.print.lastExit ?? "unknown (never ran)"}`, remediation: "None." });
 	}
-	if ((input.print.runs ?? 0) > 100 && (input.print.state ?? "") === "spawn scheduled") {
+	if (launchdCrashLooping(input.print)) {
 		checks.push({ id: "crash-loop", status: "FAIL", message: `state = spawn scheduled with ${input.print.runs} runs: crash loop`, remediation: `Run omp-kit service logs ${input.job.name} --errors, fix the cause, then reinstall the job.` });
 	} else {
 		checks.push({ id: "crash-loop", status: "PASS", message: `No crash loop (${input.print.runs ?? 0} runs)`, remediation: "None." });
@@ -1612,15 +1614,13 @@ export function ensureLogDir(home: string, jobName: string): void {
 }
 
 export function installService(home: string, job: ServiceJobDef, launcher: string, watchPath: string | null,
-	installed: InstalledPlist | null, print: LaunchctlPrint, run: ServiceRunner, replace = false, preserveDisabled = false): LifecycleResult {
+	installed: InstalledPlist | null, print: LaunchctlPrint, run: ServiceRunner, replace = false, preserveDisabled = false, forceReload = false): LifecycleResult {
 	const dest = plistPath(home, job.label);
 	const loaded = launchdLoaded(print);
 	if (loaded && print.path !== dest && !replace) {
 		// An isolated HOME does not isolate the per-uid launchd domain: replacing a label
 		// loaded from anywhere else would silently take over (or shadow) a foreign job.
-		return { ok: false, changed: false, backup: null,
-			detail: `Label ${job.label} is already loaded from ${print.path ?? "an unknown plist"}, not ${dest}. Re-run with --replace to take it over (a backup is kept).`,
-			error: "LABEL_LOADED_ELSEWHERE" };
+		return { ok: false, changed: false, backup: null, detail: `Label ${job.label} is already loaded from ${print.path ?? "an unknown plist"}, not ${dest}. Re-run with --replace to take it over (a backup is kept).`, error: "LABEL_LOADED_ELSEWHERE" };
 	}
 	if (loaded === null) return { ok: false, changed: false, backup: null,
 		detail: `Cannot inspect registration for ${job.label}.`, error: "SERVICE_QUERY_FAILED" };
@@ -1640,7 +1640,7 @@ export function installService(home: string, job: ServiceJobDef, launcher: strin
 		return { ok: false, changed: false, backup: null, detail: `Cannot prepare private service TMPDIR: ${detail}`, error: "TMPDIR_SETUP_FAILED" };
 	}
 	const plan = planInstall(home, job, launcher, watchPath, installed);
-	if (plan.alreadyInstalled && loaded && print.path === dest) {
+	if (plan.alreadyInstalled && loaded && print.path === dest && !forceReload) {
 		return { ok: true, changed: false, backup: null, detail: "Identical bytes and loaded; no-op." };
 	}
 	if (plan.backup && installed) {
@@ -1763,9 +1763,7 @@ export function installServiceDisabled(home: string, job: ServiceJobDef, launche
 	if (loaded && print.path !== dest && !replace) {
 		// An isolated HOME does not isolate the per-uid launchd domain: replacing a label
 		// loaded from anywhere else would silently take over (or shadow) a foreign job.
-		return { ok: false, changed: false, backup: null,
-			detail: `Label ${job.label} is already loaded from ${print.path ?? "an unknown plist"}, not ${dest}. Re-run with --replace to take it over (a backup is kept).`,
-			error: "LABEL_LOADED_ELSEWHERE" };
+		return { ok: false, changed: false, backup: null, detail: `Label ${job.label} is already loaded from ${print.path ?? "an unknown plist"}, not ${dest}. Re-run with --replace to take it over (a backup is kept).`, error: "LABEL_LOADED_ELSEWHERE" };
 	}
 	if (loaded === null) return { ok: false, changed: false, backup: null,
 		detail: `Cannot inspect registration for ${job.label}.`, error: "SERVICE_QUERY_FAILED" };

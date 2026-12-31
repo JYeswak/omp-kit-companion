@@ -1,0 +1,19 @@
+{
+  "claim": "Auto-update admission allows a release candidate exactly when all six policy facts hold, and each single false fact refuses with its named reason",
+  "source": "src/kit-auto-update-gate.ts",
+  "theorems": [
+    "Rule.allow_iff_all_true",
+    "Rule.tag_mismatch_refuses",
+    "Rule.version_not_newer_refuses",
+    "Rule.platform_unsupported_refuses",
+    "Rule.tuple_unverified_refuses",
+    "Rule.attestation_missing_refuses",
+    "Rule.different_directory_refuses"
+  ],
+  "run": ["python3", "-B", "{here}/driver.py"],
+  "plants": [
+    ["Rule.lean", "!f.sameDirectory", "false"],
+    ["src/kit-auto-update-gate.ts", "\"attestationBundleRegular\", \"sameDirectory\",", "\"attestationBundleRegular\","],
+    ["src/kit-auto-update-gate.ts", "AUTO_UPDATE_TAG_MISMATCH", "AUTO_UPDATE_TAG_WRONG"]
+  ]
+}

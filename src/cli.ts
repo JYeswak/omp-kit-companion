@@ -95,7 +95,7 @@ import { CACHE_NAME, STALE_AFTER_MS, readCacheFile, readStatus, waitForCi } from
 import { runCiPollerServiceJob } from "./main-red.ts";
 import { dispatchServiceTick } from "./service-run.ts";
 import { ExternalLiveInputError, runExternalLive, type ExternalLiveInput } from "./external-live.ts";
-import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
+import { KNOWN_JOBS, CC_SERVICE_ADAPTER, checkService, checkServiceLinux, defaultRunner, executableFile, installService, installServiceDisabled, installSystemd, installSystemdDisabled, jobReceiptPath, launchdReloadRequired, lockedJobCapMs, notifyJobFailure, oversizedOwnLogs, planInstall, plistPath, queryPrint, readInstalledPlist, renderLaunchdPlist, renderSystemdUnits, resolveFleetAdapter, resolveWatchTarget, runLoadWatch, serviceLabel, stableLauncher, serviceHome, superviseScratchJob, systemctlState, systemdTimer, uninstallService, uninstallSystemd, type ServiceCheck, type ServiceJobDef } from "./service.ts";
 import { ccServiceCommand, daemonLiveness, fleetFlushLogPath, fleetWatchConfigPath, jobCodePrefix, launchdLoaded, resolveOperatorCommand, type OperatorCommand, type ServiceProgram } from "./service.ts";
 import { ccStateDir, scratchRetentionRoot, scratchRetentionWrites } from "./service.ts";
 import { retainOmpSessions } from "./session-retain.ts";
@@ -3528,13 +3528,14 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 	};
 	// STABLETCC1: what a rendered job runs. macOS: the service launcher at one path that survives releases (src/service-launcher.ts);
 	// elsewhere the stable CLI path, whose symlink chain is fine because only macOS keys consent by path.
+	let serviceLauncherChanged = false;
 	const programFor = (make = false): string => {
 		const stable = stableLauncher(home);
 		if (linux) return stable;
 		const prefix = installPrefix(home);
 		const service = serviceLauncherPath(prefix);
 		if (make) {
-			try { ensureServiceLauncher(prefix); return service; } catch { return stable; }
+			try { serviceLauncherChanged = ensureServiceLauncher(prefix).changed; return service; } catch { return stable; }
 		}
 		if (executableFile(service)) return service;
 		try { realpathSync(join(prefix, "bin", "omp-kit")); return service; } catch { return stable; }
@@ -3588,17 +3589,13 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		// STABLETCC1: the CLI must exist at the stable path; on macOS the rendered program is the service launcher, a copy of the
 		// active release made here (an apply) so the job never names a per-release path. A plan or dry run only names it.
 		if (!executableFile(stableLauncher(home))) {
-			return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
-				errors: [{ code: "LAUNCHER_UNAVAILABLE", message: `Stable launcher ${stableLauncher(home)} is missing or not executable`,
-					remediation: "Install the kit at the stable path first; no service was changed." }], verification: "UNVERIFIED" };
+			return { code: 3, data: { overall: "UNAVAILABLE", job: job.name }, errors: [{ code: "LAUNCHER_UNAVAILABLE", message: `Stable launcher ${stableLauncher(home)} is missing or not executable`, remediation: "Install the kit at the stable path first; no service was changed." }], verification: "UNVERIFIED" };
 		}
 		// An apply makes the launcher copy; a host with no active release to copy from (a hand-placed CLI, a source run) keeps the stable
 		// CLI path, which was the behavior before the launcher and is reported in `program`. An install is never refused for want of it.
 		if (!linux && !dry && !wantPlan) launcher = programFor(true);
 		if (job.kind === "watch" && !watch) {
-			return { code: 3, data: { overall: "UNAVAILABLE", job: job.name },
-				errors: [{ code: "WATCH_TARGET_UNAVAILABLE", message: "OMP package is not resolvable, so there is nothing for the watcher to watch",
-					remediation: "Install OMP, then reinstall the job; no service was changed." }], verification: "UNVERIFIED" };
+			return { code: 3, data: { overall: "UNAVAILABLE", job: job.name }, errors: [{ code: "WATCH_TARGET_UNAVAILABLE", message: "OMP package is not resolvable, so there is nothing for the watcher to watch", remediation: "Install OMP, then reinstall the job; no service was changed." }], verification: "UNVERIFIED" };
 		}
 		if (platform === "linux") {
 			const units = renderSystemdUnits(home, job, launcher, watch);
@@ -3622,12 +3619,12 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 		// PIPELINE1: installDisabled jobs are written with <key>Disabled</key>, launchctl disable runs,
 		// and the job is never bootstrapped or enabled. Enable stays a separate operator act.
+		const print = queryPrint(job.label);
 		const result = job.installDisabled === true
-			? installServiceDisabled(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner, request.flags.has("--replace"))
-			: installService(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner,
-				request.flags.has("--replace"), request.flags.has("--preserve-disabled"));
-		return { code: result.ok ? 0 : 1, data: { overall: result.ok ? (result.changed ? "CHANGED" : "OK") : "FINDINGS", job: job.name, label: job.label, program: launcher, ...result }, verification: "UNVERIFIED",
-			errors: result.ok ? [] : [{ code: result.error ?? "INSTALL_FAILED", message: result.detail, remediation: "Check launchctl output and rerun; a backup was kept when a plist was replaced." }] };
+			? installServiceDisabled(home, job, launcher, watch, installed, print, defaultRunner, request.flags.has("--replace"))
+			: installService(home, job, launcher, watch, installed, print, defaultRunner,
+				request.flags.has("--replace"), request.flags.has("--preserve-disabled"), launchdReloadRequired(serviceLauncherChanged, print));
+		return { code: result.ok ? 0 : 1, data: { overall: result.ok ? (result.changed ? "CHANGED" : "OK") : "FINDINGS", job: job.name, label: job.label, program: launcher, ...result }, verification: "UNVERIFIED", errors: result.ok ? [] : [{ code: result.error ?? "INSTALL_FAILED", message: result.detail, remediation: "Check launchctl output and rerun; a backup was kept when a plist was replaced." }] };
 	}
 	if (sub === "uninstall") {
 		if (!request.flags.has("--dry-run") && !request.flags.has("--apply")) {
@@ -3737,25 +3734,27 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 			}
 			const launcher = programFor();
 			const watch = job.kind === "watch" ? resolveWatchTarget() : null;
+			const print = linux ? null : queryPrint(job.label);
 			const checks = linux
 				? checkServiceLinux({ home, job, launcher, unit: `omp-kit-${name}.service`, timer: null, pathUnit: null,
 					renderedService: renderSystemdUnits(home, job, launcher, watch).service, ...systemctlState(job, defaultRunner) })
-				: checkService({ home, job, launcher, watch, installed: readInstalledPlist(home, job.label), print: queryPrint(job.label),
+				: checkService({ home, job, launcher, watch, installed: readInstalledPlist(home, job.label), print: print!,
 					rendered: renderLaunchdPlist(home, job, launcher, watch).text });
 			if (request.flags.has("--fix")) {
+				let launcherRefreshed = false; if (!linux) { try { launcherRefreshed = ensureServiceLauncher(installPrefix(home)).changed; } catch { /* installService below reports a launcher that is still missing */ } }
+				const crashed = checks.find(check => check.id === "crash-loop" && check.status === "FAIL");
 				const drifted = checks.find(check => check.id === "plist-matches-renderer" || check.id === "unit-matches-renderer");
 				const missing = checks.find(check => (check.id === "plist-present" || check.id === "unit-present") && check.status === "FAIL");
 				const unloaded = checks.find(check => check.id === "loaded" && check.status === "FAIL");
-				if ((drifted && drifted.status !== "PASS") || missing || unloaded) {
+				if ((drifted && drifted.status !== "PASS") || missing || unloaded || crashed || launcherRefreshed) {
 					const installed = linux ? null : readInstalledPlist(home, job.label);
-					if (!linux) { try { ensureServiceLauncher(installPrefix(home)); } catch { /* installService below reports a launcher that is still missing */ } }
 					const result = linux
 						? job.installDisabled === true
 							? installSystemdDisabled(home, job, renderSystemdUnits(home, job, launcher, watch), defaultRunner)
 							: installSystemd(home, job, renderSystemdUnits(home, job, launcher, watch), defaultRunner)
 						: job.installDisabled === true
-							? installServiceDisabled(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner, false)
-							: installService(home, job, launcher, watch, installed, queryPrint(job.label), defaultRunner, false, true);
+							? installServiceDisabled(home, job, launcher, watch, installed, print!, defaultRunner, false)
+							: installService(home, job, launcher, watch, installed, print!, defaultRunner, false, true, launchdReloadRequired(launcherRefreshed, print!));
 					if (result.ok && !result.skipped) fixed++;
 				}
 				for (const path of oversizedOwnLogs(home, job)) {
@@ -3769,8 +3768,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 		}
 		const failed = allChecks.filter(check => check.status === "FAIL").length;
 		const warned = allChecks.filter(check => check.status === "WARN").length;
-		return { code: failed > 0 || warned > 0 ? 1 : 0,
-			data: { overall: failed > 0 || warned > 0 ? "FINDINGS" : "OK", job: names.join(","), fixed, checks: allChecks }, verification: "UNVERIFIED" };
+		return { code: failed > 0 || warned > 0 ? 1 : 0, data: { overall: failed > 0 || warned > 0 ? "FINDINGS" : "OK", job: names.join(","), fixed, checks: allChecks }, verification: "UNVERIFIED" };
 	}
 	if (sub === "logs") {
 		const [name] = names;
