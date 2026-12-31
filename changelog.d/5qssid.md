@@ -1,0 +1,1 @@
+- PR CI now runs only the long-tier Bun tests whose subject files changed in the pull request; a docs-only PR runs none.
