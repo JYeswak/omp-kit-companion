@@ -1,0 +1,2 @@
+- `omp-kit next` stops with exit 3, explicit UNKNOWN overall/stage data, a named `stage_fact`, and no `actions` key when producer reads are incomplete or truncated; complete-empty responses remain exit 0 with the existing sweep outcome when no ready work exists.
+- Board `/tasks` pages with `tasks` and `cursor` but no `has_more` now complete normally; a present non-boolean `has_more` remains UNKNOWN.

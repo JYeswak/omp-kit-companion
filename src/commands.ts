@@ -2,7 +2,7 @@ import { UNOWNED_ACTIVE_RULE } from "./scratch.ts"; export { acceptanceShapeOffe
 import { BRIEF_SCRATCH_CREATE, BRIEF_SCRATCH_RELEASE } from "./brief.ts"; import { SCRATCH_MOVE_COMMAND } from "./scratch-move-command.ts";
 import { PROFILE_RECIPE_KINDS } from "./profile-recipes.ts";
 import { TERN_COMMAND } from "./tern/registry.ts"; import { TICKLOOP_COMMANDS } from "./tick-loop.ts"; import { WORKTREE_COMMAND } from "./worktree-resync.ts"; import { VERIFY_LEDGER_COMMAND } from "./verify-ledger-rebind.ts";
-import { NEXT_DATA_SCHEMA } from "./next.ts";
+import { NEXT_RESULT_DATA_SCHEMA } from "./next.ts";
 import { GRADER_NEXT_DATA_SCHEMA } from "./grader-next.ts";
 import { MILESTONE_COMMAND } from "./milestone.ts"; import { TOOLS_COMMAND } from "./tools-manifest.ts";
 import { CHECKOUTS_COMMAND } from "./checkout-reap-command.ts"; import { BOARD_REAP_COMMAND } from "./board-reap-command.ts"; import { HOOKS_COMMAND } from "./hooks-where.ts"; import { CANON_HANDBACK_COMMAND } from "./canon-handback.ts";
@@ -748,7 +748,7 @@ export const COMMANDS: readonly Command[] = [...TICKLOOP_COMMANDS, CANON_HANDBAC
 		{ name: "--repo", value: "PATH", description: "Repository to inspect (default: current directory)" },
 		{ name: "--agent", value: "NAME", description: "Agent identity (default: AGENT_NAME)" },
 		{ name: "--full-facts", description: "Include complete adapter payloads instead of the default facts summary" },
-	], example: "omp-kit next --role worker --json", runnable: true, dataSchema: NEXT_DATA_SCHEMA },
+	], example: "omp-kit next --role worker --json", runnable: true, dataSchema: NEXT_RESULT_DATA_SCHEMA },
 	{ name: "converge", description: "Report or owner-resolve shared-main convergence without overwriting peer state", usage: "converge --repo PATH [--apply [--yes]] [--push] [--no-fetch] [--ours PATH]... [--theirs PATH]...", flags: [
 		{ name: "--repo", value: "PATH", description: "Canonical Git repository to converge; required" },
 		{ name: "--apply", description: "Apply the reviewed path-scoped integration to shared main" }, { name: "--yes", description: "Confirm the requested mutation in noninteractive mode" },
