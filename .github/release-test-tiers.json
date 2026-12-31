@@ -498,6 +498,7 @@
     "tests/cli/fixture-deadline-cold.test.ts": 2,
     "tests/cli/fixture-long-path.test.ts": 2112,
     "tests/cli/fixture-process.test.ts": 519,
+    "tests/cli/fixture-root.test.ts": 145,
     "tests/cli/fixture-pycache.test.ts": 154,
     "tests/cli/flake-quarantine.test.ts": 138085,
     "tests/cli/fleet-flywheel-doctor.test.ts": 669,
