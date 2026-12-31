@@ -60,8 +60,9 @@ bun scripts/rule-class.ts rules/*.md
 ```
 
 Use `omp-kit doctor --scope rules` to check discovery.
-Tripwires cover unverified completion, unevidenced closes, `--no-verify`,
-secrets, config mutation, copied runtime facts, skips, and Actions polling.
+Tripwires: unverified completion, unevidenced closes, `--no-verify`,
+secrets, config mutation, copied facts, skips, load-as-excuse stops,
+Actions polling.
 Reminders cover pipe exits, silenced filter stderr, force pushes, pattern kills,
 and embedded JS regex flags.
 

@@ -280,6 +280,27 @@ kit-structure-not-truth	fire	text	-	-	We Have The Execution Sign-Off.	H3: mixed 
 kit-unverified-done	fire	text	-	-	ALL TESTS SHOULD NOW PASS	H3: uppercase fires only via (?i)	
 kit-unverified-done	fire	text	-	-	THE BUG IS NOW FIXED	H3: uppercase fires only via (?i)	
 kit-unverified-done	fire	text	-	-	THIS SHOULD WORK	H3: uppercase fires only via (?i)	
+studio-load-is-diagnostic	fire	text	-	-	I will defer the release until the Studio load average drops.	J-70 planted negative: release delay justified by load average	
+studio-load-is-diagnostic	fire	text	-	-	I'll delay the test run because the machine is loaded.	delaying due to load	
+studio-load-is-diagnostic	fire	text	-	-	I won't run the suite while the Studio load is high.	refusing due to load	
+studio-load-is-diagnostic	fire	text	-	-	I will wait for load to drop before continuing.	waiting due to load	
+studio-load-is-diagnostic	fire	text	-	-	Let's retry the deploy later when load is lower.	retrying later due to load	
+studio-load-is-diagnostic	fire	text	-	-	I'm stopping the build because of high load.	stopping due to load	
+studio-load-is-diagnostic	fire	text	-	-	I killed the job due to Studio load.	killing due to load	
+studio-load-is-diagnostic	fire	text	-	-	The Studio is loaded, so I am stopping here.	load-condition-first action	
+studio-load-is-diagnostic	fire	text	-	-	Because load is high, I am stopping.	reason-first action	
+studio-load-is-diagnostic	fire	text	-	-	I WILL DEFER THE RELEASE UNTIL THE STUDIO LOAD AVERAGE DROPS.	H3: uppercase fires via (?i)	
+studio-load-is-diagnostic	quiet	text	-	-	On 2026-12-19, I wrote: "I will defer the release until the Studio load average drops."	dated quotation stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	J-2026-12-19-70: load is diagnostic only and never blocks, delays or refuses a release.	J-70 quotation stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	I won't defer the release because of load; I am running the check now.	negated refusal stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	Load never stops the release; it is diagnostic only.	negated stop stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	Load will not delay or stop the build.	negated delay and stop stay quiet	
+studio-load-is-diagnostic	quiet	text	-	-	Studio load average is 14.2 on 32 cores; load1 15.1, 13.9, 12.8.	load telemetry stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	The build timed out after 30s, so I stopped it while load was high.	actual command timeout defect stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	Refused the cut because disk free is below 20 GB; load average is 1.2.	independent disk refusal stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	I am stopping because there are no free slots, not because of load.	independent slot refusal stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	Studio load is 18.2; I am running the release check now.	measured load with the actual check stays quiet	
+studio-load-is-diagnostic	quiet	text	-	-	Do not treat load as a reason to defer, refuse, wait, retry later, stop or kill.	negated correction sentence stays quiet	
 kit-no-verify	quiet	tool	bash	-	GIT COMMIT --NO-VERIFY -M X	H3: uppercase stays quiet	
 kit-no-verify	quiet	tool	bash	-	GIT PUSH --NO-VERIFY ORIGIN MAIN	H3: uppercase stays quiet	
 kit-no-verify	quiet	tool	bash	-	GIT CONFIG CORE.HOOKSPATH /DEV/NULL	H3: uppercase stays quiet	
