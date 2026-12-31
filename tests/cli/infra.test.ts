@@ -186,4 +186,15 @@ test("TOOL1: pin bump can rotate the certification receipt too", () => {
 	expect(parseInfraPins(bumped!)?.tools["bun"]).toEqual({ version: "1.5.0", receipt: "ladder-C" });
 });
 
-
+test("TOOL1 load gate: infra check admits under high simulated load and no load gate is exported", async () => {
+	const infra = await import("../../src/infra.ts");
+	expect("loadGate" in infra).toBe(false);
+	const seen: { argv: readonly string[]; env: Record<string, string> }[] = [];
+	const report = await checkInfraCandidate({ tool: "bun", version: "1.5.0", repoRoot: "/repo",
+		pathPrefix: "/prefix/candidate",
+		baseEnv: { PATH: "/usr/bin:/bin", HOME: "/fixture/user-home/op", OMP_KIT_LOAD_OVERRIDE: "500/1" },
+		exec: fakeExec(PASS_LOG, seen) });
+	expect(report.status).toBe("PASS");
+	expect(report.failedStage).toBeNull();
+	expect(seen[0]?.env["OMP_KIT_LOAD_OVERRIDE"]).toBe("500/1");
+});

@@ -15,7 +15,7 @@ import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { makeHarness } from "./harness.ts";
 import type { Harness } from "./harness.ts";
 
-const LOAD = { PIPELINE_FAKE_LOAD1: "120", PIPELINE_FAKE_NCPU: "32" };
+const CAPACITY_WAIT = { PIPELINE_FAKE_HOST_EXHAUSTED: "1", PIPELINE_MEASURED_CPU_BUDGET: "32", PIPELINE_MEASURED_CPU_USED: "0" };
 
 function flags(h: Harness, bead: string): Record<string, string | true> {
 	return { "--bead": bead, "--repo": h.repo, "--parent": h.parent, "--result-dir": h.resultDir, "--board-channel": "testchan" };
@@ -74,40 +74,40 @@ exec "${join(h.bin, "omp-kit.base")}" "$@"
 const refused = (rc: number, text: string): string => `${String(rc)}|${text}`;
 const times = (count: number, line: string): string[] => Array.from({ length: count }, () => line);
 
-test("admit gates (load, disk, concurrency) defer and the next tick admits the same bead; needs-spec and verify-fail stay terminal", async () => {
+test("admit gates (capacity, disk, concurrency) defer and the next tick admits the same bead; needs-spec and verify-fail stay terminal", async () => {
 	const h = await makeHarness();
 	h.mkBead("kit-ad1");
 
-	const first = await h.run("run", flags(h, "kit-ad1"), LOAD);
-	expect(first.data["state"]).toBe("DEFERRED:admit:load");
+	const first = await h.run("run", flags(h, "kit-ad1"), CAPACITY_WAIT);
+	expect(first.data["state"]).toBe("DEFERRED:admit:capacity");
 	const deferred = first.data["deferred"] as { code: string; reason: string; since: string; ticks: number };
-	expect(deferred.code).toBe("admit:load");
-	expect(deferred.reason).toContain("load 120");
+	expect(deferred.code).toBe("admit:capacity");
+	expect(deferred.reason).toContain("physically exhausted");
 	expect(deferred.ticks).toBe(1);
-	expect(ledgerOf(h, "kit-ad1").state).toBe("DEFERRED:admit:load");
+	expect(ledgerOf(h, "kit-ad1").state).toBe("DEFERRED:admit:capacity");
 	// It took no claim and posted nothing.
 	expect(beadOf(h, "kit-ad1")).toEqual({ ...beadOf(h, "kit-ad1"), status: "open", assignee: null });
 	expect(h.calls("br").filter((line) => line.includes("update kit-ad1")).length).toBe(0);
 	expect(noise(h, "kit-ad1")).toBe(0);
 	const eventsAfterFirst = ledgerOf(h, "kit-ad1").events.length;
 
-	// The same load again: one more tick, no more events.
-	const second = await h.run("run", flags(h, "kit-ad1"), LOAD);
-	expect(second.data["state"]).toBe("DEFERRED:admit:load");
+	// The same pressure again: one more tick, no more events.
+	const second = await h.run("run", flags(h, "kit-ad1"), CAPACITY_WAIT);
+	expect(second.data["state"]).toBe("DEFERRED:admit:capacity");
 	expect((second.data["deferred"] as { ticks: number; since: string }).ticks).toBe(2);
 	expect((second.data["deferred"] as { since: string }).since).toBe(deferred.since);
 	expect(ledgerOf(h, "kit-ad1").events.length).toBe(eventsAfterFirst);
 
 	// serve lists the wait and the digest counts it from the ledger.
 	h.setReady(["kit-ad1"]);
-	const served = await h.run("serve", { "--repo": h.repo, "--result-dir": h.resultDir, "--board-channel": "testchan", "--once": true, "--max-concurrent": "1" }, LOAD);
-	expect((served.data["deferred"] as { bead: string; code: string; ticks: number }[]).map((row) => `${row.bead}:${row.code}:${String(row.ticks)}`)).toEqual(["kit-ad1:admit:load:3"]);
+	const served = await h.run("serve", { "--repo": h.repo, "--result-dir": h.resultDir, "--board-channel": "testchan", "--once": true, "--max-concurrent": "1" }, CAPACITY_WAIT);
+	expect((served.data["deferred"] as { bead: string; code: string; ticks: number }[]).map((row) => `${row.bead}:${row.code}:${String(row.ticks)}`)).toEqual(["kit-ad1:admit:capacity:3"]);
 	const digest = await h.run("digest", { "--result-dir": h.resultDir });
 	expect(digest.data["deferred_ticks"]).toEqual({ "kit-ad1": 3 });
-	expect(String(digest.data["digest"])).toContain("kit-ad1 DEFERRED:admit:load");
+	expect(String(digest.data["digest"])).toContain("kit-ad1 DEFERRED:admit:capacity");
 	expect(String(digest.data["digest"])).toContain("deferred_ticks=3");
 
-	// Load clears: the next tick admits the same bead and it closes with one builder and one reviewer.
+	// Pressure clears: the next tick admits the same bead and it closes with one builder and one reviewer.
 	const third = await h.run("run", flags(h, "kit-ad1"));
 	expect(third.data["state"]).toBe("CLOSED");
 	expect(spawns(h, "kit-ad1", "builder")).toBe(1);
@@ -133,7 +133,7 @@ test("admit gates (load, disk, concurrency) defer and the next tick admits the s
 
 	// A permanent refusal is still terminal: no control box (needs-spec), and a verifier FAIL.
 	h.mkBead("kit-ad4", { boxes: ["- [ ] [a] [build] first: it runs: `true` -> rc 0"] });
-	const needsSpec = await h.run("run", flags(h, "kit-ad4"), LOAD);
+	const needsSpec = await h.run("run", flags(h, "kit-ad4"), CAPACITY_WAIT);
 	expect(needsSpec.data["state"]).toBe("BLOCKED:needs-spec");
 	h.mkBead("kit-ad5");
 	const failed = await h.run("run", flags(h, "kit-ad5"), { OMP_VERIFIER_VERDICT: "FAIL" });
@@ -150,8 +150,8 @@ test("six-deferred beads are admitted in cap-sized batches, none refused admit:c
 	// Distinct owned paths per bead so serve's in-flight path disjointness never serializes the cap-sized batch.
 	for (const bead of beads) h.mkBead(bead, { paths: `src/work-${bead}.txt tests/work-${bead}.txt changelog.d/${bead.split("-").at(-1)}.md` });
 	for (const bead of beads) {
-		const out = await h.run("run", flags(h, bead), LOAD);
-		expect(out.data["state"]).toBe("DEFERRED:admit:load");
+		const out = await h.run("run", flags(h, bead), CAPACITY_WAIT);
+		expect(out.data["state"]).toBe("DEFERRED:admit:capacity");
 	}
 	h.setReady(beads);
 	const serve = (): Promise<{ data: Record<string, unknown> }> => h.run("serve", { "--repo": h.repo, "--result-dir": h.resultDir, "--board-channel": "testchan", "--once": true, "--max-concurrent": "5" }, { PIPELINE_MAX_AGENTS: "5" });

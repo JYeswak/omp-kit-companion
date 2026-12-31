@@ -27,7 +27,7 @@ const mod = (await import(moduleSpec)) as typeof import("../../src/bead-pipeline
 const moduleUrl = new URL(moduleSpec, import.meta.url).href;
 const procUrl = new URL("../../src/kitlib/proc.ts", import.meta.url).href;
 
-const LOAD = { PIPELINE_FAKE_LOAD1: "120", PIPELINE_FAKE_NCPU: "32" };
+const DISK_WAIT = { PIPELINE_DISK_NEED_BYTES: "1024", PIPELINE_FAKE_FREE_BYTES: "0" };
 const RED_MAIN = { KIT_LAND_RC: "1", KIT_LAND_TEXT: "RED MAIN andon: main-role FAIL" };
 const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
@@ -195,8 +195,8 @@ test("a legacy ledger with events but no eventTimes loads nulls up to its length
 	const h = await makeHarness();
 	h.mkBead("kit-et2");
 
-	const park = await h.run("run", flags(h, "kit-et2"), LOAD);
-	expect(park.data["state"]).toBe("DEFERRED:admit:load");
+	const park = await h.run("run", flags(h, "kit-et2"), DISK_WAIT);
+	expect(park.data["state"]).toBe("DEFERRED:admit:disk");
 	const legacy = ledgerOf(h, "kit-et2");
 	legacy.events = ["hand-built legacy event one", "hand-built legacy event two"];
 	delete legacy.eventTimes;
@@ -218,8 +218,8 @@ test("a backward wall clock across resume keeps eventTimes nondecreasing while e
 	const h = await makeHarness();
 	h.mkBead("kit-et3");
 
-	const park = await h.run("run", flags(h, "kit-et3"), LOAD);
-	expect(park.data["state"]).toBe("DEFERRED:admit:load");
+	const park = await h.run("run", flags(h, "kit-et3"), DISK_WAIT);
+	expect(park.data["state"]).toBe("DEFERRED:admit:disk");
 	const persisted = "2999-01-01T00:00:00.000Z";
 	const legacy = ledgerOf(h, "kit-et3");
 	legacy.events = ["legacy event one", "legacy event two"];
@@ -250,8 +250,8 @@ test("a forward wall-clock jump across resume preserves raw observations and adv
 	const h = await makeHarness();
 	h.mkBead("kit-et4");
 
-	const park = await h.run("run", flags(h, "kit-et4"), LOAD);
-	expect(park.data["state"]).toBe("DEFERRED:admit:load");
+	const park = await h.run("run", flags(h, "kit-et4"), DISK_WAIT);
+	expect(park.data["state"]).toBe("DEFERRED:admit:disk");
 	const persisted = "2000-01-01T00:00:00.000Z";
 	const legacy = ledgerOf(h, "kit-et4");
 	legacy.events = ["legacy event one", "legacy event two"];

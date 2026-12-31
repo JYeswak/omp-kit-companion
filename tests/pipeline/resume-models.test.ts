@@ -22,7 +22,7 @@ const mod = (await import(
 	process.env["BEAD_PIPELINE_MODULE"] ?? "../../src/bead-pipeline.ts"
 )) as typeof PipelineModule;
 
-const LOAD = { PIPELINE_FAKE_LOAD1: "120", PIPELINE_FAKE_NCPU: "32" };
+const DISK_WAIT = { PIPELINE_DISK_NEED_BYTES: "1024", PIPELINE_FAKE_FREE_BYTES: "0" };
 
 function ledgerOf(resultDir: string, bead: string): PipelineLedger {
 	return JSON.parse(readFileSync(join(resultDir, `${bead}.json`), "utf8")) as PipelineLedger;
@@ -66,8 +66,8 @@ test("pending roles take the resume model", async () => {
 		"--reviewer-model": "orig-r/m",
 		"--verifier-model": "orig-v/m",
 	};
-	const first = await runMod(h, "run", runFlags, LOAD);
-	expect(first.data["state"]).toBe("DEFERRED:admit:load");
+	const first = await runMod(h, "run", runFlags, DISK_WAIT);
+	expect(first.data["state"]).toBe("DEFERRED:admit:disk");
 	expect(ledgerOf(h.resultDir, "kit-rm1").models).toEqual({
 		builder: "orig-b/m",
 		reviewer: "orig-r/m",
@@ -129,8 +129,8 @@ test("no override keeps recorded models", async () => {
 		"--reviewer-model": "orig-r/m",
 		"--verifier-model": "orig-v/m",
 	};
-	const first = await runMod(h, "run", runFlags, LOAD);
-	expect(first.data["state"]).toBe("DEFERRED:admit:load");
+	const first = await runMod(h, "run", runFlags, DISK_WAIT);
+	expect(first.data["state"]).toBe("DEFERRED:admit:disk");
 
 	const resumed = await runMod(h, "resume", {
 		"--bead": "kit-rm2",

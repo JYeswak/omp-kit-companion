@@ -161,15 +161,15 @@ test("a gate that defers while the unconfirmed hold waits does not mark the hold
 	h.mkBead("kit-au6");
 	const kit = scriptKit(h, { reserve: [refused(1, UNRESOLVED_RESERVE), "pass"] });
 	expect((await h.run("run", flags(h, "kit-au6"))).data["state"]).toBe("DEFERRED:board-unavailable");
-	// The host is still loaded on the next tick: the load gate defers before admit can reserve again.
-	const loaded = await h.run("run", flags(h, "kit-au6"), { PIPELINE_FAKE_LOAD1: "120", PIPELINE_FAKE_NCPU: "32" });
-	expect(loaded.data["state"]).toBe("DEFERRED:admit:load");
-	expect((loaded.data["deferred"] as { ticks: number }).ticks).toBe(2);
+	// Disk pressure on the next tick: the disk gate defers before admit can reserve again.
+	const pressed = await h.run("run", flags(h, "kit-au6"), { PIPELINE_DISK_NEED_BYTES: "1024", PIPELINE_FAKE_FREE_BYTES: "0" });
+	expect(pressed.data["state"]).toBe("DEFERRED:admit:disk");
+	expect((pressed.data["deferred"] as { ticks: number }).ticks).toBe(2);
 	const held = ledgerOf(h, "kit-au6");
 	expect(held.reservation.released).toBe(false);
 	expect(held.reservation.pending).toBe(true);
 	expect(kit.calls("release")).toBe(0);
-	// The load clears: the same holder reserves again with no release in between, and the bead closes.
+	// Pressure clears: the same holder reserves again with no release in between, and the bead closes.
 	expect((await h.run("run", flags(h, "kit-au6"))).data["state"]).toBe("CLOSED");
 	expect(kit.sequence().slice(0, 2)).toEqual(["reserve", "reserve"]);
 }, fixtureDeadlineS(300) * 1000);

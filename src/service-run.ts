@@ -2,7 +2,6 @@ import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, join } from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
-import { loadGate } from "./infra.ts";
 import { MAIN_RED_STATE_NAME } from "./main-red.ts";
 import { SERVICE_LAUNCHER_NAME } from "./service-launcher.ts";
 import { randomUUID } from "node:crypto";

@@ -151,7 +151,7 @@ export const TOOLS_COMMAND: Command = {
 			{ name: "--apply", description: "Download, verify, atomically install, refresh the skill and swap the daemon with rollback" },
 		], example: "omp-kit tools update ovnfs --apply --json", runnable: false,
 		dataSchema: { type: "object", required: ["overall", "tool"], properties: {
-			overall: { enum: ["CURRENT", "UPDATE_AVAILABLE", "UPDATED", "DEFERRED_LOAD", "REFUSED", "FAILED"] }, tool: { type: "string" }, text: { type: "string" },
+			overall: { enum: ["CURRENT", "UPDATE_AVAILABLE", "UPDATED", "REFUSED", "FAILED"] }, tool: { type: "string" }, text: { type: "string" },
 		} },
 	}],
 };
