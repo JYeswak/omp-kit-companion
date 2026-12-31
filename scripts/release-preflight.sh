@@ -229,10 +229,15 @@ release_preflight_ci() (
 	[ "${#sha}" = 40 ] || { printf 'CI_NOT_GREEN sha=%s reason=invalid-source\n' "$sha"; exit 1; }
 	overall=0
 	for workflow in ci.yml ci-long.yml; do
+		# J-2026-12-11-17 / J-2026-12-24-21: only ci.yml gates the tag. The long tier is reported so its
+		# state is visible, but a release never waits on it; a red ci.yml still refuses, and so does a
+		# missing or unreadable one.
+		required=1
+		if [ "$workflow" = ci-long.yml ]; then required=0; fi
 		if ! runs=$(gh run list --repo "$repository" --workflow "$workflow" --commit "$sha" --branch main --event push \
 			--limit 20 --json databaseId,headSha,headBranch,status,conclusion,event); then
 			printf 'CI_NOT_GREEN sha=%s workflow=%s: could not read GitHub\n' "$sha" "$workflow"
-			overall=1
+			if [ "$required" = 1 ]; then overall=1; fi
 			continue
 		fi
 		# A dispatch may test inputs other than the run's commit. Only actual main pushes count.
@@ -244,7 +249,7 @@ release_preflight_ci() (
 			| @tsv
 		' 2>/dev/null) || {
 			printf 'CI_NOT_GREEN sha=%s workflow=%s: no exact main run\n' "$sha" "$workflow"
-			overall=1
+			if [ "$required" = 1 ]; then overall=1; fi
 			continue
 		}
 		IFS="$(printf '\t')" read -r id status conclusion <<EOF
@@ -252,6 +257,10 @@ $record
 EOF
 		if [ "$status:$conclusion" = completed:success ]; then
 			printf 'CI_GREEN sha=%s workflow=%s run=%s conclusion=success\n' "$sha" "$workflow" "$id"
+			continue
+		fi
+		if [ "$required" = 0 ]; then
+			printf 'CI_LONG_ADVISORY sha=%s workflow=%s run=%s status=%s conclusion=%s\n' "$sha" "$workflow" "$id" "$status" "$conclusion"
 			continue
 		fi
 		printf 'CI_NOT_GREEN sha=%s workflow=%s run=%s status=%s conclusion=%s\n' "$sha" "$workflow" "$id" "$status" "$conclusion"
