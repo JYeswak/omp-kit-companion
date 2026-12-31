@@ -1,77 +1,14 @@
 #!/usr/bin/env python3
 """br-update-lint.py -- LINTGATE1 update path (ompkit-fp72.19.1.28).
 
-Gate content edits to a bead (`br update ID ...`) on the per-bead
-bead-lint subset before the write lands. Invoked by the kit-flywheel-guard
-extension and by br-shim.sh (full admission for in_review and every content
-edit, replayability-only for a bare claim or explicit activation); also usable
-directly as a kit `bead update` verb.
-
-Exit contract (shim honors it):
-  0  admit (no content flags, or prospective bead passes)
-  4  LINT_REFUSED (prospective bead fails; check names on stderr)
-  3  UNVERIFIED (infra error reading the tracker; shim passes through
-     with a warning, never refusing on a broken probe)
-
-Only lint-relevant content flags trigger evaluation: --title,
--d/--description/--body, --description-file, --acceptance-criteria,
---add-acceptance, --set-labels/--add-label/--remove-label.
-Workflow flags (-t/--type, --status/--priority/--assignee/--owner/--claim)
-and edge flags (--parent) do not rewrite the stored contract and pass through,
-so classifying or claiming a failing bead is not deadlocked by its old text.
-Review entry and the REPLAYABLE1 claim/activation gate remain independently enforced.
-
-Repair admission (LINTREPAIR ompkit-fp72.135.3.50): a content edit to a bead
-that already fails is admitted when the checks it fails afterwards are a
-strict subset of the checks it fails now (it repairs something and breaks
-nothing), so a description repair is not frozen behind a failure only a
-different fix can clear. It never applies when the same command carries
---claim or --status: those moves are judged exactly as before. A content edit
-that leaves a legacy bead's existing checks failing - including a title-only
-or label-only edit on such a bead - is refused, exactly as the guard refuses
-it; the same rule now reaches the pane shim.
-
-`--status in_review` (ACPHASE1 ompkit-9e9w6): for a bead created at or
-after ac_phase.AC_PHASE_CUTOVER the move is refused (exit 4) unless every
-[build]/[landed] item is ticked (ac_phase.in_review_admission). The refusal
-codes AC_PHASE_UNTAGGED, AC_PHASE_MULTI and AC_UNTICKED_BUILD_LANDED ride
-the LINT_REFUSED line, each detailed on its own line. Legacy beads are
-admitted with a one-line AC_PHASE_LEGACY notice.
-
-REPLAYABLE1 (ompkit-fp72.135.3.71): on an edit carrying --acceptance-criteria
-or --add-acceptance, a non-[v] box the edit adds or changes that `omp-kit
-verify` cannot replay (no backticked command, a tag run other than one
-scope letter then one known phase, or a first backticked span not followed by
--> <expected> or expect: <expected>) fails r-verify-replayable naming the box
-and its corrected shape. Boxes left as stored are reported on an
-ACCEPTANCE_NOT_REPLAYABLE_LEGACY line and never refused. The box grammar is
-src/verify.ts's, run through scripts/box-lint.ts.
-
-Claim gate (REPLAYABLE1 revision, J-2026-10-29-22 'Migrate at claim,
-enforced'): `--claim` and `--status in_review` are refused (exit 4,
-REFUSED_NOT_REPLAYABLE on the LINT_REFUSED line) unless `omp-kit verify` can
-replay the bead's acceptance as it would stand after the command: at least
-one non-[v] box, and every such box replayable. Each bad box is named on its
-own REFUSED_NOT_REPLAYABLE line with the corrected shape; once the boxes are
-rewritten the claim is admitted. With BR_UPDATE_REPLAYABLE_ONLY=1 (the shim's
-claim-only call) only this gate runs.
-
-LANESPLIT1b handoff mode reads decoded DONE lines, not shell syntax: an
-absolute literal path (spaces and @ permitted) followed by @ and a Git
-object id, or an object id in the invoking checkout. Existing literal directory
-interpretations must be unique: a SHA-shaped path segment cannot select a
-different checkout, and ambiguous claims fail closed. Shell quoting/escaping
-is already decoded here; no eval or recovery is performed. Review entry needs
-a source claim; positional, flag, file and stdin DONE comments are gated too.
-Repositories that declare fresh-gate.sh keep the bounded ledger requirement:
-the latest matching version-2 observation needs integer rc=0 and complete
-evidence. HANDOFFREPO1 consumes ~/.claude's own storegate-pass marker, keyed
-by tree, first parent, current hook blob and suite-metrics runtime. Queue
-success, JSON verdicts and skipped gates are not GREEN. Other repositories
-use their own complete fresh-gate observation; evidence is never borrowed.
-
-Reads are live (`br show`, `br list`); no JSONL flush is involved, so a
-fixed bead passes immediately (LINTGATE1 acceptance 2).
+Gate bead-lint content edits and claim/review moves before the write lands;
+called by the kit-flywheel-guard extension and br-shim.sh (BR_UPDATE_REPLAYABLE_ONLY=1
+is gate-only for claim/activation); exit 0 admit, 4 LINT_REFUSED, 3 UNVERIFIED.
+Content flags run bead-lint and LINTREPAIR; ACPHASE1 gates in_review; REPLAYABLE1
+refuses claim/in_review without replayable acceptance. Claim readiness
+(J-2026-12-19-36): --claim and --status in_progress call the shared read-only
+evaluatePlanGate contract and refuse REFUSED_PLAN_GATE with reasons/remedy before
+custody; creation, non-claim moves and unconfigured repositories stay admitted.
 """
 from __future__ import annotations
 
@@ -828,6 +765,64 @@ def dep_parent_gate(argv: list[str]) -> int:
     return 0
 
 
+PLAN_GATE_JS = r"""
+const r = JSON.parse(process.env.OMP_KIT_PLAN_GATE_REQUEST || "{}");
+const fail = (code, e) => console.log(JSON.stringify({ configured: true, ok: false, reasons: [code],
+	detail: `plan gate refused: reasons: ${code} (${String(e)})` }));
+const { loadPlanningScoreConfig, loadRepoPlanConfig } = await import(r.score);
+const { evaluatePlanGate } = await import(r.gate);
+let cfg;
+try { cfg = loadRepoPlanConfig(r.repo, r.home); } catch (e) { fail("PLAN_CONFIG_INVALID", e); process.exit(0); }
+if (cfg === null) console.log(JSON.stringify({ configured: false, ok: true, reasons: [], detail: "" }));
+else {
+	let tuning;
+	try { tuning = loadPlanningScoreConfig(r.kitRoot, r.repo, r.home).tuning; } catch (e) { fail("SCORER_UNAVAILABLE", e); process.exit(0); }
+	const e = evaluatePlanGate({ repoRoot: r.repo, mission: cfg.mission, planPath: cfg.planPath,
+		beadExternalRef: r.externalRef, beadId: r.beadId, seat: r.seat, tuning });
+	console.log(JSON.stringify({ configured: true, ok: e.ok, reasons: e.reasons, detail: e.detail }));
+}
+"""
+PLAN_GATE_REMEDY = {
+    ("VERDICT_MISSING", "VERDICT_INVALID", "SCORER_UNAVAILABLE", "STALE_GRAPH"): "record a current PASS grade: `omp-kit planning score --repo PATH --record`",
+    ("REVIEW_MISSING", "REVIEW_STALE"): "record a current non-author slice review bound to this plan revision and bead",
+    ("REVIEW_SELF_ADMIT", "REVIEW_SELF_REVIEW"): "record the review from a seat distinct from the plan author and admitting actor",
+    ("SLICE_UNRESOLVED", "PLAN_UNREADABLE", "PLAN_CONFIG_INVALID"): "bind external_ref to <mission>:<slug> of a parsed plan slice and fix .omp/plan.toml",
+}
+
+
+def plan_claim_refusal(live: dict, args: argparse.Namespace, project: str) -> list[str]:
+    """Read-only plan readiness at build custody: same evaluatePlanGate contract as build."""
+    if not os.path.exists(os.path.join(project, ".omp", "plan.toml")):
+        return []
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    release = os.path.join(root, "bin", "omp-kit")
+    bun = os.environ.get("OMP_KIT_BUN") or shutil.which("bun")
+    runner = release if os.path.isfile(release) and os.access(release, os.X_OK) else bun
+    if not runner:
+        return ["plan gate refused: reasons: SCORER_UNAVAILABLE (no bun runner); install bun or omp-kit, then retry"]
+    argv, extra = [runner, "--eval", PLAN_GATE_JS], ({"BUN_BE_BUN": "1"} if runner == release else {})
+    request = {"gate": os.path.join(root, "src", "plan-gate.ts"), "score": os.path.join(root, "src", "planning-score.ts"),
+               "repo": os.path.abspath(project), "kitRoot": root, "home": os.environ.get("HOME", ""),
+               "beadId": live.get("id"), "externalRef": live.get("external_ref"), "seat": args.actor or os.environ.get("AGENT_NAME", "")}
+    env = {**os.environ, **extra, "OMP_KIT_PLAN_GATE_REQUEST": json.dumps(request)}
+    try: result = kitlib_run.run(argv, deadline_s=30, stdin=b"", cwd=os.path.abspath(project),
+                                 env=env, max_output_bytes=4 << 20)
+    except OSError as exc:
+        return [f"plan gate refused: reasons: PLAN_GATE_UNVERIFIED ({exc}); verify bun, then retry"]
+    if result.rc == 0 and not result.timed_out and not result.truncated:
+        try: doc = json.loads(result.stdout)
+        except ValueError: doc = None
+        if isinstance(doc, dict) and "ok" in doc:
+            if doc.get("configured") is False or doc.get("ok") is True:
+                return []
+            reasons = [str(r) for r in doc.get("reasons") or []]
+            detail = str(doc.get("detail") or f"plan gate refused: reasons: {','.join(reasons)}")
+            remedy = next((text for keys, text in PLAN_GATE_REMEDY.items() if set(keys) & set(reasons)), "record current plan grade and slice review, then retry")
+            return [f"{detail}; remedy: {remedy}; nothing was claimed"]
+    tail = result.stderr.decode("utf-8", "replace").strip()[:200] or f"rc {result.rc}"
+    return [f"plan gate refused: reasons: PLAN_GATE_UNVERIFIED ({tail}); verify the plan files, then retry"]
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["dep-parent"]:
         return dep_parent_gate(argv[1:])
@@ -869,6 +864,7 @@ def main(argv: list[str]) -> int:
     replay_notices: list[str] = []
     claim_refusal: list[str] = []
     prior_refusal: list[str] = []
+    plan_refusal: list[str] = []
     repair_base = None
     admission = None
     try:
@@ -884,6 +880,7 @@ def main(argv: list[str]) -> int:
                      and not (args.check_acceptance or args.uncheck_acceptance))
         if prior_gate:
             prior_refusal = priorart_failure(bead)
+            plan_refusal = plan_claim_refusal(live, args, project)
         if claim_gate or (activating and live.get("status") != "in_progress"):
             try:
                 claim_refusal = replayable_claim_refusal(bead, repo=tracker_repo(project, db))
@@ -943,6 +940,9 @@ def main(argv: list[str]) -> int:
     if prior_refusal:
         failures.insert(0, "REFUSED_NO_PRIOR_ART")
         details.extend(f"br-shim: REFUSED_NO_PRIOR_ART {line}" for line in prior_refusal)
+    if plan_refusal:
+        failures.insert(0, "REFUSED_PLAN_GATE")
+        details.extend(f"br-shim: REFUSED_PLAN_GATE {line}" for line in plan_refusal)
     if admission is not None:
         if admission["notice"]:
             print(f"br-shim: {admission['notice']}", file=sys.stderr)

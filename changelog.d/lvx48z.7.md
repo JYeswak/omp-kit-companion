@@ -1,0 +1,1 @@
+- Native build claims (`--claim` and `--status in_progress`) now evaluate the shared read-only plan gate before status or ownership changes, refusing missing, stale or self plan proof with the exact reason and remedy. Task creation, non-claim moves and repositories without `.omp/plan.toml` remain admitted.
