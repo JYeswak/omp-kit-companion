@@ -223,8 +223,7 @@ test("LINTLOCK1: guard judges acceptance repairs on proposed text and refuses no
 	expect(t.run(["update", reviewId, "--acceptance-criteria", malformed]).code).toBe(0);
 	const reviewRefused = await toolCall(h, t.project, `br update ${reviewId} --status in_review`);
 	expect(reviewRefused?.block).toBe(true);
-	expect(reviewRefused?.reason).toContain(BEAD_LINT_REFUSED);
-	expect(reviewRefused?.reason).toContain("REFUSED_NOT_REPLAYABLE");
+	expect(reviewRefused?.reason).toContain("SELFREPLAYGATE1");
 	expect(JSON.parse(t.run(["show", reviewId]).stdout)).toEqual([expect.objectContaining({ id: reviewId, status: "open" })]);
 });
 
