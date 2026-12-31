@@ -81,7 +81,8 @@ COMMIT=HEAD
 CHANGED=${JSON.stringify(changed.join("\n"))}
 heavy_step() { shift; "$@"; }
 record_run() { :; }
-${gateFunctions(readFileSync(join(root, "scripts/fresh-gate.sh"), "utf8"), ["fail", "test_workers", "run_affected_tests"])}
+tier_gate() { return 1; }
+${gateFunctions(readFileSync(process.env.FRESH_GATE_SCRIPT ?? join(root, "scripts/fresh-gate.sh"), "utf8"), ["fail", "test_workers", "run_affected_tests"])}
 run_affected_tests ${paths.map(path => JSON.stringify(path)).join(" ")}
 `);
 	return fx.invoke(["sh", probe]);
@@ -184,6 +185,42 @@ test("isolated pass", () => {});
 		expect(result.out).toContain(`the push is refused; step=load-tests file=${file}`);
 	} finally { fx.scratch.cleanup(); }
 }, fixtureDeadlineS(20) * 1000);
+
+test("LOADWAVEART1: a RED load wave keeps its evidence artifact", () => {
+	const fx = fixture();
+	const file = "tests/cli/control.test.ts";
+	try {
+		writeFileSync(join(fx.dir, file), `
+import { test } from "bun:test";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+test("wave failure marker", () => {
+  if (existsSync(join(dirname(process.env.TMPDIR!), ".owner"))) throw new Error("LOADWAVEART1 failing copy marker");
+});
+`);
+		const red = focused(fx, [file], [file]);
+		expect(red.rc, red.out).toBe(1);
+		const match = red.out.match(/artifact=([^\s"]+)/);
+		expect(match?.[1], red.out).toBeTruthy();
+		const artifact = readFileSync(match![1], "utf8");
+		expect(artifact).toContain("LOADWAVEART1 failing copy marker");
+		expect(artifact).toContain("concurrency=");
+		expect(artifact).toContain("load1=");
+		expect(artifact).toContain("load1_end=");
+		expect(artifact).toContain("copies=");
+	} finally { fx.scratch.cleanup(); }
+}, fixtureDeadlineS(30) * 1000);
+
+test("LOADWAVEART1: a green load wave writes no failure artifact", () => {
+	const green = fixture();
+	try {
+		control(green.dir, "control.test.ts");
+		const result = focused(green, ["tests/cli/control.test.ts"], ["tests/cli/control.test.ts"]);
+		expect(result.rc, result.out).toBe(0);
+		expect(result.out).not.toContain("artifact=");
+		expect(readdirSync(green.dir).filter(name => name.includes("failure"))).toHaveLength(0);
+	} finally { green.scratch.cleanup(); }
+}, fixtureDeadlineS(30) * 1000);
 
 test("LOADGATE1: an above-ceiling load wave remains UNQUALIFIED", () => {
 	const fx = fixture(0);

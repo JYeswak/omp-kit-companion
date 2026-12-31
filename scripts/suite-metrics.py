@@ -688,7 +688,7 @@ def load(args: argparse.Namespace) -> int:
         elapsed = round((time.monotonic() - started) * 1000)
         print(f"LOADGATE1 {'GREEN' if code == 0 else 'RED'} file={path} concurrency={args.workers} load1={load1:.2f} "
               f"env={env_mode} load1_end={os.getloadavg()[0]:.2f} ceiling_s={ceiling} contention_allowance={allowance} "
-              f"added_ms={elapsed} scratch={scratch_basis}", flush=True)
+              f"added_ms={elapsed} scratch={scratch_basis} copies={args.workers}", flush=True)
         if code != 0:
             ceiling_load = wave_ceiling()
             kind, exit_code = wave_verdict(code, load1, ceiling_load)
