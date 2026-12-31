@@ -236,7 +236,7 @@ export function realBoardAdapter(): NativeBoardAdapter {
 						redirect: "error", signal: AbortSignal.timeout(10_000) });
 					if (!response.ok) { complete = false; break; }
 					const doc: unknown = await response.json();
-					if (!isRecord(doc) || !Array.isArray(doc.tasks) || typeof doc.has_more !== "boolean") { complete = false; break; }
+					if (!isRecord(doc) || !Array.isArray(doc.tasks) || (doc.has_more !== undefined && typeof doc.has_more !== "boolean")) { complete = false; break; }
 					const pageCursor = typeof doc.cursor === "string" && doc.cursor !== "" ? doc.cursor : undefined;
 					if (pageCursor === undefined) { complete = false; break; }
 					let malformed = false;
@@ -282,7 +282,7 @@ export function realBoardAdapter(): NativeBoardAdapter {
 						tasks.push(item);
 					}
 					if (malformed) { complete = false; break; }
-					if (!doc.has_more) { terminal = true; terminalCursor = pageCursor; break; }
+					if (doc.has_more !== true) { terminal = true; terminalCursor = pageCursor; break; }
 					if (page === 3) { complete = false; break; }
 					if (pageCursor === after || seenCursors.has(pageCursor)) { complete = false; break; }
 					seenCursors.add(pageCursor);
