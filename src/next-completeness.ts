@@ -1,0 +1,74 @@
+import type { DataSchema } from "./commands.ts";
+import type { Fact } from "./next-stage.ts";
+import { STAGES, STATIONS } from "./next-stage.ts";
+import type { StageRead } from "./next-substrate.ts";
+import type * as settlement from "./next-action-settlement.ts";
+
+export type Observation = { status: "KNOWN"; value: unknown; source: string } | { status: "UNKNOWN"; value: null; source: string; reason: string };
+export type AdapterName = "issues" | "cycles" | "blocked" | "ready" | "triage" | "git" | "changes" | "acks" | "scratch" | "pulse" | "sitrep";
+type Observations = Partial<Record<AdapterName, Observation>>;
+export type ProducerProblem = { fact: Fact; source: string; reason: string };
+
+const actionSchema = { type: "object", required: ["station", "why", "commands", "completion", "required_facts", "live_box"], properties: {
+	station: { enum: [...STATIONS, "sweep"] },
+	why: { type: "string" }, commands: { type: "array", minItems: 1, items: { type: "string" } },
+	completion: { type: "string" }, required_facts: { type: "array", items: { type: "string" } },
+	live_box: { type: ["number", "null"] }, bead: { type: "string" },
+} };
+export const NEXT_DATA_SCHEMA: DataSchema = { type: "object", required: ["role", "repo", "seat", "stage", "stage_fact", "settlement", "plan_origin", "plan_path", "plan_sha256", "plan_section", "adoption", "mission_scope", "land_route", "live_boxes", "waiting", "worker_action_valid", "required_facts", "input_freshness", "facts_digest", "fact_values", "next_action", "actions", "facts", "adapters", "applicable_skills"], properties: {
+	overall: false,
+	role: { enum: ["worker", "director"] }, repo: { type: "string" }, seat: { type: ["string", "null"] },
+	stage: { enum: STAGES }, stage_fact: { type: "object" },
+	settlement: { anyOf: [{ type: "object", required: ["kind"], properties: { kind: { enum: ["claim", "waitHeld", "listen", "unknown", "exhausted", "ownerStop"] } } }, { type: "null" }] },
+	plan_origin: { enum: ["new", "adopted", null] },
+	plan_path: { type: ["string", "null"] }, plan_sha256: { type: ["string", "null"] }, plan_section: { type: ["string", "null"] },
+	adoption: { type: ["object", "null"] }, mission_scope: { type: ["object", "null"] }, land_route: { type: ["object", "null"] },
+	live_boxes: { type: "array", items: { type: "object" } }, waiting: { enum: ["WAITING:device", "WAITING:simulator", "WAITING:owner", null] },
+	worker_action_valid: { type: ["boolean", "null"] }, required_facts: { type: "array", items: { type: "string" } },
+	input_freshness: { type: "object" }, facts_digest: { type: "string" }, fact_values: { type: "object" },
+	next_action: { anyOf: [actionSchema, { type: "null" }] },
+	actions: { type: "array", maxItems: 1, items: actionSchema }, facts: { type: "object", description: "Observation summaries (count, up to ten ids, ids_omitted, source); --full-facts returns complete observation values" },
+	applicable_skills: { type: "array", items: { type: "object", required: ["skill", "station", "mandatory", "trigger", "why"], properties: {
+		skill: { type: "string" }, station: { type: "string" }, mandatory: { type: "boolean" }, trigger: { type: "string" }, why: { type: "string" },
+	} } },
+	adapters: { type: "array", items: { type: "object", required: ["name", "status", "source"], properties: {
+		name: { type: "string" }, status: { enum: ["KNOWN", "UNKNOWN"] }, source: { type: "string" }, reason: { type: "string" },
+	} } },
+} };
+export const NEXT_UNAVAILABLE_DATA_SCHEMA: DataSchema = { type: "object", required: ["overall", "stage", "stage_fact", "next_action", "facts", "adapters"], properties: {
+	actions: false,
+	overall: { enum: ["UNKNOWN"] }, stage: { enum: ["UNKNOWN"] }, stage_fact: { type: "object" }, next_action: { type: "null" },
+	facts: { type: "object" }, adapters: { type: "array", items: { type: "object", required: ["name", "status", "source"], properties: {
+		name: { type: "string" }, status: { enum: ["KNOWN", "UNKNOWN"] }, source: { type: "string" }, reason: { type: "string" },
+	} } },
+} };
+export const NEXT_RESULT_DATA_SCHEMA: DataSchema = { type: "object", required: [], properties: {},
+	allOf: [{ oneOf: [NEXT_DATA_SCHEMA, NEXT_UNAVAILABLE_DATA_SCHEMA] }] };
+
+/** Incomplete or truncated decision producers must stop the read, never become actions:[]. */
+export function incompleteProducers(read: StageRead, facts: Observations, settlementDecision: settlement.Decision | null): ProducerProblem[] {
+	const problems: ProducerProblem[] = [];
+	const seen = new Set<string>();
+	const add = (fact: Fact, source: string, reason: string) => {
+		const key = `${fact}\0${source}\0${reason}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		problems.push({ fact, source, reason });
+	};
+	for (const [name, observation] of Object.entries(read.observations)) {
+		if (observation?.status !== "UNKNOWN" || name === "seat") continue;
+		add(name as Fact, observation.source, String(observation.value ?? "unknown"));
+	}
+	const fatalAdapters: Partial<Record<AdapterName, Fact>> = { issues: "tracker", ready: "ready", cycles: "tracker", blocked: "tracker", git: "git" };
+	for (const [name, fact] of Object.entries(fatalAdapters) as [AdapterName, Fact][]) {
+		const observation = facts[name];
+		if (observation?.status === "UNKNOWN") add(fact, observation.source, observation.reason);
+	}
+	const triage = facts.triage;
+	if (triage?.status === "UNKNOWN") add("tracker", triage.source, triage.reason);
+	if (settlementDecision?.kind === "unknown") {
+		const fact: Fact = read.observations.tracker ? "tracker" : read.observations.plan ? "plan" : "repo";
+		add(fact, "Board settlement", settlementDecision.reason);
+	}
+	return problems;
+}

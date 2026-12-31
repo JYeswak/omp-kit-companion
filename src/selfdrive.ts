@@ -544,9 +544,20 @@ export async function dispatchSelfdrive(options: SelfdriveDispatchOptions): Prom
 		code: 0, data: options.nextData, commands: options.nextData.next_action?.commands ?? [], verification: "UNVERIFIED", warnings: [],
 	});
 	if (nextResult === null || nextResult.code !== 0) {
-		const message = nextResult === null ? "selfdrive dispatch needs a live omp-kit next result" : "omp-kit next did not produce a stage and action";
+		const data = nextResult !== null ? nextResult.data : null;
+		const stageFact = data !== null && "stage_fact" in data ? data.stage_fact : undefined;
+		const error = nextResult !== null ? nextResult.errors?.[0] : undefined;
+		const message = nextResult === null ? "selfdrive dispatch needs a live omp-kit next result"
+			: error?.message ? `omp-kit next ${error.code}: ${error.message}`
+			: stageFact ? `omp-kit next UNKNOWN ${stageFact.name ?? "stage"} (${stageFact.source ?? "omp-kit next"}): ${String(stageFact.value ?? "UNKNOWN")}`
+			: "omp-kit next did not produce a stage and action";
+		const fact = stageFact?.name ?? "stage";
+		const source = stageFact?.source ?? error?.code ?? "omp-kit next";
+		const reason = error?.message ?? (stageFact ? String(stageFact.value ?? "UNKNOWN") : message);
+		const digest = data !== null && "facts_digest" in data ? data.facts_digest : undefined;
+		const stage = data !== null && "stage" in data ? data.stage : "UNKNOWN";
 		appendRecord(ledgerPath, records, { schema: 1, event: "red", at: nowIso, at_ms: nowMs, repo, seat,
-			outcome: "SELFDRIVE_INPUT_EXPIRED", source: "omp-kit next", fact: "stage", reason: message });
+			...(digest ? { digest } : {}), stage, outcome: "SELFDRIVE_INPUT_EXPIRED", source, fact, reason });
 		return refusalResult({ composer: null, envelope: null, metrics: summarizeSelfdriveMetrics(records, repo, seat) },
 			"SELFDRIVE_INPUT_EXPIRED", "SELFDRIVE_INPUT_EXPIRED", message, "Fix the unreadable repo/tracker input; no prompt was sent.");
 	}

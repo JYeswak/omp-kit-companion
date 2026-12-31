@@ -2,14 +2,17 @@ import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { run } from "./kitlib/run.ts";
+import { incompleteProducers, type AdapterName, type Observation } from "./next-completeness.ts";
+export { NEXT_DATA_SCHEMA, NEXT_UNAVAILABLE_DATA_SCHEMA, NEXT_RESULT_DATA_SCHEMA } from "./next-completeness.ts";
+export type { AdapterName, Observation } from "./next-completeness.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
-import type { DataSchema } from "./commands.ts";
+
 import { parseSkillStations, skillStationReport, type ApplicableSkill } from "./skill-stations.ts";
 import { stableJson } from "./planning-end-state.ts";
 import { sameSeatIdentity } from "./planning-convert.ts";
 import { isRecord } from "./type-guards.ts";
 import { parseDeclaredPaths } from "./bead-pipeline.ts";
-import { action, detectNextStage, isRow, planningAction, quote, scopeSummary, sha256, shell, STAGES, STATIONS,
+import { action, detectNextStage, isRow, planningAction, quote, scopeSummary, sha256, shell,
 	type Action as StageAction, type Fact, type LandRoute, type Row, type Scope, type Stage, type StageDecision, type StageFact, type Station as StageStation } from "./next-stage.ts";
 import { FactUnavailable, note, readCommand, readStage, type NextRuntime, type StageRead } from "./next-substrate.ts";
 import { readLiveBoxes, type LiveBoxFact, type Waiting } from "./next-live.ts";
@@ -19,8 +22,6 @@ export { classify, classifyComplete, claimLease, applyScan, bestEligible, bestWa
 export type { Decision as SettlementDecision, Scope as SettlementScope, Cursor as SettlementCursor, Lease as SettlementLease, WaitKey as SettlementWaitKey, WorkItem as SettlementWorkItem, Evidence as SettlementEvidence, PendingEvent as SettlementPendingEvent, ScoreState as SettlementScoreState } from "./next-action-settlement.ts";
 export type Station = StageStation | "sweep";
 export type Action = Omit<StageAction, "station" | "commands"> & { station: Station; commands: [string, ...string[]] };
-export type Observation = { status: "KNOWN"; value: unknown; source: string } | { status: "UNKNOWN"; value: null; source: string; reason: string };
-export type AdapterName = "issues" | "cycles" | "blocked" | "ready" | "triage" | "git" | "changes" | "acks" | "scratch" | "pulse" | "sitrep";
 export type NextOptions = { role: string; repo?: string; agent?: string; fullFacts?: boolean; kitVersion?: string; resultDir?: string };
 export type Context = { repo: string; agent: string | null };
 export type Adapter = (context: Context) => Promise<Observation>;
@@ -52,7 +53,7 @@ export function command(tool: string, args: (c: Context) => string[], parse: (te
 		try {
 			const result = await runtime.run(argv, { cwd: c.repo, deadline_s: 10, grace_s: 0.2, max_output_bytes: 16 * 1024 * 1024 });
 			if (result.timed_out) return unknown(source, "timeout after 10 s");
-			if (result.truncated) return unknown(source, "output truncated");
+			if (result.truncated || result.total_truncated) return unknown(source, "output truncated");
 			if (result.rc !== 0) return unknown(source, `exit ${result.rc}: ${new TextDecoder().decode(result.stderr).trim()}`);
 			try { return { status: "KNOWN", value: parse(new TextDecoder().decode(result.stdout)), source }; }
 			catch (error) {
@@ -66,7 +67,11 @@ export function command(tool: string, args: (c: Context) => string[], parse: (te
 const list = (text: string) => {
 	const v: unknown = JSON.parse(text);
 	if (records(v)) return v;
-	if (isRecord(v) && records(v.issues) && v.has_more !== true) return v.issues;
+	if (isRecord(v) && records(v.issues)) {
+		if (typeof v.has_more !== "boolean") throw Error("incomplete list response: has_more must be boolean");
+		if (v.has_more) throw Error("partial list response: has_more is true");
+		return v.issues;
+	}
 	if (isRecord(v) && records(v.cycles)) return v.cycles;
 	throw Error("unsupported or incomplete list");
 };
@@ -241,32 +246,6 @@ export function realNextAdapters(): Adapters {
 	};
 }
 
-const actionSchema = { type: "object", required: ["station", "why", "commands", "completion", "required_facts", "live_box"], properties: {
-	station: { enum: [...STATIONS, "sweep"] },
-	why: { type: "string" }, commands: { type: "array", minItems: 1, items: { type: "string" } },
-	completion: { type: "string" }, required_facts: { type: "array", items: { type: "string" } },
-	live_box: { type: ["number", "null"] }, bead: { type: "string" },
-} };
-export const NEXT_DATA_SCHEMA: DataSchema = { type: "object", required: ["role", "repo", "seat", "stage", "stage_fact", "settlement", "plan_origin", "plan_path", "plan_sha256", "plan_section", "adoption", "mission_scope", "land_route", "live_boxes", "waiting", "worker_action_valid", "required_facts", "input_freshness", "facts_digest", "fact_values", "next_action", "actions", "facts", "adapters", "applicable_skills"], properties: {
-	role: { enum: ["worker", "director"] }, repo: { type: "string" }, seat: { type: ["string", "null"] },
-	stage: { enum: STAGES }, stage_fact: { type: "object" },
-	settlement: { anyOf: [{ type: "object", required: ["kind"], properties: { kind: { enum: ["claim", "waitHeld", "listen", "unknown", "exhausted", "ownerStop"] } } }, { type: "null" }] },
-	plan_origin: { enum: ["new", "adopted", null] },
-	plan_path: { type: ["string", "null"] }, plan_sha256: { type: ["string", "null"] }, plan_section: { type: ["string", "null"] },
-	adoption: { type: ["object", "null"] }, mission_scope: { type: ["object", "null"] }, land_route: { type: ["object", "null"] },
-	live_boxes: { type: "array", items: { type: "object" } }, waiting: { enum: ["WAITING:device", "WAITING:simulator", "WAITING:owner", null] },
-	worker_action_valid: { type: ["boolean", "null"] }, required_facts: { type: "array", items: { type: "string" } },
-	input_freshness: { type: "object" }, facts_digest: { type: "string" }, fact_values: { type: "object" },
-	next_action: { anyOf: [actionSchema, { type: "null" }] },
-	actions: { type: "array", maxItems: 1, items: actionSchema }, facts: { type: "object", description: "Observation summaries (count, up to ten ids, ids_omitted, source); --full-facts returns complete observation values" },
-	applicable_skills: { type: "array", items: { type: "object", required: ["skill", "station", "mandatory", "trigger", "why"], properties: {
-		skill: { type: "string" }, station: { type: "string" }, mandatory: { type: "boolean" }, trigger: { type: "string" }, why: { type: "string" },
-	} } },
-	adapters: { type: "array", items: { type: "object", required: ["name", "status", "source"], properties: {
-		name: { type: "string" }, status: { enum: ["KNOWN", "UNKNOWN"] }, source: { type: "string" }, reason: { type: "string" },
-	} } },
-} };
-
 /** Keep the decision context, not the tracker or patch bodies. Full observations remain opt-in. */
 function summarizeFact(fact: Observation): Observation {
 	if (fact.status === "UNKNOWN") return { ...fact, source: fact.source.slice(0, 1024), reason: fact.reason.slice(0, 1024) };
@@ -304,7 +283,8 @@ export type NextData = {
 	applicable_skills: ApplicableSkill[];
 };
 export type NextResult = { code: 0; data: NextData; commands: string[]; verification: "UNVERIFIED"; warnings: string[] }
-	| { code: 2; data: Partial<NextData> & { overall: "NOT_RUN" }; commands: string[]; verification: "NOT_RUN"; errors: { code: string; message: string; remediation: string }[] };
+	| { code: 2; data: Partial<NextData> & { overall: "NOT_RUN" }; commands: string[]; verification: "NOT_RUN"; errors: { code: string; message: string; remediation: string }[] }
+	| { code: 3; data: Partial<NextData> & { overall: "UNKNOWN" }; commands: string[]; verification: "NOT_RUN"; errors: { code: string; message: string; remediation: string }[]; warnings: string[] };
 
 const seatMatches = (value: unknown, seat: string) => typeof value === "string" && sameSeatIdentity(value, seat);
 function fingerprint(row: Row) {
@@ -748,6 +728,15 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	if (!candidate && workerValid !== false && !waiting && stage.stage !== "UNKNOWN" && settlementDecision === null) { const ready = await observe("ready");
 		if (ready.status === "KNOWN" && Array.isArray(ready.value) && ready.value.length === 0 && splitClaimable(eligibleRows(read)).claimable.length === 0) { candidate = sweepAction(required); required = candidate.required_facts; }
 	}
+	const problems = candidate === null ? incompleteProducers(read, facts, settlementDecision) : [];
+	if (problems.length) {
+		const primary = problems[0]!;
+		candidate = null;
+		if (beadStage) workerValid = false;
+		required = [...new Set<Fact>([...required, primary.fact])];
+		note(read, at, primary.fact, primary.source, primary.reason, "UNKNOWN");
+		stage = { stage: "UNKNOWN", fact: primary.fact, required };
+	}
 	await optional;
 	const presented: Observations = {};
 	const warnings: string[] = [];
@@ -781,15 +770,24 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 		const fact = read.observations[name];
 		return [name, fact?.status === "KNOWN" ? fact.value : "UNKNOWN"];
 	}));
-	const origin = input.adopted ? "adopted" : plan ? "new" : null;
+	const origin: "adopted" | "new" | null = input.adopted ? "adopted" : plan ? "new" : null;
 	const fact_values = { stage: stage.stage, settlement: settlementDecision, plan_origin: origin, plan_sha256: plan?.sha ?? null, plan_section: section,
 		mission_scope: scope, land_route: plan?.land ?? null, next_action: candidate, live_boxes: live, waiting, required: stableFacts };
-	const data: NextData = { role: options.role, repo: context.repo, seat: context.agent, stage: stage.stage, stage_fact: stageFact,
+	const baseData = { role: options.role, repo: context.repo, seat: context.agent, stage: stage.stage, stage_fact: stageFact,
 		settlement: settlementDecision, plan_origin: origin, plan_path: plan?.path ?? null, plan_sha256: plan?.sha ?? null, plan_section: section,
 		adoption: read.adoption, mission_scope: scope, land_route: plan?.land ?? null, live_boxes: live, waiting, worker_action_valid: workerValid,
 		required_facts: required, input_freshness: read.observations, facts_digest: sha256(stableJson(fact_values)), fact_values,
-		next_action: candidate, actions: candidate ? [candidate] : [], facts: presented, adapters: adaptersOut, applicable_skills: skills.applicable_skills };
-	return { code: 0, data, commands: candidate?.commands ?? [], verification: "UNVERIFIED", warnings: [...warnings, ...settlementWarnings, ...skippedWarnings, ...skills.warnings] };
+		next_action: candidate, facts: presented, adapters: adaptersOut, applicable_skills: skills.applicable_skills };
+	const allWarnings = [...warnings, ...settlementWarnings, ...skippedWarnings, ...skills.warnings];
+	if (problems.length) {
+		const detail = problems.map(problem => `${problem.fact} (${problem.source}): ${problem.reason}`).join("; ");
+		return { code: 3, data: { ...baseData, overall: "UNKNOWN" }, commands: [], verification: "NOT_RUN",
+			errors: [{ code: "UNKNOWN", message: `UNKNOWN producer read incomplete: ${detail}`,
+				remediation: "Restore the incomplete or truncated producer read before requesting the next action; no action was emitted." }],
+			warnings: allWarnings };
+	}
+	const data: NextData = { ...baseData, actions: candidate ? [candidate] : [] };
+	return { code: 0, data, commands: candidate?.commands ?? [], verification: "UNVERIFIED", warnings: allWarnings };
 }
 
 export function formatNext(data: NextData): string {
