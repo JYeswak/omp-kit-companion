@@ -21,7 +21,7 @@
 # Usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N] [--hotfix-decision J-YYYY-MM-DD-NN]
 # Test seams: AUTOCUT_RELEASES_JSON (file with `gh api .../releases` output), AUTOCUT_RELEASE_LOCAL (release
 # command), AUTOCUT_INSTALL (install command, called as: INSTALL VERSION), AUTOCUT_NO_FETCH=1, AUTOCUT_ADVANCE
-# (the advance worker command).
+# (the advance worker command), AUTOCUT_QUALIFY (release-verdict starter command, called with SHA).
 # Exit: 0 decided (CUT done, WAIT, or dry-run done), 2 usage, 4 refused or failed (named on stderr).
 set -u
 
@@ -201,7 +201,7 @@ newer() { # A B: status 0 when version A > B
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)" = "$1" ] && [ "$1" != "$2" ]
 }
 
-source_sha='' version='' skipped='' resume=0
+source_sha='' version='' skipped='' resume=0 miss_sha='' miss_version=''
 # AUTOCUTRESUME1 (ompkit-sx22n): v0.2.174 was tagged as a draft, attest failed twice on a GitHub 502, and every later
 # run skipped its commit as "tagged" while newer main commits still stated 0.2.174, so the release line stopped until a
 # hand resume. A kept draft is therefore resumed here before any candidate is considered. release-local's resume stage
@@ -267,6 +267,31 @@ for sha in $candidates; do
 		skipped="$skipped ${sha%"${sha#??????????}"}:product-bead-floor"
 		continue
 	}
+	# AUTOCUTQUALIFY1 (ompkit-hbt6q.1): lands defer qualification to the release owner
+	# (DEFERRED_TO_RELEASE), so a head with no verdict yet reads MISS. Remember the newest
+	# such candidate: a MISS means nothing has started the main-role suite for it, while a
+	# FAIL or an unreadable store keeps today's WAIT below. A tree that predates the store
+	# stays on hosted CI alone.
+	if git -C "$ROOT" cat-file -e "$sha:scripts/full-suite-verdict-store.py" 2>/dev/null; then
+		export_dir="$WORK/export.$sha"
+		mkdir -p "$export_dir"
+		if ! git -C "$ROOT" archive "$sha" | tar -xf - -C "$export_dir"; then
+			skipped="$skipped ${sha%"${sha#??????????}"}:no-export"
+			continue
+		fi
+		tree=$(git -C "$ROOT" rev-parse "$sha^{tree}")
+		verdict_rc=0
+		verdict=$(run_bounded --timeout 30 -- sh -c '
+			cd "$1/scripts" || exit 1
+			[ ! -f ./fixed-env.sh ] || . ./fixed-env.sh
+			exec python3 -B -m full-suite-verdict-store require-pass --repo "$2" --tree "$3" --role main --judge-root "$1" --suite-root "$1"
+		' sh "$export_dir" "$ROOT" "$tree" 2>/dev/null) || verdict_rc=$?
+		if [ "$verdict_rc" -ne 0 ] || [ "$verdict" != PASS ]; then
+			if [ -z "$miss_sha" ] && [ "$verdict" = MISS ]; then miss_sha=$sha miss_version=$candidate_version; fi
+			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(${verdict:-unavailable})"
+			continue
+		fi
+	fi
 	ci=$(run_bounded --timeout 40 -- \
 		sh "$scripts/release-preflight.sh" ci "$REPO_SLUG" "$sha") || {
 		skipped="$skipped ${sha%"${sha#??????????}"}:${ci:-CI_NOT_GREEN lookup-failed}"
@@ -277,6 +302,46 @@ for sha in $candidates; do
 done
 
 if [ -z "$source_sha" ]; then
+	# AUTOCUTQUALIFY1 (ompkit-hbt6q.1): lands defer qualification to the release owner, so
+	# every head reads NOT_QUALIFIED(MISS) until something starts the main-role suite. When the
+	# newest otherwise-eligible candidate is a MISS, start the reconciler once per tick (run
+	# mode only, never plan or --dry-run) and log QUALIFYING with its sha instead of WAIT. A
+	# request already recorded for that sha logs QUALIFYING without a second starter call; any
+	# other verdict state (FAIL, unavailable) keeps today's WAIT.
+	if [ -n "$miss_sha" ] && [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+		qualify_db=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || qualify_db=''
+		[ -n "$qualify_db" ] && qualify_db="$qualify_db/omp-kit/release-qualification/requests-v1.sqlite3"
+		qualify_inflight=0
+		if [ -f "${qualify_db:-/nonexistent}" ]; then
+			if python3 -c 'import sqlite3,sys
+try:
+    con=sqlite3.connect(sys.argv[1])
+    row=con.execute("SELECT 1 FROM requests WHERE sha=? AND done=0",(sys.argv[2],)).fetchone()
+    sys.exit(0 if row else 1)
+except Exception:
+    sys.exit(1)' "$qualify_db" "$miss_sha" 2>/dev/null; then
+				qualify_inflight=1
+			fi
+		fi
+		if [ "$qualify_inflight" = 0 ]; then
+			qualify_rc=0
+			if [ -n "${AUTOCUT_QUALIFY:-}" ]; then
+				# shellcheck disable=SC2086 # fixture command may carry its interpreter
+				run_bounded --timeout 30 -- $AUTOCUT_QUALIFY "$miss_sha" || qualify_rc=$?
+			else
+				run_bounded --timeout 30 -- python3 -B "$scripts/release-verdict-start.py" "$ROOT" --reconcile >/dev/null 2>&1 || qualify_rc=$?
+			fi
+			if [ "$qualify_rc" -ne 0 ]; then
+				skipped="$skipped ${miss_sha%"${miss_sha#??????????}"}:QUALIFY_FAILED"
+			else
+				decide QUALIFYING "newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); release qualification requested" "$miss_sha" "$miss_version"
+				exit 0
+			fi
+		else
+			decide QUALIFYING "newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); qualification already requested" "$miss_sha" "$miss_version"
+			exit 0
+		fi
+	fi
 	# AUTOCUTPUBLISHED1 (ompkit-2hvrj): a cut that publishes and then fails its post-publish verify
 	# (v0.2.215: public download curl 56 after publish) leaves the release Latest but NOT installed;
 	# the next tick sees that tag as its base and looks only for newer candidates. When the newest
