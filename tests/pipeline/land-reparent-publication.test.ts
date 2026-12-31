@@ -8,12 +8,14 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "n
 import { join } from "node:path";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
+import { initLiveReviewer } from "../cli/live-reviewer-fixture.ts";
 import { makeHarness, type Harness } from "./harness.ts";
 
 setDefaultTimeout(fixtureDeadlineS(240) * 1000);
 
 const BEAD = "kit-reparent";
 const PR_URL = "https://github.com/example/fixture/pull/74";
+initLiveReviewer(`TestSeat-reviewer-${BEAD}`);
 
 function git(h: Harness, cwd: string, ...args: string[]): string {
 	const result = runFixture(["git", ...args], { cwd, env: h.env, floor_s: 60 });

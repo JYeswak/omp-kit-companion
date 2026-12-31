@@ -4,12 +4,14 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { type PipelineLedger, prCiPollSeconds, prCiWaitSeconds, queueRouteFor } from "../../src/bead-pipeline.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
+import { initLiveReviewer } from "../cli/live-reviewer-fixture.ts";
 import { makeHarness, type Harness } from "./harness.ts";
 
 setDefaultTimeout(fixtureDeadlineS(120) * 1000);
 
 const BEAD = "kit-pr-ci";
 const PR_URL = "https://github.com/example/fixture/pull/73";
+initLiveReviewer(`TestSeat-reviewer-${BEAD}`);
 
 function git(h: Harness, cwd: string, ...args: string[]): string {
 	const result = runFixture(["git", ...args], { cwd, env: h.env, floor_s: 60 });
