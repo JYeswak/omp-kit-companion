@@ -1,0 +1,1 @@
+- Every confirmed hosted release now appends a canonical `PUBLISHED` record with its source, version, cutter identity, cut start and publication timestamp, and sends one idempotent releases/chief Board page even when the release is cut by a copied controller or stock autocut.

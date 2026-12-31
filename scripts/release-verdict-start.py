@@ -80,7 +80,7 @@ def board_sanitize(value: str | None) -> str:
     return "".join(c if c.isprintable() and c not in "@[]`" else "?" for c in (value or "unknown"))
 def board_text(value: str | None, limit: int) -> str:
     return board_sanitize(value)[:limit]
-AUTOCUT_ACTIONS = frozenset({"FAILED", "REFUSED", "WAIT", "STALLED"})
+AUTOCUT_ACTIONS = frozenset({"FAILED", "REFUSED", "WAIT", "STALLED", "PUBLISHED"})
 def page_reason(v: object, n: int) -> str: return board_sanitize(" ".join(str(v or "").split()))[:max(1, n)]
 def page_read(path: Path, limit: int = 4 << 20) -> list[dict]:
     try: raw = path.read_text(encoding="utf-8", errors="replace")[-limit:]
@@ -132,8 +132,8 @@ def page_dispatch(root: Path, log_path: Path, row: dict, env: dict[str, str]) ->
             return
         page_action, source, version = "WAIT_NO_PASS", "unknown", "unknown"
         day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
-    repo = env.get("OMP_KIT_REPO") or Path(root).resolve().name or "unknown"
-    key = ":".join(["autocut-release", board_text(repo, 80), source, version, page_action] + ([day] if day else []))
+    repo = row.get("repo") if isinstance(row.get("repo"), str) and row.get("repo").strip() else (env.get("OMP_KIT_REPO") or Path(root).resolve().name or "unknown")
+    key = ":".join(["autocut-release", board_text(repo, 80), version, page_action]) if page_action == "PUBLISHED" else ":".join(["autocut-release", board_text(repo, 80), source, version, page_action] + ([day] if day else []))
     digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
     base = env.get("OMP_KIT_AUTOCUT_PAGE_STATE") or env.get("AUTOCUT_PAGE_STATE"); state = Path(base) if base else log_path.parent / "autocut-page"
     for sub in ("ack", "locks", "dispositions"): (state / sub).mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -171,6 +171,32 @@ def detach_closed() -> None:
         except (AttributeError, ValueError, OSError): max_fd = 256
         os.closerange(3, max_fd)
     except OSError: pass
+def publish_record_main(root: Path, log_arg: str | None) -> int:
+    raw = os.environ.pop("OMP_KIT_RELEASE_RECORD_JSON", None)
+    if raw is None:
+        if sys.stdin.isatty(): return 2
+        raw = sys.stdin.read(65536)
+    try: data = json.loads(raw[:65536])
+    except ValueError: print("release-publish-record: invalid payload", file=sys.stderr); return 2
+    if not isinstance(data, dict): return 2
+    repo = board_text(str(data.get("repo") or ""), 120); version = board_text(str(data.get("version") or ""), 40); source = board_text(str(data.get("source") or ""), 80)
+    if not repo or not version or not source: print("release-publish-record: missing repository, version or source", file=sys.stderr); return 2
+    actor = board_text(str(data.get("actor") or "unknown"), 40); route = board_text(str(data.get("route") or "direct"), 24); controller = board_text(str(data.get("controller_sha256") or "unknown"), 80); cut_start = data.get("cut_start") if isinstance(data.get("cut_start"), str) and data.get("cut_start") else None; published = data.get("published_at") if isinstance(data.get("published_at"), str) and data.get("published_at") else None
+    log_path = Path(log_arg).resolve() if log_arg else Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "autocut.log"; state = log_path.parent / "autocut-publish"; state.mkdir(parents=True, exist_ok=True, mode=0o700); lock_fd = os.open(str(state / (hashlib.sha256(f"{repo}:{version}".encode("utf-8")).hexdigest() + ".lock")), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX); existing = next((r for r in page_read(log_path) if r.get("action") == "PUBLISHED" and r.get("repo") == repo and r.get("version") == version), None)
+        if existing is not None and existing.get("source") != source:
+            print(f"PUBLISHED_RECORD_CONFLICT: {repo} v{version} already recorded from {existing.get('source')}; refusing conflicting source {source}", file=sys.stderr); return 3
+        if existing is not None: row = existing
+        else:
+            reason = f"hosted release v{version} published from {source} via {route} by {actor}; published_at={published or 'unavailable'}; installed_at=unknown"; row = {"at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "mode": "run", "action": "PUBLISHED", "reason": reason, "repo": repo, "source": source, "version": version, "cutter": {"actor": actor, "route": route, "controller_sha256": controller}, "cut_start": cut_start, "published_at": published, "installed_at": None, "dry_run": False}
+            try: log_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700); open(log_path, "a", encoding="utf-8").write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+            except OSError as error: print(f"PUBLISH_RECORD_APPEND_FAILED: {error}", file=sys.stderr); return 4
+    finally: fcntl.flock(lock_fd, fcntl.LOCK_UN); os.close(lock_fd)
+    detach_closed()
+    try: page_dispatch(root, log_path, row, dict(os.environ))
+    except (OSError, RuntimeError, ValueError, sqlite3.Error): pass
+    return 0
 def autocut_page_main(root: Path, log_arg: str | None) -> int:
     raw = os.environ.pop("OMP_KIT_AUTOCUT_PAGE_ROW", None)
     if raw is None:
@@ -412,7 +438,6 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
                 return None
         evidence_at[sha] = evidence
         if evidence["result"] == "PASS":
-            # A passing midpoint is known-good ground: settling it is safe, and the next wake anchors on it.
             settle(db, root, sha, owners.get(sha), evidence, notify_fail=False)
             lo = middle + 1
         else:
@@ -425,7 +450,6 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
             log(f"bisect could not judge the culprit {culprit}; the batch stays open for the next run")
             return None
     if evidence["result"] == "FAIL":
-        # The record write is best effort; the notification is the batch's verdict, so it is not gated on it.
         attach_culprit(root, culprit, evidence)
     if notify(root, culprit, owners.get(culprit), evidence):
         # Settled only once the verdict is delivered: a Board outage leaves the row open for the next wake, which
@@ -447,7 +471,6 @@ def apply_tip_verdict(db: sqlite3.Connection, root: Path, rows: list, tip_sha: s
         terminal_seen.update(order)
         return "handled"
     if not order:
-        # A lone red tip: the post is the whole verdict, and nothing was narrowed, so no culprit is claimed.
         if settle_tip:
             settle(db, root, tip_sha, owners.get(tip_sha), evidence)
         terminal_seen.add(tip_sha)
@@ -529,7 +552,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                 settled = db.execute("SELECT done FROM requests WHERE sha=?", (tip_sha,)).fetchone()
                 evidence = readback(root, tip_sha) if settled is not None and settled[0] == 1 else None
                 if evidence is not None:
-                    # Already settled and read back above (or in the previous wake): nothing to judge.
                     terminal_seen.add(tip_sha)
                     progressed = True
                 else:
@@ -713,6 +735,8 @@ def report_status(root: Path, as_json: bool) -> int:
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[1] == "--autocut-page":
         return autocut_page_main(Path(argv[2]).resolve(), argv[3] if len(argv) > 3 else None)
+    if len(argv) >= 3 and argv[1] == "--release-publish-record":
+        return publish_record_main(Path(argv[2]).resolve(), argv[3] if len(argv) > 3 else None)
     if len(argv) >= 10 and argv[1] == "--autocut-stall-watch":
         return autocut_stall_watch_main(Path(argv[2]).resolve(), argv[3], argv[4], argv[5], argv[6], argv[7], argv[8], argv[9])
     if "--status" in argv[1:]:
