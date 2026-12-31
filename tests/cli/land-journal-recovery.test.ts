@@ -1,8 +1,8 @@
 /** LANDJOURNALRECOVER1: write-time journal admission, kernel-locked rotation and recovery. */
 // Affected-test source dependencies: src/land-published-receipt.ts src/land-close.ts src/commands.ts src/cli.ts
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { MAX_JOURNAL_BYTES, MAX_JOURNAL_LINES, MAX_ROW_BYTES, SAFETY_RESERVE_BYTES, SAFETY_RESERVE_LINES, appendJournalRow, journalLockResource, readJournal, recoverLandJournal, runPreTransportGate } from "../../src/land-published-receipt.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -12,6 +12,27 @@ import { exactParentRun, exactParentSetup } from "./land-exact-parent.helpers.ts
 import { cliPath, commandEnvironment, git, remoteHead, responseCode, stringEnvironment } from "./private-index-land.helpers.ts";
 
 const PUBLICATION_REF = "refs/heads/main";
+let stateRoot: ReturnType<typeof ownedTmp>;
+let savedHome: string | undefined;
+let savedXdgStateHome: string | undefined;
+beforeAll(() => {
+	stateRoot = ownedTmp("land-journal-recovery-state");
+	savedHome = process.env.HOME;
+	savedXdgStateHome = process.env.XDG_STATE_HOME;
+	const home = resolve(stateRoot.path, "home");
+	const xdgStateHome = resolve(stateRoot.path, "xdg-state");
+	mkdirSync(home, { recursive: true });
+	mkdirSync(xdgStateHome, { recursive: true });
+	process.env.HOME = home;
+	process.env.XDG_STATE_HOME = xdgStateHome;
+});
+afterAll(() => {
+	if (savedHome === undefined) delete process.env.HOME;
+	else process.env.HOME = savedHome;
+	if (savedXdgStateHome === undefined) delete process.env.XDG_STATE_HOME;
+	else process.env.XDG_STATE_HOME = savedXdgStateHome;
+	stateRoot.cleanup();
+});
 
 function journalRepo(): string {
 	const root = ownedTmp("land-journal-recovery").path;

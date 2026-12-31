@@ -58,6 +58,16 @@ run_bounded() (
 	exec python3 -B pysafe.py run "$@"
 )
 
+# AUTOCUTPAGE1: hand the exact appended row to the detached release Board pager. Only the
+# fork+setsid acknowledgement is waited for; the bounded worker owns the 2 s Board call.
+page_decision() { # ROW
+	OMP_KIT_AUTOCUT_PAGE_ROW=$1
+	export OMP_KIT_AUTOCUT_PAGE_ROW
+	run_bounded --timeout 2 -- python3 -B "$scripts/release-verdict-start.py" \
+		--autocut-page "$ROOT" "$log" >/dev/null 2>&1 || :
+	unset OMP_KIT_AUTOCUT_PAGE_ROW
+}
+
 # LANDORWAIT1: a bot-created next-version advance PR used to wait for a human forever.
 # Land a clean one; wait only when it conflicts, is off-main, or the repository is absent.
 advance_land_pr() { # URL VERSION SOURCE -- 0 landed, 3 wait (reason on stderr)
@@ -160,6 +170,9 @@ decide() { # ACTION REASON [SOURCE VERSION]: one JSON line to stdout and the log
 		--arg base "${base_tag:-}" --arg mode "$mode" --argjson dry "$dry_run" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 		'{at:$at, mode:$mode, action:$action, reason:$reason, source:$source, version:$version, base:$base, dry_run:($dry==1)} | with_entries(select(.value != ""))')
 	printf '%s\n' "$line" | tee -a "$log"
+	case "${mode}:${dry_run}:$1" in
+		run:0:FAILED|run:0:REFUSED|run:0:WAIT) page_decision "$line" ;;
+	esac
 }
 
 [ "${AUTOCUT_NO_FETCH:-0}" = 1 ] || git -C "$ROOT" fetch -q origin '+refs/heads/main:refs/remotes/origin/main' || die "git fetch origin main failed"
@@ -172,7 +185,7 @@ else
 fi
 BASE_FILTER='[.[][] | select(.draft == false and .prerelease == false and (.tag_name | test("^v[0-9]+[.][0-9]+[.][0-9]+$")))] | sort_by(.tag_name | ltrimstr("v") | split(".") | map(tonumber)) | last // empty'
 base=$(jq -c "$BASE_FILTER" "$WORK/releases.json") || die "unreadable releases list"
-[ -n "$base" ] || die "no published base release"
+[ -n "$base" ] || { decide REFUSED "no published base release"; die "no published base release"; }
 base_tag=$(printf '%s' "$base" | jq -r .tag_name)
 base_at=$(printf '%s' "$base" | jq -r '.published_at // .created_at')
 base_epoch=$(jq -rn --arg t "$base_at" '$t | fromdateiso8601') || die "unreadable release date $base_at"
