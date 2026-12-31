@@ -42,7 +42,6 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize, relative, sep } from "node:path";
 import process from "node:process";
-import { runSync } from "../src/kitlib/run.ts";
 
 const SOURCE_EXT = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"];
 const TEST_SUFFIX = [".test.ts", ".test.tsx", ".test.mts", ".test.js", ".test.mjs", ".test.sh", "_test.py"];
@@ -457,8 +456,9 @@ const SCRIPT_TEST_PAIRS: Record<string, readonly string[]> = {
 };
 
 /** Tracked index paths when ROOT is a git toplevel (else null): --scan-only ignores untracked files. */
-function trackedAtRoot(root: string): ReadonlySet<string> | null {
+async function trackedAtRoot(root: string): Promise<ReadonlySet<string> | null> {
 	try {
+		const { runSync } = await import("../src/kitlib/run.ts");
 		const top = runSync(["git", "-C", root, "rev-parse", "--show-toplevel"], { deadline_s: 5000 });
 		if (top.rc !== 0) return null;
 		const topPath = Buffer.from(top.stdout).toString().trim();
@@ -690,7 +690,7 @@ const USAGE = "usage: affected-tests.ts --root DIR [--changed-file PATH ...] [--
 	"       affected-tests.ts --plan [--root DIR] --budget-secs N --workers K [--timings FILE ...] [--deferred-out FILE] [--changed-file PATH ...] -- TEST...\n" +
 	"       affected-tests.ts --root DIR --importers [--changed-file PATH ...]\n";
 
-function main(argv: readonly string[]): number {
+async function main(argv: readonly string[]): Promise<number> {
 	let root = "";
 	let explain = false;
 	let importersOnly = false;
@@ -762,7 +762,7 @@ function main(argv: readonly string[]): number {
 		return 0;
 	}
 	if (scanOnly) {
-		const tracked = trackedAtRoot(root);
+		const tracked = await trackedAtRoot(root);
 		let selection: Selection;
 		try { selection = selectAffected(root, changed.filter((path) => path !== ""), tracked ?? undefined); }
 		catch (error) {
@@ -797,4 +797,4 @@ function main(argv: readonly string[]): number {
 	return 0;
 }
 
-if (import.meta.main) process.exit(main(process.argv.slice(2)));
+if (import.meta.main) process.exit(await main(process.argv.slice(2)));

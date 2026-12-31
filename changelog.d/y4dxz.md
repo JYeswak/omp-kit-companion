@@ -1,0 +1,1 @@
+- `scripts/affected-tests.ts` loads `src/kitlib/run.ts` only when `--scan-only` inspects a git toplevel, so selector copies staged outside a checkout (gate archives and planted mutants) select tests without resolving `../src/kitlib/run.ts`; kitlib `runSync` remains the only spawn primitive.
