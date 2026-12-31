@@ -791,8 +791,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 }
 export async function convergeCommand(request: ParsedCommand): Promise<CliResult> {
 	const usage = (message: string): CliResult => ({ code: 2, data: { overall: "NOT_RUN" }, errors: [{ code: "CONVERGE_USAGE", message, remediation: "Use converge --repo PATH [--apply|--push] [--yes] [--no-fetch] [--ours PATH]... [--theirs PATH]..." }], verification: "NOT_RUN" });
-	const { flags, json, robot } = request;
-	const repo = flags.get("--repo"), apply = flags.has("--apply"), push = flags.has("--push");
+	const { flags, json, robot } = request, repo = flags.get("--repo"), apply = flags.has("--apply"), push = flags.has("--push");
 	if (typeof repo !== "string" || !repo) return usage("--repo requires a repository path");
 	// The dispatcher confirms explicit --apply; push implies apply even without that flag.
 	if (push && !apply && !await confirmMutation({ action: "converge", explicit: true, yes: flags.has("--yes"), json, robot, noColor: flags.has("--no-color") }))
@@ -801,8 +800,7 @@ export async function convergeCommand(request: ParsedCommand): Promise<CliResult
 	// The CLI preserves original converge arguments here, including cross-flag declaration order.
 	const args = request.commandArgs ?? [];
 	for (let i = 0; i < args.length; i++) {
-		const arg = args[i];
-		const flag = arg?.startsWith("--ours=") ? "--ours" : arg?.startsWith("--theirs=") ? "--theirs" : arg;
+		const arg = args[i], flag = arg?.startsWith("--ours=") ? "--ours" : arg?.startsWith("--theirs=") ? "--theirs" : arg;
 		if (flag !== "--ours" && flag !== "--theirs") continue;
 		const path = arg === flag ? args[++i] : arg?.slice(flag.length + 1);
 		if (!path || path.startsWith("--")) return usage(`${flag} needs a path`);
@@ -811,7 +809,9 @@ export async function convergeCommand(request: ParsedCommand): Promise<CliResult
 	if (!args.length && (flags.has("--ours") || flags.has("--theirs"))) return usage("Owner declarations require their original ordered arguments");
 	try {
 		const result = await convergeRepository({ repo, apply, push, fetch: !flags.has("--no-fetch"), resolutions });
-		return { code: result.state === "REFUSED" ? 1 : push && !result.pushed ? 3 : 0, data: { ...result }, verification: "PERFORMED" };
+		if (result.state !== "REFUSED") return { code: push && !result.pushed ? 3 : 0, data: { ...result }, verification: "PERFORMED" };
+		const reason = result.reason ?? "CONVERGE_REFUSED", paths = [...new Set(result.conflicts.map(conflict => conflict.path).filter(Boolean))];
+		return { code: 1, data: { ...result, overall: "REFUSED" }, errors: [{ code: reason, message: `converge refused (${reason})${paths.length ? ` at ${paths.join(", ")}` : ""}`, remediation: "Inspect the reported conflicts read-only (git status, git diff, or converge without --apply) and resolve them before retrying." }], verification: "PERFORMED" };
 	} catch (error) {
 		return { code: 3, data: { overall: "UNVERIFIED" }, errors: [{ code: "CONVERGE_FAILED", message: error instanceof Error ? error.message : String(error), remediation: "Inspect the reported Git/I/O failure and repository state before retrying; do not force-push." }], verification: "UNVERIFIED" };
 	}
