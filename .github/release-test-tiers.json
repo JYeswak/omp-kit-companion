@@ -657,6 +657,7 @@
     "tests/cli/plugin-invoke-cwd.test.ts": 807,
     "tests/cli/plugin-release.test.ts": 931,
     "tests/cli/portable-paths.test.ts": 15397,
+    "tests/cli/pr-poll.test.ts": 500,
     "tests/cli/pre-push-gate-debounce.test.ts": 5633,
     "tests/cli/pre-push-gate-routing.test.sh": 30978,
     "tests/cli/pre-push-gate-scratch.test.sh": 36189,

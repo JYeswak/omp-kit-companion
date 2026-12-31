@@ -39,7 +39,7 @@ export function parseReviewMetadata(body: string | undefined): ReviewMetadata {
 		if (bead && bead[1] !== undefined) out.bead = bead[1];
 		const reviewer = /^Reviewer:\s*(.+?)\s*$/.exec(line);
 		if (reviewer && reviewer[1] !== undefined) {
-			const name = reviewer[1].trim();
+			const name = reviewer[1].trim().split(/[;,]/)[0]?.replace(/\s+for\s+.*$/i, "").trim() ?? "";
 			if (name !== "" && name.toLowerCase() !== "none recorded") out.reviewer = name;
 		}
 	}
@@ -146,6 +146,16 @@ export function readReviewWakeState(repo: string, env: Record<string, string | u
 			&& typeof (parsed as Record<string, unknown>).wakes === "object" && (parsed as Record<string, unknown>).wakes !== null) return parsed as ReviewWakeState;
 	} catch { /* absent or unreadable means no recorded wakes yet */ }
 	return emptyReviewWakeState();
+}
+
+export interface WaitingReviewRecord { pr: OpenPullRequest; bead: string; reviewer: string; taskId: string | null; now?: number }
+
+export function recordWaitingReview(repo: string, input: WaitingReviewRecord, env: Record<string, string | undefined> = process.env): void {
+	const state = readReviewWakeState(repo, env);
+	const key = `${input.pr.number}:${input.pr.head}`;
+	if (state.wakes[key]) return;
+	state.wakes[key] = { pr: input.pr.number, head: input.pr.head, bead: input.bead, reviewer: input.reviewer, taskId: input.taskId, wokeAt: input.now ?? Date.now() };
+	writeReviewWakeState(repo, state, env);
 }
 
 function writeReviewWakeState(repo: string, state: ReviewWakeState, env: Record<string, string | undefined> = process.env): void {
