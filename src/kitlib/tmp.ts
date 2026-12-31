@@ -45,7 +45,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir as ownedTmpRoot } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recursiveCopyFailureCode } from "./copy.ts";
 import { incarnationSync, safePid, type Incarnation } from "./proc.ts";
@@ -144,7 +144,24 @@ export function integrationsWorkRoot(
 }
 
 /** Default root lookup; creating a child in it still requires ownedTmp. */
-export { ownedTmpRoot };
+/** GATETMPBIRTH1 (ompkit-d05jm): TMPDIR can point into a checkout whose filesystem reports no directory
+ * birthtime (the fresh gate's repo-local TMPDIR on an ovnfs mount), which makes the fixture fallback
+ * collapse back onto a root the mutation engine refuses. Choose the first temp root whose real path
+ * reports a birthtime; keep TMPDIR when it does. */
+export function ownedTmpRoot(preferred: string = tmpdir()): string {
+	const reportBirthtime = (candidate: string): boolean => {
+		try {
+			return lstatSync(realpathSync(candidate), { bigint: true }).birthtimeNs !== 0n;
+		} catch {
+			return false;
+		}
+	};
+	if (reportBirthtime(preferred)) return preferred;
+	for (const candidate of ["/tmp", "/var/tmp"]) {
+		if (reportBirthtime(candidate)) return candidate;
+	}
+	return preferred;
+}
 
 export interface OwnedTmp {
 	/** Absolute path of the owned directory. */
