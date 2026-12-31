@@ -793,6 +793,7 @@
     "tests/cli/negative-evidence.test.ts": 14,
     "tests/cli/next-action-settlement.test.ts": 82,
     "tests/cli/next-action.test.ts": 234,
+    "tests/cli/next-completeness.test.ts": 19,
     "tests/cli/next-scoped-live.test.ts": 1640,
     "tests/cli/next-scoped.test.ts": 196,
     "tests/cli/next-selfdrive.test.ts": 673,

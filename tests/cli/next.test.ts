@@ -6,8 +6,9 @@ import type { Row } from "../../src/next-stage.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixtureAsync } from "./fixture-process.ts";
 import type { Adapters, Observation } from "../../src/next.ts";
+import { validateJsonSchema } from "../../src/mcp-apply.ts";
 const nextMod = await import(process.env.NEXT_MODULE ?? "../../src/next.ts") as typeof import("../../src/next.ts");
-const { changeSetAdapter, command, formatNext, next, NEXT_DATA_SCHEMA } = nextMod;
+const { changeSetAdapter, command, formatNext, next, NEXT_DATA_SCHEMA, NEXT_RESULT_DATA_SCHEMA, NEXT_UNAVAILABLE_DATA_SCHEMA } = nextMod;
 
 const known = (value: unknown): Observation => ({ status: "KNOWN", source: "fixture snapshot", value });
 function fixtures(values: Partial<Record<keyof Adapters, unknown>> = {}): Adapters {
@@ -74,12 +75,36 @@ test("actual bounded git change set in --repo includes unpushed regex and staged
 	} finally { tmp.cleanup(); }
 });
 
+test("exported schema rejects actions on UNKNOWN, accepts the refusal and rc0 actions:[]", () => {
+	const refusal = { overall: "UNKNOWN", stage: "UNKNOWN",
+		stage_fact: { name: "tracker", source: "br", value: "output truncated", at: "2020-01-01T00:00:00.000Z", status: "UNKNOWN" },
+		next_action: null, facts: {}, adapters: [] };
+	expect(validateJsonSchema(refusal, NEXT_UNAVAILABLE_DATA_SCHEMA)).toEqual([]);
+	expect(validateJsonSchema(refusal, NEXT_RESULT_DATA_SCHEMA)).toEqual([]);
+	const withEmptyActions = { ...refusal, actions: [] };
+	expect(validateJsonSchema(withEmptyActions, NEXT_UNAVAILABLE_DATA_SCHEMA).length).toBeGreaterThan(0);
+	expect(validateJsonSchema(withEmptyActions, NEXT_RESULT_DATA_SCHEMA).length).toBeGreaterThan(0);
+	const completeEmpty = { role: "worker", repo: "/stock", seat: null, stage: "building",
+		stage_fact: { name: "tracker", source: "br", value: [], at: "2020-01-01T00:00:00.000Z", status: "KNOWN" },
+		settlement: null, plan_origin: null, plan_path: null, plan_sha256: null, plan_section: null,
+		adoption: null, mission_scope: null, land_route: null, live_boxes: [], waiting: null,
+		worker_action_valid: null, required_facts: [], input_freshness: {}, facts_digest: "a".repeat(64),
+		fact_values: {}, next_action: null, actions: [], facts: {}, adapters: [], applicable_skills: [] };
+	expect(validateJsonSchema(completeEmpty, NEXT_RESULT_DATA_SCHEMA)).toEqual([]);
+	expect(validateJsonSchema(completeEmpty, NEXT_UNAVAILABLE_DATA_SCHEMA).length).toBeGreaterThan(0);
+});
+
 test("missing git baseline leaves skill applicability UNKNOWN, not healthy empty", async () => {
-	const adapters = fixtures();
-	adapters.changes = async () => ({ status: "UNKNOWN", value: null, source: "git diff", reason: "change set incomplete: missing origin/main" });
-	const result = await next({ role: "worker" }, adapters);
-	expect(result.data.applicable_skills).toEqual([]);
-	expect(result.code === 0 && result.warnings).toContain("changes: change set incomplete: missing origin/main");
+	const tmp = ownedTmp("next-changes-unknown");
+	try {
+		const git = await runFixtureAsync(["git", "init", "--quiet"], { cwd: tmp.path, env: { ...process.env, GIT_CEILING_DIRECTORIES: tmp.path } });
+		if (git.rc !== 0) throw Error(new TextDecoder().decode(git.stderr));
+		const adapters = fixtures();
+		adapters.changes = async () => ({ status: "UNKNOWN", value: null, source: "git diff", reason: "change set incomplete: missing origin/main" });
+		const result = await next({ role: "worker", repo: tmp.path }, adapters);
+		expect(result.data.applicable_skills).toEqual([]);
+		expect(result.code === 0 && result.warnings).toContain("changes: change set incomplete: missing origin/main");
+	} finally { tmp.cleanup(); }
 });
 
 const sweepBuild = "- [ ] [a] [build] control: behavior holds `bun test ./control.test.ts` -> rc 0";

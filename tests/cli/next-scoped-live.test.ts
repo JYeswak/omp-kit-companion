@@ -237,5 +237,13 @@ test("live native fixture: nonempty scope ready adapter witnesses strict candida
 		const fallback = await realNextAdapters().issues({ repo: dir, agent: "DemoSeat" });
 		expect(fallback.status).toBe("UNKNOWN");
 		if (fallback.status === "UNKNOWN") expect(fallback.reason).toMatch(/partial native ready response/);
+		const stopped = await next({ role: "worker", repo: dir, agent: "DemoSeat", kitVersion: "fixture" },
+			realNextAdapters(), { run: (argv, opts) => run(argv, { ...opts, cwd: dir }), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
+		expect(stopped.code).toBe(3);
+		if (stopped.code !== 3) throw Error("no-plan 50-row fallback did not stop");
+		expect(stopped.errors[0]?.code).toBe("UNKNOWN");
+		expect(stopped.errors[0]?.message).toMatch(/partial native ready response/);
+		expect("actions" in stopped.data).toBe(false);
+		expect(stopped.commands).toEqual([]);
 	} finally { tmp.cleanup(); }
 }, fixtureDeadlineS() * 1000);
