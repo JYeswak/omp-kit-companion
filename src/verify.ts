@@ -67,7 +67,7 @@ import { executedShellCommands } from "./fleet-guard/git.ts";
 import { shellTokens } from "./fleet-guard/scratch.ts";
 import { witnessInvocation } from "./verify-witness-env.ts";
 import { bunModuleLoadFailure, parentShowsOnlyLoadFailure, replayWitnesses } from "./verify-witness.ts";
-import { discoverFleetLiveReadbacks, readOnlyReplayAllowed, runFleetLiveReadback, type FleetLiveReadbackTarget } from "./verify-live-fleet.ts";
+import { discoverFleetLiveReadbacks, readOnlyReplayAllowed, runFleetLiveReadback, type FleetLiveReadbackTarget } from "./verify-live-fleet.ts"; import { runRemoteVerify } from "./verify-remote.ts";
 export { readOnlyReplayAllowed };
 
 const text = (b: Uint8Array) => new TextDecoder().decode(b);
@@ -229,7 +229,7 @@ export interface VerifyResult {
 	/** CLOSEPASS1: the LIVEREADBACK child holding the boxes this close deferred ("{child}" in a dry run). */
 	child?: string;
 	/** A compensation observation, never proof of an atomic tracker transaction. */
-	rollback?: AcceptanceRollback;
+	rollback?: AcceptanceRollback; /** VERIFYREMOTE1 (ompkit-rhy9.43): where the worker replay ran and the digests binding it to the export. */ remote?: { worker: string; target: string; export_sha: string; archive_sha256: string; tree_sha256: string; boxes: { index: number; rc: number | null; output_sha256: string }[] };
 }
 
 type ReplayExecution = NonNullable<BoxReplay["execution"]>;
@@ -1162,7 +1162,7 @@ export async function resolvePlantParentRef(repo: string, boundCommit: string, e
 }
 
 export interface BackgroundVerifier { label: string; parent: string; session: string }
-export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; /** LESSONCLASS1 (ompkit-oomwx): the typed failure class the close lesson records (`--lesson-class`); a close without one is refused before any act runs. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line a lesson names as `path:line`, or `NONE: <reason>`. */ lessonTarget?: string; trackerRepo?: string; verifier?: BackgroundVerifier;
+export interface VerifyInput { bead: string; exportSha: string; repo: string; actor: string; env?: Record<string, string>; dryRun?: boolean; /** SELFREPLAY1: the assignee replays their own boxes on the exact published export before handover; never closes, ticks or records an attempt. */ selfReplay?: boolean; family?: string; laneParent?: string; lesson?: string; /** LESSONCLASS1 (ompkit-oomwx): the typed failure class the close lesson records (`--lesson-class`); a close without one is refused before any act runs. */ lessonClass?: string; /** LESSONCLASS1: the gate, test, tool or skill line a lesson names as `path:line`, or `NONE: <reason>`. */ lessonTarget?: string; trackerRepo?: string; verifier?: BackgroundVerifier; /** VERIFYREMOTE1 (ompkit-rhy9.43): replay every box on this RCH worker after shipping git archive <export> to it. */ remote?: string;
 	/** EXPORTCFSENV1 (ompkit-m3nny): inputs the export declares in .omp/verify-inputs.json, offered by the producer that started this run (verify-inputs.ts). */
 	inputs?: RunInputRequest[];
 	/** The process that started this run and produced `inputs`: the CLI passes its parent; a library caller defaults to itself. */
@@ -1380,7 +1380,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	const stateRoot = resolveVerifyStateRoot(env);
 	let attempt: VerifyAttemptRef | null = null;
 	let recorderReason: string | null = null;
-	let replays: BoxReplay[] = [];
+	let replays: BoxReplay[] = []; let remoteRecord: VerifyResult["remote"];
 	let replayAttempted = false;
 	let requiredJudgementPending: string | null = null;
 	let scratchCleanup: (() => void) | null = null;
@@ -1409,7 +1409,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		cleanup?.();
 	};
 	const finishAttempt = async (result: VerifyResult): Promise<VerifyResult> => {
-		cleanupScratch();
+		cleanupScratch(); if (remoteRecord !== undefined) result = { ...result, remote: remoteRecord };
 		if (selfReplay && result.replays.length > 0) {
 			// SELFREPLAYGATE1: the receipt the flywheel guard reads at `br update --status in_review`; written pass or fail.
 			let path: string | null = null;
@@ -1641,6 +1641,8 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	type ReplayOutcome = Pick<RunResult, "rc" | "timed_out" | "killed" | "truncated" | "total_truncated" | "stdout" | "stderr"> & { out: string; elapsedMs: number };
 	const commandResults = new Map<string, ReplayOutcome>();
 	const provisioned = new Map<string, ProvisionOutcome>();
+	if (input.remote !== undefined) { if (exportCommit === null || declared.inputs.length > 0) return await finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(exportCommit === null ? "remote replay refused: the full export commit identity could not be resolved; no worker was dispatched" : `remote replay refused: the export declares run input(s) ${declared.inputs.map(i => i.name).join(", ")}, which a worker replay cannot bind to a local producer; no worker was dispatched`).join("\n"), acts }); const remoteBoxes = replayable.filter(box => box.phase !== "live" && box.phase !== "after").map(box => ({ index: box.index, command: commandOf(box.body)! })); const outcome = remoteBoxes.length > 0 ? await runRemoteVerify({ repo: input.repo, exportSha: exportCommit, worker: input.remote, boxes: remoteBoxes, env, deadline_s: Math.max(120, 120 + 900 * remoteBoxes.length) }) : null;
+		if (outcome !== null && !outcome.ok) { log.push(`${outcome.code}: ${outcome.detail}`); return await finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.join("\n"), acts }); } if (outcome === null) log.push(`remote replay on ${input.remote}: no box was dispatchable`); else { remoteRecord = { worker: outcome.evidence.worker, target: outcome.evidence.target, export_sha: outcome.evidence.export_sha, archive_sha256: outcome.evidence.archive_sha256, tree_sha256: outcome.evidence.tree_sha256, boxes: outcome.evidence.boxes.map(box => ({ index: box.index, rc: box.rc, output_sha256: box.outputSha256 })) }; for (const boxResult of outcome.evidence.boxes) { const remoteBox = remoteBoxes.find(entry => entry.index === boxResult.index); if (remoteBox !== undefined) commandResults.set(remoteBox.command, { rc: boxResult.rc, timed_out: boxResult.timed_out, killed: boxResult.killed, truncated: boxResult.truncated, total_truncated: boxResult.total_truncated, stdout: boxResult.stdout, stderr: boxResult.stderr, out: text(boxResult.stdout) + text(boxResult.stderr), elapsedMs: boxResult.elapsedMs }); } log.push(`remote replay on ${outcome.evidence.worker} (${outcome.evidence.target}) bound to export ${outcome.evidence.export_sha}: archive_sha256 ${outcome.evidence.archive_sha256} tree_sha256 ${outcome.evidence.tree_sha256}; ${outcome.evidence.boxes.length} box(es) ran on the worker`); } }
 	for (const box of replayable) {
 		if (box.phase === "live" || box.phase === "after") {
 			const command = commandOf(box.body)!;
@@ -1660,9 +1662,9 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			log.push(`${tag(box)} ${detail}`);
 			continue;
 		}
-		for (const m of paths.mapped) log.push(`${tag(box)} REPO_PATH_MAPPED ${JSON.stringify(m.token)} -> ${m.to} (export, not live tree)`);
+		if (input.remote === undefined) for (const m of paths.mapped) log.push(`${tag(box)} REPO_PATH_MAPPED ${JSON.stringify(m.token)} -> ${m.to} (export, not live tree)`);
 		const command = paths.command; // what runs; `named` is the box's own text, reported everywhere
-		const deps = await ensureBoxDeps(command, exportDir, replayEnv, log, provisioned);
+		const deps = input.remote === undefined ? await ensureBoxDeps(command, exportDir, replayEnv, log, provisioned) : null;
 		if (deps !== null && !deps.ok) {
 			environmentFailures.push(`${tag(box)} ${deps.detail}`);
 			replays.push({ index: box.index, letter: box.letter, command: named, expected, rc: null, pass: null, detail: `${deps.detail}; not executed`, execution: skippedExecution(true) });
@@ -1673,7 +1675,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		// checked after any install and immediately before the box starts.
 		const bound: Record<string, string> = {};
 		let unbound: string | null = null;
-		for (const need of declared.inputs.filter(d => command.includes(d.neededBy))) {
+		for (const need of (input.remote === undefined ? declared.inputs : []).filter(d => command.includes(d.neededBy))) {
 			const admittedInput = admitted.get(need.name);
 			const why = admittedInput === undefined
 				? refusedInputs.get(need.name) ?? "this run was given no input for it"
@@ -1690,8 +1692,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			log.push(`${tag(box)} ${unbound}; not executed`);
 			continue;
 		}
-		const cached = commandResults.get(named);
-		const reused = cached !== undefined;
+		const cached = commandResults.get(named); const reused = input.remote !== undefined ? false : cached !== undefined;
 		let replay: ReplayOutcome;
 		if (cached === undefined) {
 			const started = Date.now();
@@ -1730,9 +1731,8 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			truncated: replay.truncated,
 			totalTruncated: replay.total_truncated,
 		};
-		const v = judgeReplay(expected, replay, out, named, exportDir);
-		let output: BoxReplay["output"];
-		let evidence = "";
+		const v = judgeReplay(expected, replay, out, named, input.remote === undefined ? exportDir : undefined);
+		let output: BoxReplay["output"]; let evidence = "";
 		const outputSha256 = createHash("sha256").update(replay.stdout).update(replay.stderr).digest("hex");
 		if (!v.pass) {
 			// Evidence is outside the disposable export and survives CLI exit, owned by this bead.
@@ -1751,7 +1751,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			output = { path, bytes: replay.stdout.byteLength + replay.stderr.byteLength, complete: !replay.truncated && !replay.total_truncated };
 			evidence = `; ${output.complete ? "complete" : "INCOMPLETE"} child output ${output.bytes} bytes: ${path}`;
 		}
-		const environment = !v.pass && replay.rc !== null && replay.rc !== 0 && !replay.timed_out && !replay.killed && !replay.truncated && !replay.total_truncated
+		const environment = input.remote === undefined && !v.pass && replay.rc !== null && replay.rc !== 0 && !replay.timed_out && !replay.killed && !replay.truncated && !replay.total_truncated
 			? ompEnvironmentFailure(out, replayEnv) ?? (JS_RUNTIME.test(command) ? await dependencyEscape(out, exportDir, replayEnv) : null) : null;
 		if (environment !== null) {
 			if (reused) process.stderr.write(`verify progress ${tag(box)} command=${JSON.stringify(named)} elapsed=${elapsedMs}ms verdict=ENVIRONMENT\n`);
@@ -1915,7 +1915,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		}
 	}
 	const childRef = reuse ?? CHILD;
-	const reason = `verified by ${prover} (family: ${family}) on export ${input.exportSha} (${evidenceRef}, acceptance ${acceptedDigest}): ${ran.map(r => `${tag(r)} ${r.command} -> ${r.detail}`).join("; ")}${deferred.length ? `; deferred ${deferredTags} to ${childRef} (LIVEREADBACK, ${home ? `child of ${homeNote || home}` : "parentless"}, related to ${input.bead})` : ""}${obsoleteApproval === null ? "" : `; delivered by approved export ${obsoleteApproval.export} (obsolete approved by ${obsoleteApproval.reviewer})`}`;
+	const reason = `verified by ${prover} (family: ${family}) on export ${input.exportSha} (${evidenceRef}, acceptance ${acceptedDigest}): ${ran.map(r => `${tag(r)} ${r.command} -> ${r.detail}`).join("; ")}${remoteRecord === undefined ? "" : `; remote replay on ${remoteRecord.worker} (${remoteRecord.target}) bound to export ${remoteRecord.export_sha} archive_sha256 ${remoteRecord.archive_sha256} tree_sha256 ${remoteRecord.tree_sha256}: ${remoteRecord.boxes.map(b => `[${b.index}] rc ${b.rc} output_sha256 ${b.output_sha256}`).join(", ")}`}${deferred.length ? `; deferred ${deferredTags} to ${childRef} (LIVEREADBACK, ${home ? `child of ${homeNote || home}` : "parentless"}, related to ${input.bead})` : ""}${obsoleteApproval === null ? "" : `; delivered by approved export ${obsoleteApproval.export} (obsolete approved by ${obsoleteApproval.reviewer})`}`;
 	if (deferred.length > 0) {
 		const moved = new Set(deferred.map(b => b.item));
 		let item = 0;
