@@ -258,6 +258,31 @@ jobs:
           path: ${{ runner.temp }}/test-reports/
           if-no-files-found: warn
           retention-days: 2
+  lifecycle-model:
+    if: github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OVNFS_LEAN_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.source_sha }}
+          persist-credentials: false
+      - uses: leanprover/lean-action@v1
+        with:
+          lake-package-directory: docs/plans/ovnfsleak/lean
+          build: true
+          test: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version-file: .bun-version
+      - name: Install source-locked build dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Build and compare the OVNFS lifecycle model
+        run: |
+          lake -d docs/plans/ovnfsleak/lean build
+          bun test tests/cli/ovnfsleak-model.test.ts
   short-shell-python:
     # The short shell/Python suites the old local run covered: the release tier's short
     # set (tier-selection) filtered to tests/cli/*.test.sh and tests/{cli,scripts,kit-gate}
