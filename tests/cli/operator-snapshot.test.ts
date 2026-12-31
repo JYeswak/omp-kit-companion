@@ -155,7 +155,7 @@ test("absent watched paths are a recorded state; creating one is a change", () =
 });
 
 test("writes by installed service jobs under the state root are not changes; any other state write is", () => {
-	const { home, paths } = operatorHome(["ci-poller", "load-watch", "fleet-flush", "claude-save", "scratch-reaper"]);
+	const { home, paths } = operatorHome(["ci-poller", "load-watch", "fleet-flush", "claude-save", "scratch-reaper", "fleet-lessons", "close-pass", "loop-close", "ovnfs-reaper"]);
 	const state = join(home, ".local", "state", "omp-kit");
 	mkdirSync(join(state, "load"), { recursive: true });
 	mkdirSync(join(state, "jobs"), { recursive: true });
@@ -171,7 +171,7 @@ test("writes by installed service jobs under the state root are not changes; any
 	mkdirSync(join(state, "service-tmp"));
 	appendFileSync(join(state, "fleet-flush.jsonl"), "{}\n");
 	writeFileSync(join(state, "claude-save-abc123.json"), "{}\n");
-	appendFileSync(join(state, "scratch-reap-log.jsonl"), "{}\n");
+	appendFileSync(join(state, "scratch-reap-log.jsonl"), "{}\n"); for (const path of ["fleet-lessons/latest.json", "fleet-lessons/reports/r.json", "close-permit/ompkit-planted.json", "checkouts/worker.json", "approval/ompkit-planted.json", "brief-cache/latest-abc.json", "land-fleet/land-abc.lock", "seat/records/record.json", "seat-names/sess.json", "loop-close.json", "loop-close-runs.jsonl", "ovnfs-reap.json"]) { mkdirSync(dirname(join(state, path)), { recursive: true }); writeFileSync(join(state, path), "{}\n"); }
 	// A job-owned bulk directory is ignored whatever its size; 2,000 files prove that without the 25,000-file
 	// burst that timed out at 120 s on the main-role verdict under fleet load (154-199 s measured 2026-12-17).
 	for (let file = 0; file < 2_000; file++) writeFileSync(join(state, "scratch-quarantine", "big", `f${file}`), "");
