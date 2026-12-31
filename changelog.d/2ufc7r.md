@@ -1,0 +1,1 @@
+- The affectedArchive fixture comment no longer names `docs/notes.md`, so CIGATE1 docs-only and orphan expectations pass while SELECTRECALL1 stays intact (Bead ompkit-2ufc7r).
