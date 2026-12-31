@@ -187,6 +187,120 @@ exec ${JSON.stringify(nativeGit)} "$@"
 	expect(readFileSync(join(checkout, "package.json"), "utf8")).toBe(pkg("9.9.9"));
 }, fixtureDeadlineS(180) * 1000);
 
+// ARCHPROV1 (ompkit-v66l.46): commit-preflight exports the staged package.json through
+// native Git archive export-subst, carrying changed version fields and the declared HEAD
+// stamp together in the history-free export without mutating the tracked source. The old
+// raw checkout-index overlay leaves $Format:%H$ unexpanded and fails the same assertion;
+// authentic file-modes and package-release consumers judge the export without bypass.
+test("ARCHPROV1: real-Git export keeps staged package.json versions and export-subst stamp with authentic consumers", async () => {
+	const checkout = join(scratch.path, "archive-provenance");
+	for (const dir of ["scripts", "tests/cli"]) mkdirSync(join(checkout, dir), { recursive: true });
+	const git = async (...args: string[]) => {
+		const result = await sh(["git", ...args], 30, checkout);
+		expect(result.rc, result.out).toBe(0);
+		return result.out.trim();
+	};
+	expect((await sh(["git", "init", "-q", "--template=", checkout])).rc).toBe(0);
+	const packageText = (version: string) => JSON.stringify({
+		name: "omp-kit",
+		version,
+		omp: { version },
+		source_revision: "$Format:%H$",
+	}, null, 2) + "\n";
+	writeFileSync(join(checkout, ".gitattributes"), "package.json export-subst\n");
+	writeFileSync(join(checkout, "package.json"), packageText("1.2.3"));
+	for (const file of ["tests/cli/file-modes.test.sh", "tests/cli/git-env-fixtures.sh",
+		"scripts/br-shim.sh", "scripts/agent-spawn-env.sh", "scripts/agent-trailer-hook.sh", "scripts/close-guard.sh"]) {
+		copyFileSync(join(source, file), join(checkout, file));
+		chmodSync(join(checkout, file), 0o755);
+	}
+	await git("add", ".gitattributes", "package.json", "scripts", "tests/cli");
+	expect((await sh(["git", "commit", "-qm", "seed archive provenance fixture"], 30, checkout)).rc).toBe(0);
+	const stamp = await git("rev-parse", "HEAD");
+	writeFileSync(join(checkout, "package.json"), packageText("1.2.4"));
+	await git("add", "package.json");
+	const tree = await git("write-tree");
+	const snapshot = async () => ({
+		head: await git("rev-parse", "HEAD"),
+		status: (await sh(["git", "status", "--porcelain"], 30, checkout)).out,
+		staged: await git("show", ":package.json"),
+		worktree: readFileSync(join(checkout, "package.json"), "utf8"),
+		replace: await git("replace", "-l"),
+	});
+	const sourceBefore = await snapshot();
+
+	const exportScratch = join(scratch.path, "archive-provenance-export");
+	mkdirSync(exportScratch, { recursive: true });
+	const builder = [
+		"import json, os, pathlib, sys",
+		`sys.path.insert(0, ${JSON.stringify(join(source, "scripts"))})`,
+		"from preflight_remote import build_export_archive",
+		`root = pathlib.Path(${JSON.stringify(checkout)})`,
+		`scratch = pathlib.Path(${JSON.stringify(exportScratch)})`,
+		"env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}",
+		"env.update(GIT_AUTHOR_NAME='fixture', GIT_AUTHOR_EMAIL='fixture@invalid',",
+		"           GIT_COMMITTER_NAME='fixture', GIT_COMMITTER_EMAIL='fixture@invalid')",
+		"objects = str(root / '.git' / 'objects')",
+		"env['GIT_OBJECT_DIRECTORY'] = objects",
+		"env['GIT_ALTERNATE_OBJECT_DIRECTORIES'] = json.dumps(objects)",
+		"env['GIT_INDEX_FILE'] = str(root / '.git' / 'index')",
+		`tree = ${JSON.stringify(tree)}`,
+		"archive, _ = build_export_archive(scratch, root, env, tree, [])",
+		"print('ARCHPROV_ARCHIVE=' + str(archive))",
+	].join("\n");
+	const built = await sh(["python3", "-B", "-c", builder], 60, checkout);
+	expect(built.rc, built.out).toBe(0);
+	const archive = join(exportScratch, "fresh-gate.export-test." + "0".repeat(24), "archive");
+	expect(built.out).toContain("ARCHPROV_ARCHIVE=" + archive);
+
+	const assertArchivePackage = () => {
+		const raw = readFileSync(join(archive, "package.json"), "utf8");
+		const pkg = JSON.parse(raw);
+		if (raw.includes("$Format:%H$")) throw new Error("unexpanded export-subst marker");
+		if (pkg.version !== "1.2.4" || pkg.omp?.version !== "1.2.4") throw new Error("staged version fields missing");
+		if (!/^[0-9a-f]{40}$/.test(pkg.source_revision) || pkg.source_revision !== stamp) {
+			throw new Error("declared export stamp missing");
+		}
+		return pkg;
+	};
+	expect(assertArchivePackage()).toMatchObject({ version: "1.2.4", omp: { version: "1.2.4" }, source_revision: stamp });
+	const recorded = JSON.parse(readFileSync(join(archive, ".git/omp-kit-export.json"), "utf8"));
+	expect(recorded).toMatchObject({ source_revision: stamp });
+	expect(recorded.overlay).toContain("package.json");
+	expect((await sh(["git", "-C", archive, "rev-parse", "--verify", "--quiet", "HEAD"], 20, archive)).rc).not.toBe(0);
+	expect(await snapshot()).toEqual(sourceBefore);
+
+	// Authentic file-modes consumer: exact revision + committed executable modes from the archive.
+	const fileModes = await sh(["/bin/sh", join(archive, "tests/cli/file-modes.test.sh")], 30, archive,
+		{ OMP_KIT_CASE_SOURCE_SHA: stamp });
+	expect(fileModes.rc, fileModes.out).toBe(0);
+	expect(fileModes.out).toContain("file-modes: 4 pass 0 fail");
+
+	// Authentic package-release consumer: the exported stamp is accepted, never a consumer special case.
+	const { packageSourceRevision } = await import("../../scripts/package-release.ts");
+	const expanded = readFileSync(join(archive, "package.json"));
+	expect(await packageSourceRevision(archive, expanded)).toBe(stamp);
+	expect(await packageSourceRevision(archive, expanded, stamp)).toBe(stamp);
+
+	// Planted old raw overlay: staged bytes overwrite the archive-stamped package.json.
+	const rawOverlay = Buffer.from(readFileSync(join(checkout, "package.json")));
+	expect(rawOverlay.toString()).toContain("$Format:%H$");
+	writeFileSync(join(archive, "package.json"), rawOverlay);
+	expect(() => assertArchivePackage()).toThrow();
+	expect(await packageSourceRevision(archive, rawOverlay, stamp)).toBe(null);
+	expect(await packageSourceRevision(archive, rawOverlay)).toBe(null);
+	writeFileSync(join(archive, "package.json"), expanded);
+	expect(assertArchivePackage().source_revision).toBe(stamp);
+
+	// Wrong-stamp negative still refuses on both consumers.
+	const wrong = Buffer.from(JSON.stringify({ ...JSON.parse(expanded.toString()), source_revision: "0".repeat(40) }, null, 2) + "\n");
+	writeFileSync(join(archive, "package.json"), wrong);
+	expect(() => assertArchivePackage()).toThrow();
+	expect(await packageSourceRevision(archive, wrong, stamp)).toBe(null);
+	expect((await sh(["git", "-C", archive, "rev-parse", "--verify", "--quiet", "HEAD"], 20, archive)).rc).not.toBe(0);
+	writeFileSync(join(archive, "package.json"), expanded);
+}, fixtureDeadlineS(120) * 1000);
+
 test("PREFLIGHTREMOTE1: a refused remote run retires the export with no local heavy run", async () => {
 	writeFileSync(join(repo, suite), "import time\ntime.sleep(5)\nraise RuntimeError('this fixture must never execute on the Studio')\n");
 	const result = await sh(["sh", join(source, "scripts/commit-preflight.sh"), "--files", suite, "--tests", suite],
