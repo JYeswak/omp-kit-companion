@@ -1,19 +1,12 @@
 #!/usr/bin/env python3
-"""Reconcile hosted first-parent main into durable qualification requests.
-
-Usage: release-verdict-start.py ROOT {SHA [PREVIOUS_MAIN [LAND_OWNER]]|--reconcile}
-       release-verdict-start.py --status [--json]
-The first two forms detach; redirect stdout/stderr to the repo's release-verdict.log.
---status is read-only: it prints the newest validated stored main release verdict and its file list.
-A pre-push wake is only a hint; fetch confirms what actually landed. The
-frontier advances in the same transaction as its requests, never on a suite
-exit code. The existing verdict store remains the only qualification authority.
-"""
+"""Reconcile hosted main into durable qualification requests; --status is read-only."""
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
+import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -68,8 +61,6 @@ def state_dir(root: Path) -> Path:
 
 
 def scratch_dir(root: Path) -> Path:
-    # The detached producer owns its scratch under the repo: never the caller's TMPDIR (a cut releases that
-    # while this worker still runs) and never /tmp, where kitlib_tmp falls back when TMPDIR is unset.
     scratch = state_dir(root) / "tmp"
     scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
     return scratch
@@ -111,7 +102,6 @@ STORE_NOTE = "in the release-verdict store"
 
 
 def board_sanitize(value: str | None) -> str:
-    # Git paths are data, never additional mentions or Board formatting.
     return "".join(c if c.isprintable() and c not in "@[]`" else "?" for c in (value or "unknown"))
 
 
@@ -119,6 +109,108 @@ def board_text(value: str | None, limit: int) -> str:
     return board_sanitize(value)[:limit]
 
 
+AUTOCUT_ACTIONS = frozenset({"FAILED", "REFUSED", "WAIT"})
+def page_reason(v: object, n: int) -> str: return board_sanitize(" ".join(str(v or "").split()))[:max(1, n)]
+def page_read(path: Path, limit: int = 4 << 20) -> list[dict]:
+    try: raw = path.read_text(encoding="utf-8", errors="replace")[-limit:]
+    except OSError: return []
+    rows = []
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+            if isinstance(row, dict): rows.append(row)
+        except ValueError: pass
+    return rows
+def page_overdue(rows: list[dict], now: float) -> bool:
+    live = lambda r: r.get("mode") == "run" and r.get("dry_run") is not True
+    floor = lambda r: live(r) and r.get("action") == "WAIT" and str(r.get("reason", "")).startswith("candidate ready but ") and bool(r.get("source")) and bool(r.get("version"))
+    sel = first = None
+    for r in rows:
+        st = record_timestamp(r.get("at")) if live(r) else None
+        if st is None: continue
+        if r.get("action") == "CUTTING" or floor(r): sel = st
+        elif r.get("action") == "WAIT" and first is None: first = st
+    return now - (sel if sel is not None else (first if first is not None else now)) > 86400
+def page_write(path: Path, doc: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        text = json.dumps(doc, sort_keys=True)
+        if len(text.encode("utf-8")) > 4096: text = json.dumps({"status": doc.get("status"), "truncated": True}, sort_keys=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as h: h.write(text + "\n")
+        os.replace(tmp, path)
+    except OSError: pass
+def page_identity(env: dict[str, str]) -> tuple[str | None, str | None]:
+    raw = env.get("OMP_KIT_CHIEF_ACTOR") or env.get("AUTOCUT_CHIEF_ACTOR") or env.get("CHIEF_ACTOR") or ""
+    m = re.fullmatch(r"local:user:josh\+([a-z][a-z0-9-]{0,31})", raw)
+    chief = raw if m and m.group(1) == "peachleopard" else None
+    if not raw:
+        name = env.get("OMP_KIT_CHIEF_PROFILE") or env.get("AUTOCUT_CHIEF_PROFILE") or "peachleopard"
+        chief = "local:user:josh+" + name.lower() if PROFILE.fullmatch(name) and name.lower() == "peachleopard" else None
+    profile = env.get("OMP_KIT_AUTOCUT_PROFILE") or env.get("BOARD_PROFILE") or env.get("AGENT_NAME") or "omp-kit-autocut"
+    return chief, profile if isinstance(profile, str) and PROFILE.fullmatch(profile) else None
+def page_dispatch(root: Path, log_path: Path, row: dict, env: dict[str, str]) -> None:
+    action = row.get("action")
+    if row.get("mode") != "run" or row.get("dry_run") is True or action not in AUTOCUT_ACTIONS: return
+    now = record_timestamp(row.get("at")) or time.time()
+    page_action, day = action, ""
+    source = board_text(row.get("source"), 80) if isinstance(row.get("source"), str) and row.get("source").strip() else "unknown"; version = board_text(row.get("version"), 40) if isinstance(row.get("version"), str) and row.get("version").strip() else "unknown"
+    if action == "WAIT":
+        if not page_overdue(page_read(log_path) + [row], now):
+            override = env.get("OMP_KIT_AUTOCUT_PAGE_DISPOSITION") or env.get("AUTOCUT_PAGE_DISPOSITION"); page_write(Path(override), {"action": "WAIT", "status": "recent-wait"}) if override else None
+            return
+        page_action, source, version = "WAIT_NO_PASS", "unknown", "unknown"
+        day = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+    repo = env.get("OMP_KIT_REPO") or Path(root).resolve().name or "unknown"
+    key = ":".join(["autocut-release", board_text(repo, 80), source, version, page_action] + ([day] if day else []))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    base = env.get("OMP_KIT_AUTOCUT_PAGE_STATE") or env.get("AUTOCUT_PAGE_STATE"); state = Path(base) if base else log_path.parent / "autocut-page"
+    for sub in ("ack", "locks", "dispositions"): (state / sub).mkdir(parents=True, exist_ok=True, mode=0o700)
+    diag = Path(env.get("OMP_KIT_AUTOCUT_PAGE_DISPOSITION") or env.get("AUTOCUT_PAGE_DISPOSITION") or state / "dispositions" / (digest + ".json"))
+    chief, profile = page_identity(env)
+    lock_fd = os.open(str(state / "locks" / (digest + ".lock")), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try: fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError: page_write(diag, {"action": page_action, "status": "concurrent"}); return
+        ack = state / "ack" / (digest + ".json")
+        if ack.is_file(): page_write(diag, {"action": page_action, "key": key, "status": "already-delivered"}); return
+        if not chief or not profile: page_write(diag, {"action": page_action, "status": "invalid-identity"}); return
+        head = f"@[{chief}] RELEASE {page_action} source={source} version={version}: "
+        message = (head + page_reason(row.get("reason"), BOARD_POST_LIMIT - len(head)))[:BOARD_POST_LIMIT]
+        args = [env.get("OMP_KIT_BOARD_CLI") or "vb", "post", "releases", "-", "--url", BOARD_URL, "--no-sync", "--label", "kind=release-page", "--label", f"action={page_action}", "--idempotency-key", key, "--as", profile]
+        vb_env = dict(env); vb_env["BOARD_PROFILE"] = profile
+        result = run(args, cwd=root, env=vb_env, deadline_s=2.0, grace_s=0.2, stdin=message.encode("utf-8"), max_output_bytes=4096)
+        ok = successful(result); raw = result.stdout[:2048].decode("utf-8", "replace")
+        try: board = json.loads(raw) if raw.strip() else None
+        except ValueError: board = raw[:512]
+        report = {"action": page_action, "key": key, "status": "delivered" if ok else ("timeout" if result.timed_out else "unconfirmed"), "rc": result.rc, "timed_out": result.timed_out, "killed": result.killed, "board": board, "at": datetime.now(timezone.utc).isoformat()}
+        token = env.get("BOARD_TOKEN") or ""; report["board"] = "redacted" if token and token in json.dumps(report) else report["board"]
+        page_write(diag, report)
+        if ok: page_write(ack, {"key": key, "repo": repo, "source": source, "version": version, "action": page_action, "at": datetime.now(timezone.utc).isoformat()})
+    finally:
+        try: fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally: os.close(lock_fd)
+def autocut_page_main(root: Path, log_arg: str | None) -> int:
+    raw = os.environ.pop("OMP_KIT_AUTOCUT_PAGE_ROW", None)
+    if raw is None:
+        if sys.stdin.isatty(): return 0
+        raw = sys.stdin.read(65536)
+    try: row = json.loads(raw[:65536])
+    except ValueError: return 0
+    if not isinstance(row, dict) or row.get("mode") != "run" or row.get("dry_run") is True or row.get("action") not in AUTOCUT_ACTIONS: return 0
+    log_path = Path(log_arg).resolve() if log_arg else Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "autocut.log"
+    detach()
+    try:
+        devnull = os.open(os.devnull, os.O_RDWR)
+        for fd in (0, 1, 2): os.dup2(devnull, fd)
+        os.close(devnull)
+        try: max_fd = min(int(os.sysconf("SC_OPEN_MAX")), 4096)
+        except (AttributeError, ValueError, OSError): max_fd = 256
+        os.closerange(3, max_fd)
+    except OSError: pass
+    try: page_dispatch(root, log_path, row, dict(os.environ))
+    except (OSError, RuntimeError, ValueError, sqlite3.Error): pass
+    return 0
 def notify(root: Path, sha: str, owner: str | None, evidence: dict | None) -> bool:
     author = trailer(root, sha, "Agent", PROFILE) or owner
     mention = f"@[local:user:josh+{author.lower()}] " if author else ""
@@ -126,11 +218,6 @@ def notify(root: Path, sha: str, owner: str | None, evidence: dict | None) -> bo
     if evidence is None:
         detail = "No verified terminal main-suite verdict after 60 minutes."
     else:
-        # A Board evidence pointer must stay resolvable: post the whole log
-        # path when the message fits the post cap, else the log's file name
-        # (unique per verdict) plus the store note — never a cut path, whose
-        # prefix no longer names an existing file. The failing file stays
-        # capped: it is a repo path, short by construction.
         file_ref = board_text(evidence["file"], 160)
         head = f"{mention}VERDICT {sha} {status}. First failing file: {file_ref}. Log: "
         full_log = board_sanitize(evidence["log"])
@@ -179,16 +266,11 @@ def published(root: Path, expected: str | None) -> list[tuple[str, str]]:
 
 def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
             expected: str | None, base: str | None, owner: str | None) -> None:
-    # BEGIN IMMEDIATE serializes competing wakes. Fetching Git precedes it so a
-    # slow transport cannot prevent the existing worker from posting overdue.
     with db:
         db.execute("BEGIN IMMEDIATE")
         saved = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
         indices = {sha: i for i, (sha, _) in enumerate(rows)}
         if saved is not None and saved[0] not in indices:
-            # A newer wake may have fetched and registered while our fetch
-            # result waited for the transaction. Re-read the local tracking
-            # ref under this transaction; never move the frontier backward.
             rows = first_parent(root)
             indices = {sha: i for i, (sha, _) in enumerate(rows)}
             if saved[0] not in indices:
@@ -212,9 +294,6 @@ def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
         else:
             stop = indices[saved[0]]
         if expected:
-            # A later wake may have established the initial frontier before
-            # this one. The specific observed push (including its range)
-            # still owns a request, even if it precedes that bootstrap.
             first = indices[expected]
             through = indices.get(base, first + 1)
             stop = max(stop, first + 1, through)
@@ -227,8 +306,6 @@ def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
 
 
 def judge(root: Path, sha: str) -> dict | None:
-    # VERDICTSLOT1: the suite runs on the remote workers, so it holds the global-exempt remote-verdict lane
-    # (one verdict at a time, lane_slots default 1) and never one of the Mac's global heavy slots.
     cap = 16 << 20
     remaining = {"stdout": cap, "stderr": cap}
 
@@ -259,8 +336,6 @@ def judge(root: Path, sha: str) -> dict | None:
 
 def settle(db: sqlite3.Connection, root: Path, sha: str, owner: str | None, evidence: dict,
            notify_fail: bool = True) -> None:
-    # BATCHQUAL1: only the bisect's culprit is notified, so a batched FAIL settles silently and the batch
-    # posts one verdict instead of one per commit it walked through.
     if evidence["result"] == "PASS" or not notify_fail or notify(root, sha, owner, evidence):
         with db:
             db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
@@ -268,7 +343,6 @@ def settle(db: sqlite3.Connection, root: Path, sha: str, owner: str | None, evid
 
 
 def covered(db: sqlite3.Connection, shas: list[str], tip: str) -> None:
-    """BATCHQUAL1: a PASS tip settles every older request without judging it (J-2026-12-06-07)."""
     for sha in shas:
         if sha == tip:
             continue
@@ -278,11 +352,8 @@ def covered(db: sqlite3.Connection, shas: list[str], tip: str) -> None:
 
 
 def attach_culprit(root: Path, sha: str, evidence: dict | None) -> bool:
-    """BATCHQUAL1: name the culprit commit on its own FAIL record; false when the record cannot carry it."""
     files = culprit_files(root, evidence)
     if not files:
-        # A bisect attribution must name the files it broke (validate_culprit refuses an empty list), so a
-        # verdict whose log names no file -- a shell suite row, for instance -- carries no culprit key.
         log(f"culprit not recorded for {sha}: its verdict names no failing file")
         return False
     author = git(root, "show", "-s", "--format=%an", sha).strip()
@@ -301,12 +372,9 @@ def attach_culprit(root: Path, sha: str, evidence: dict | None) -> bool:
 
 
 def culprit_files(root: Path, evidence: dict | None) -> list[str]:
-    """The failing files the culprit's own verdict measured, from its paired log."""
     path = (evidence or {}).get("log")
     if not isinstance(path, str) or not path:
         return []
-    # `failing-tests` takes only --log (the runner's status rows arrive on stdin, and the verdict removes its
-    # status file), so passing --repo made it exit 2 and the culprit had no files at all.
     result = run(["python3", "-B", str(Path(__file__).resolve().with_name("full-suite-verdict-store.py")),
                   "failing-tests", "--log", path],
                  deadline_s=120, max_output_bytes=1 << 20, stdin=b"")
@@ -315,8 +383,6 @@ def culprit_files(root: Path, evidence: dict | None) -> list[str]:
         return []
     names = []
     for line in result.stdout.decode(errors="replace").splitlines():
-        # A bun row is "  tests/x.test.ts (fail) ..."; an outer-runner row is "  RED script-suite name rc=N",
-        # which names no file and must never be recorded as one.
         token = line.strip().split(" ", 1)[0] if line.strip() else ""
         if token.startswith(("RED", "GREEN", "(fail)")) or "/" not in token:
             continue
@@ -326,8 +392,6 @@ def culprit_files(root: Path, evidence: dict | None) -> list[str]:
 
 
 def newest_pass(root: Path, order: list[str]) -> int | None:
-    """BATCHQUAL1: the index of the newest request older than the tip that already has a PASS verdict, so the
-    bisect starts from known-good ground instead of from the oldest open row (a FAIL there is not a culprit)."""
     for index in range(len(order) - 1, -1, -1):
         evidence = readback(root, order[index])
         if evidence is not None and evidence["result"] == "PASS":
@@ -337,10 +401,6 @@ def newest_pass(root: Path, order: list[str]) -> int | None:
 
 def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[str, str | None],
            tip: str, tip_evidence: dict) -> str | None:
-    """BATCHQUAL1: the first failing commit between the anchor and the tip. `order` holds the requests older
-    than the tip, oldest first; the tip is appended because it is known FAIL, so the search interval always
-    ends on a failing commit and never on a pass. Judged evidence is settled as it arrives; only the culprit is
-    notified. Returns the culprit sha, or None when a midpoint cannot be judged (the batch stays open)."""
     full = [*order, tip]
     evidence_at: dict[str, dict] = {tip: tip_evidence}
     lo, hi = 0, len(full) - 1
@@ -359,9 +419,6 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
             settle(db, root, sha, owners.get(sha), evidence, notify_fail=False)
             lo = middle + 1
         else:
-            # A failing midpoint may be the culprit, so its row stays open: the next wake builds its window from
-            # the open rows, and a settled FAIL here would drop the first-FAIL bound (true culprit c2, wake 2
-            # would blame c3).
             hi = middle
     culprit = full[lo]
     evidence = evidence_at.get(culprit)
@@ -384,16 +441,6 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
 
 def apply_tip_verdict(db: sqlite3.Connection, root: Path, rows: list, tip_sha: str, evidence: dict,
                       terminal_seen: set, *, settle_tip: bool) -> str:
-    """Settle what one tip verdict settles: itself, the older requests it covers, or the culprit a bisect names.
-
-    BATCHQUAL1 (ompkit-xnnjm, Joshua J-2026-12-06-07): only the frontier tip is judged. A PASS tip covers every
-    older request; a FAIL tip is bisected to its culprit, which alone is notified. So one suite run settles a
-    whole batch instead of one run per landed commit.
-
-    WORKERHOLD1 (ompkit-sv861): a verdict read back from a previous wake takes this same path with
-    `settle_tip=False`, so the tip is never posted twice (the pre-push suite pins three posts, never four) and
-    the older requests still get covered or bisected instead of the worker spinning under its lock.
-    """
     owners = dict((row[0], row[2]) for row in rows)
     older = [row[0] for row in rows if row[0] != tip_sha and row[0] not in terminal_seen]
     order = list(reversed(older))  # oldest first
@@ -444,12 +491,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
             if active is not None and active[1].done():
                 finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
                 active = None
-            # WORKERHOLD1 (ompkit-sv861): a wake that finds the tip already settled reads its verdict back
-            # instead of judging it again - and used to stop there, so the older requests could never be
-            # covered or bisected and the loop spun, holding the worker lock and printing nothing, until the
-            # 3*RUN_S deadline. Measured 2026-12-10: a second wake after the midpoint cleared made no progress
-            # for 96 s (faulthandler: line 466 sleep), and a canonical worker held the lock 3 h 42 m.
-            # The read-back verdict takes the same path as a fresh one, below.
             if active is None and finished_sha is None:
                 tip_now = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
                 tip_now_sha = tip_now[0] if tip_now is not None else None
@@ -460,9 +501,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         if read_back is not None:
                             finished_sha, finished_evidence = tip_now_sha, read_back
                             tip_read_back = True
-            # BATCHQUAL1 (ompkit-xnnjm, Joshua J-2026-12-06-07): only the frontier tip is judged. A PASS tip
-            # covers every older request; a FAIL tip is bisected to its culprit, which alone is notified. So
-            # one suite run settles a whole batch instead of one run per landed commit.
             rows = db.execute("SELECT sha, created, owner, overdue FROM requests WHERE done=0"
                               " ORDER BY sha = (SELECT sha FROM frontier WHERE id=1) DESC, id DESC").fetchall()
             now = int(time.time())
@@ -474,9 +512,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                                                      terminal_seen, settle_tip=not tip_read_back)
                     progressed = True
                     if verdict_kind == "left-open":
-                        # A batch that cannot narrow is left durable for the next wake: settling it would
-                        # record a verdict nobody reached, and holding the lock would stall every other
-                        # land for hours.
                         log("batch left open: the bisect could not judge a midpoint")
                         return
             for sha, created, owner, overdue in rows:
@@ -495,16 +530,10 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         with db:
                             db.execute("UPDATE requests SET overdue=1 WHERE sha=?", (sha,))
                         progressed = True
-            # Only the tip starts a suite run: an older request waits for the tip's verdict, which either
-            # covers it or names the commit that broke it.
             tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
             tip_sha = tip[0] if tip is not None else None
             if active is None and tip_sha is not None and tip_sha not in attempted and tip_sha not in terminal_seen:
                 settled = db.execute("SELECT done FROM requests WHERE sha=?", (tip_sha,)).fetchone()
-                # A second push of the same commit wakes the reconciler again, but
-                # it must not start that commit's suite a second time: a settled
-                # request is read back instead. A missing or corrupt record reads
-                # as None, which is a miss and re-judges (LAND1-G).
                 evidence = readback(root, tip_sha) if settled is not None and settled[0] == 1 else None
                 if evidence is not None:
                     # Already settled and read back above (or in the previous wake): nothing to judge.
@@ -514,13 +543,7 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                     active = (tip_sha, pool.submit(judge, root, tip_sha))
                     attempted.add(tip_sha)
                     progressed = True
-                    # WORKERHOLD1b (ompkit-sv861): say what the worker is doing. A judge runs the suite for
-                    # minutes to hours; before this line the log stayed empty for the whole run and a live
-                    # worker was indistinguishable from a hang (measured 2026-12-10: 96 s of silence, then
-                    # `time.sleep(1)` under the lock).
                     log(f"qualification started for {tip_sha}")
-            # A new enqueue cannot commit on the wrong side of releasing the
-            # worker lock: it either appears here or can take the lock.
             if active is None:
                 with db:
                     db.execute("BEGIN IMMEDIATE")
@@ -530,10 +553,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         lock.release()
                         return
                     if not progressed:
-                        # WORKERHOLD1 (ompkit-sv861): a wake with nothing progressable (an attempted
-                        # judge produced no verdict, or the remaining rows are not due yet) must not
-                        # spin under the lock until the 3*RUN_S deadline. Release at once and say why;
-                        # the open rows stay durable and the next wake retries from fresh `attempted`.
                         stalled = sorted(attempted & set(open_shas)) or open_shas
                         log(f"no progressable requests remain for {', '.join(stalled)}; releasing worker lock")
                         lock.release()
@@ -543,14 +562,6 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
 
 
 def detach() -> None:
-    """Fork the session-owning worker; the parent exits and the child drops the caller's reaper pipe.
-
-    This bare fork (no exec) duplicates the write end of any pysafe reaper pipe the
-    calling process holds. Closing that copy in the child lets the caller's reaper
-    see EOF promptly instead of staying stranded; the worker starts its own reaper
-    for the commands it runs (REAPERRESET1, ompkit-ryzi3). The parent exits only
-    after the child signals that it left the caller's process group (setsid), so a
-    launcher that kills the group when its child exits cannot race the detach."""
     read_fd, write_fd = os.pipe()
     pid = os.fork()
     if pid:
@@ -574,7 +585,6 @@ def detach() -> None:
 
 
 def record_timestamp(value: object) -> float | None:
-    """The record's own UTC instant, or None when it is absent or unreadable."""
     if not isinstance(value, str) or not value:
         return None
     try:
@@ -590,7 +600,6 @@ POLICY_STORE_BLOB = "f9782fe618353d48f7af4538b40b74fb2dd5d704"
 
 
 def status_cutover_rank(root: Path, rows: list[tuple[str, str]]) -> int | None:
-    """First-parent rank of the commit that introduced the current declared-suite policy producer."""
     try:
         log = git(root, "log", "--first-parent", "--root", "--format=%H", "--reverse",
                   "--find-object=" + POLICY_STORE_BLOB, "refs/remotes/origin/main",
@@ -605,18 +614,10 @@ def status_cutover_rank(root: Path, rows: list[tuple[str, str]]) -> int | None:
 
 
 def status_pre_cutover(rank: int, cutover_rank: int | None) -> bool:
-    """True when a published first-parent commit predates the declared-suite policy cutover."""
     return cutover_rank is None or rank > cutover_rank
 
 
 def stored_status(root: Path) -> dict | None:
-    """The newest verified stored main-role release verdict for ROOT, read without touching the queue.
-
-    Every candidate goes through full-suite-verdict-store.py validate_record (schema v3, exact
-    identity filename, complete file evidence, paired log digest). Selection uses the record's own
-    recorded_at and its verified published main subject order (first-parent origin/main), never the
-    receipt's file mtime or filename; an unvalidated or misordered receipt cannot shadow a verified one.
-    """
     store_path = Path(__file__).resolve().with_name("full-suite-verdict-store.py")
     spec = importlib.util.spec_from_file_location("omp_kit_verdict_store_status", store_path)
     if spec is None or spec.loader is None:
@@ -733,6 +734,8 @@ def report_status(root: Path, as_json: bool) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) >= 3 and argv[1] == "--autocut-page":
+        return autocut_page_main(Path(argv[2]).resolve(), argv[3] if len(argv) > 3 else None)
     if "--status" in argv[1:]:
         flags = argv[1:]
         if flags.count("--status") != 1 or any(flag not in ("--status", "--json") for flag in flags):
@@ -777,9 +780,6 @@ def main(argv: list[str]) -> int:
                                 state_dir=str(state), deadline_s=0)
         except PrivateLockError as error:
             if error.code == "DEADLINE":
-                # A wake that finds the worker held is not a failure, but it must
-                # say so: a bare rc=0 with no line is indistinguishable from a
-                # scheduler that did nothing at all.
                 log(f"reconciliation deferred: worker held; {expected or 'hosted main'} stays requested for the holder")
                 return 0  # Holder will see the committed requests.
             raise
