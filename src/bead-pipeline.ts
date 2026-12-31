@@ -735,26 +735,26 @@ export const MAX_PATH_EXTENSIONS = 4;
 /**
  * Gate and release-control files an extension can never cover. Mirrors
  * config/high-risk-paths.toml (`gates` + `authority`): keep the two in sync;
- * paths-extend.test.ts fails when they drift. A candidate touching one still
- * ends CANDIDATE_ESCAPES_PATHS even when the builder and reviewer name it.
+ * paths-extend.test.ts fails when they drift. Covers the archived judge set:
+ * the four gate patterns, every JUDGING_FILES entry from scripts/suite-metrics.py,
+ * and scripts/gate-ci-only.tsv. A candidate touching one still ends
+ * CANDIDATE_ESCAPES_PATHS even when the builder and reviewer name it.
  */
 export const PROTECTED_EXTENSION_PATTERNS: readonly string[] = [
-	"scripts/fresh-gate.sh",
-	"scripts/commit-preflight.*",
-	"scripts/check-commit-*",
-	"scripts/check-staged-*",
-	"scripts/affected-tests.ts",
-	"scripts/release-*",
-	"scripts/bead_lint.py",
-	"scripts/kitlib_ratchet*",
-	"scripts/kitlib-ratchet*",
-	".githooks/**",
-	"src/land.ts",
-	"src/verify.ts",
-	"config/high-risk-paths.toml",
-	"extensions/kit-flywheel-guard.ts",
-	"extensions/dcg-tool-bridge.ts",
-	"src/fleet-guard/**",
+	"scripts/fresh-gate.sh", "scripts/commit-preflight.*", "scripts/check-commit-*", "scripts/check-staged-*",
+	"scripts/affected-tests.ts", "scripts/release-*", "scripts/bead_lint.py", "scripts/kitlib_ratchet*", "scripts/kitlib-ratchet*",
+	".githooks/**", "src/land.ts", "src/verify.ts", "config/high-risk-paths.toml",
+	"extensions/kit-flywheel-guard.ts", "extensions/dcg-tool-bridge.ts", "src/fleet-guard/**",
+	// JUDGING_FILES closure (scripts/suite-metrics.py) plus the archived gate-only manifest.
+	"scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py", "scripts/suite-metrics.py", "scripts/full-suite-remote.py",
+	"scripts/full_suite_sweep.py", "scripts/remote-run-sweep.sh", "scripts/suite_role_shellcheck.py", "scripts/disk_admission.py",
+	"scripts/test-role.json", "scripts/fresh-gate-ledger.py", "scripts/suite-hermetic-env.sh", "scripts/seed-sdk-source.ts",
+	"tests/cli/kit-sdk-source.ts", "src/omp-source-cache.ts", "src/state-root.ts", "src/kitlib/run.ts",
+	"src/kitlib/pysafe-source.ts", "src/kitlib/tmp.ts", "src/kitlib/copy.ts", "src/kitlib/lock.ts", "src/kitlib/proc.ts",
+	"scripts/kitlib_run.py", "scripts/kitlib_tmp.py", "scripts/pinned_python.py", "scripts/fixed-env.sh", "scripts/pysafe.py",
+	"scripts/kitlib-tmp.sh", "scripts/kitlib-proc.sh", "scripts/kitlib-shimpath.sh", "scripts/suite-lease.sh", "scripts/kitlib_lock.py",
+	"scripts/kitlib_proc.py", "scripts/test-budget.ts", "scripts/kitlib-ratchet-signal-baseline.json", ".github/test-budget.json", ".github/release-test-tiers.json",
+	"scripts/gate-ci-only.tsv",
 ];
 
 /** Shell-glob match with the high-risk list's semantics: `*` stays inside a segment, `**` spans any depth, `?` is one non-slash char. */

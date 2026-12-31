@@ -29,6 +29,19 @@ function refusalCode(error: unknown): string | null {
 	return typeof code === "string" ? code : null;
 }
 
+/** The live JUDGING_FILES declaration from scripts/suite-metrics.py, without executing it. */
+function readJudgingFiles(): string[] {
+	const source = readFileSync(fileURLToPath(new URL("../../scripts/suite-metrics.py", import.meta.url)), "utf8");
+	const block = source.match(/JUDGING_FILES\s*=\s*\(([\s\S]*?)\n\)/);
+	if (block === null) throw new Error("JUDGING_FILES block not found in scripts/suite-metrics.py");
+	const paths = block[1]!
+		.split("\n")
+		.filter((line) => !line.trim().startsWith("#"))
+		.flatMap((line) => [...line.matchAll(/"([^"\n]*)"/g)].map((match) => match[1]!));
+	if (paths.length === 0) throw new Error("JUDGING_FILES parsed to no entries");
+	return paths;
+}
+
 
 
 test("extension control: an approved out-of-paths edit lands with the extra path recorded", () => {
@@ -69,8 +82,15 @@ test("extension protected: gate and release-control paths still escape", () => {
 	const toml = readFileSync(fileURLToPath(new URL("../../config/high-risk-paths.toml", import.meta.url)), "utf8");
 	const { gates, authority } = highRiskPatterns(toml);
 	expect([...mod.PROTECTED_EXTENSION_PATTERNS].sort()).toEqual([...gates, ...authority].sort());
-	// A gate file and a release-control file escape even when both roles name them.
-	for (const protectedPath of ["scripts/commit-preflight.sh", "src/land.ts"]) {
+	const judging = readJudgingFiles();
+	expect(judging).toContain("scripts/fresh-gate.sh");
+	expect(judging).toContain("scripts/suite-metrics.py");
+	for (const gatePattern of ["scripts/fresh-gate.sh", "scripts/commit-preflight.*", "scripts/check-commit-*", "scripts/check-staged-*"]) {
+		expect(mod.PROTECTED_EXTENSION_PATTERNS).toContain(gatePattern);
+	}
+	// Fresh-gate, every JUDGING_FILES member, the gate-only manifest and release-control files
+	// escape even when both the builder and the reviewer name them.
+	for (const protectedPath of [...judging, "scripts/gate-ci-only.tsv", "scripts/commit-preflight.sh", "scripts/check-commit-footprint.sh", "scripts/check-staged-imports.sh", "src/land.ts"]) {
 		let code: string | null = null;
 		try {
 			mod.resolveExtensionRequest([protectedPath], [`EXTEND: ${protectedPath}`, protectedPath].flatMap((line) => mod.parseExtensionPaths([line])));

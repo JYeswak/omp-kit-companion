@@ -1,0 +1,2 @@
+### Fixed
+- The conveyor pipeline's protected extension paths now cover the full archived judge set: the four gate patterns, every `JUDGING_FILES` entry from `scripts/suite-metrics.py`, and `scripts/gate-ci-only.tsv`, mirrored in `config/high-risk-paths.toml`. A scope extension touching a gate-owned file such as `scripts/fresh-gate.sh` or `scripts/suite-metrics.py` stays `CANDIDATE_ESCAPES_PATHS`.
