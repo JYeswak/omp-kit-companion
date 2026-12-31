@@ -25,6 +25,9 @@ owns that file; this tool only reads it). Read-only modes:
            in the JUnit files (shell/python lanes and other roots have no
            JUnit and are reported, not gated; missing-on-disk entries are
            skipped so a deletion race never reds the lane).
+  pr-long  select the long-tier Bun tests whose direct subject files changed
+           between --base and --head (or --changed-file), so PR CI runs only
+           those long tests and a docs-only PR runs none.
 """
 
 from __future__ import annotations
@@ -339,6 +342,172 @@ def cmd_lane_roots() -> int:
     return 0
 
 
+PR_LONG_PRODUCT_ROOTS = ("src/", "scripts/", "extensions/")
+PR_LONG_SHARD_TARGET_MS = 250_000
+PR_LONG_MAX_SHARDS = 3
+PR_LONG_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])((?:src|scripts|extensions)/[A-Za-z0-9_./-]+\.(?:ts|tsx|js|jsx|mjs|cjs|py|sh|json))")
+PR_LONG_IMPORT_RE = re.compile(r"""(?:from\s+|import\s*\(?\s*)["']([^"']+)["']""")
+PR_LONG_PY_IMPORT_RE = re.compile(
+    r"^\s*(?:from\s+([A-Za-z_][\w.]*)\s+import\b|import\s+([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)*))", re.M)
+
+
+def tracked_paths(root: Path) -> set[str]:
+    result = run_bounded(["git", "ls-files", "-z", "--"], cwd=root, timeout=60)
+    if result.outcome != "OK" or result.returncode != 0:
+        raise RuntimeError(f"git ls-files failed in {root}")
+    return {path for path in result.text("stdout").split("\0") if path}
+
+
+def resolve_product_import(tracked: set[str], test: str, specifier: str) -> str | None:
+    if not specifier.startswith("."):
+        return None
+    base = Path(test).parent / specifier
+    candidates = [str(base), *(str(base) + ext for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json"))]
+    for candidate in candidates:
+        normalized = os.path.normpath(candidate).replace(os.sep, "/")
+        if normalized in tracked and normalized.startswith(PR_LONG_PRODUCT_ROOTS):
+            return normalized
+    return None
+
+
+def python_import_targets(root: Path, tracked: set[str], rel: str) -> set[str]:
+    try:
+        text = (root / rel).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return set()
+    found: set[str] = set()
+    for match in PR_LONG_PY_IMPORT_RE.finditer(text):
+        modules = [match.group(1)] if match.group(1) else re.findall(r"[A-Za-z_][\w.]*", match.group(2))
+        for module in modules:
+            if not module:
+                continue
+            top = module.split(".")[0]
+            for candidate in (f"scripts/{top}.py", f"{Path(rel).parent}/{top}.py"):
+                normalized = os.path.normpath(candidate).replace(os.sep, "/")
+                if normalized in tracked and normalized.startswith(PR_LONG_PRODUCT_ROOTS):
+                    found.add(normalized)
+    return found
+
+
+def pr_long_subjects(root: Path, tracked: set[str], test: str) -> set[str]:
+    """Direct product subjects of one long test: imports, named paths, same-stem source and Python imports."""
+    try:
+        text = (root / test).read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return {test}
+    subjects = {test}
+    for match in PR_LONG_IMPORT_RE.finditer(text):
+        target = resolve_product_import(tracked, test, match.group(1))
+        if target:
+            subjects.add(target)
+    for match in PR_LONG_PATH_RE.finditer(text):
+        target = match.group(1).rstrip(".,;")
+        if target in tracked:
+            subjects.add(target)
+    stem = re.sub(r"[._](?:test|spec)\.[^.]+$", "", Path(test).name)
+    for directory, extensions in (("scripts", (".sh", ".py", ".ts")), ("src", (".ts", ".tsx", ".js")), ("extensions", (".ts",))):
+        for extension in extensions:
+            candidate = f"{directory}/{stem}{extension}"
+            if candidate in tracked:
+                subjects.add(candidate)
+    queue = [path for path in subjects if path.endswith(".py") and path.startswith(PR_LONG_PRODUCT_ROOTS)]
+    seen: set[str] = set()
+    while queue:
+        path = queue.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for target in python_import_targets(root, tracked, path):
+            if target not in subjects:
+                subjects.add(target)
+                queue.append(target)
+    return subjects
+
+
+def pr_long_selection(root: Path, changed: list[str], tiers_path: Path = DEFAULT_TIERS) -> dict[str, list[str]]:
+    changed_set = {path.removeprefix("./") for path in changed if path}
+    if not changed_set:
+        return {}
+    tracked = tracked_paths(root)
+    tiers = load_tiers(tiers_path)
+    lane_prefixes = tuple(f"{lane}/" for lane in LANE_ROOTS_RUN)
+    # tests/cli and tests/fleet-guard short tests already run in fast-tests; the manifest's
+    # long list is their long complement. The long-only roots (tests/pipeline) are not in
+    # fast-tests at all, so every tracked Bun test there is a long-lane test even when the
+    # timing manifest does not list it.
+    long_only_prefixes = tuple(f"{lane}/" for lane in LANE_ROOTS_RUN if lane not in FAST_ROOTS)
+    candidates = {
+        path for path in tiers.get("long", [])
+        if path in tracked and path.endswith(TEST_SUFFIXES)
+        and path.startswith(lane_prefixes) and (root / path).is_file()
+    }
+    candidates.update(
+        path for path in tracked
+        if path.startswith(long_only_prefixes) and path.endswith(TEST_SUFFIXES)
+        and (root / path).is_file())
+    selected: dict[str, list[str]] = {}
+    for test in sorted(candidates):
+        hits = sorted(pr_long_subjects(root, tracked, test) & changed_set)
+        if hits:
+            selected[test] = hits
+    return selected
+
+
+def pr_long_plan(selection: dict[str, list[str]], tiers_path: Path = DEFAULT_TIERS) -> dict:
+    """Split selected long tests onto one to three machines; only a >250s selection gets extra machines."""
+    tiers = load_tiers(tiers_path)
+    measured = tiers.get("measured_ms", {})
+    default_weight = int(tiers.get("threshold_ms", 10000))
+    weights = {test: int(measured.get(test, default_weight)) for test in selection}
+    total_ms = sum(weights.values())
+    if not selection:
+        shard_count = 0
+    elif total_ms <= PR_LONG_SHARD_TARGET_MS:
+        shard_count = 1
+    else:
+        shard_count = min(PR_LONG_MAX_SHARDS, max(2, math.ceil(total_ms / PR_LONG_SHARD_TARGET_MS)))
+        shard_count = min(shard_count, len(selection))
+    shards = partition(weights, shard_count) if shard_count else []
+    return {
+        "tests": sorted(selection),
+        "seconds": round(total_ms / 1000, 1),
+        "shards": [
+            {"index": index, "tests": sorted(shard), "seconds": round(sum(weights[test] for test in shard) / 1000, 1)}
+            for index, shard in enumerate(shards)
+        ],
+    }
+
+
+def git_changed_paths(root: Path, base: str, head: str) -> list[str]:
+    result = run_bounded(["git", "diff", "--name-only", "--no-renames", "-z", base, head], cwd=root, timeout=60)
+    if result.outcome != "OK" or result.returncode != 0:
+        raise RuntimeError(f"git diff {base} {head} failed in {root}")
+    return [path for path in result.text("stdout").split("\0") if path]
+
+
+def cmd_pr_long(tiers_path: Path, root: Path, *, base: str | None, head: str | None,
+                changed_files: list[str], as_json: bool, as_plan: bool = False) -> int:
+    changed = list(changed_files)
+    if not changed:
+        if not base or not head:
+            print("pr-long: --base and --head or at least one --changed-file is required", file=sys.stderr)
+            return 2
+        changed = git_changed_paths(root, base, head)
+    selection = pr_long_selection(root, changed, tiers_path)
+    if as_plan:
+        print(json.dumps(pr_long_plan(selection, tiers_path), separators=(",", ":")))
+        return 0
+    for test, hits in sorted(selection.items()):
+        print(f"pr-long: {test} <- {', '.join(hits)}", file=sys.stderr)
+    if as_json:
+        print(json.dumps(sorted(selection), separators=(",", ":")))
+    else:
+        for test in sorted(selection):
+            print(test)
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     tier_parent = argparse.ArgumentParser(add_help=False)
@@ -359,6 +528,13 @@ def main(argv: list[str] | None = None) -> int:
     timings_cmd.add_argument("--out", type=Path, required=True)
     check_cmd = sub.add_parser("check", parents=[tier_parent])
     check_cmd.add_argument("--junit-dir", type=Path, required=True)
+    pr_long_cmd = sub.add_parser("pr-long", parents=[tier_parent])
+    pr_long_cmd.add_argument("--root", type=Path, default=REPO)
+    pr_long_cmd.add_argument("--base")
+    pr_long_cmd.add_argument("--head")
+    pr_long_cmd.add_argument("--changed-file", action="append", default=[])
+    pr_long_cmd.add_argument("--json", action="store_true")
+    pr_long_cmd.add_argument("--plan", action="store_true", help="emit the weighted shard plan JSON")
     sub.add_parser("lane-roots", help="print the roots the long lane runs")
     args = parser.parse_args(argv)
     if args.mode == "lane-roots":
@@ -371,6 +547,9 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_fast_cover(args.tiers, args.shards, args.roots, args.strict_coverage, args.pipeline_junit_dir)
     if args.mode == "timings":
         return cmd_timings(args.tiers, args.junit_dir, args.out)
+    if args.mode == "pr-long":
+        return cmd_pr_long(args.tiers, args.root.resolve(), base=args.base, head=args.head,
+                           changed_files=args.changed_file, as_json=args.json, as_plan=args.plan)
     return cmd_check(args.tiers, args.junit_dir)
 
 
