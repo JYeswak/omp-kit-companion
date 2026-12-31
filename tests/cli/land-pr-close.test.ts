@@ -38,7 +38,7 @@ function repoWithMain(): { repo: string; candidate: string; landed: string } {
 	return { repo, candidate, landed };
 }
 
-function fakeGh(repo: string, candidate: string, log: string): void {
+function fakeGh(repo: string, candidate: string, log: string): string {
 	const script = `#!/bin/sh
 printf '%s\\n' "$*" >> ${JSON.stringify(log)}
 case "$1 $2" in
@@ -53,16 +53,16 @@ esac
 	const gh = join(repo, "fake-gh.sh");
 	writeFileSync(gh, script, { mode: 0o755 });
 	chmodSync(gh, 0o755);
-	process.env.OMP_KIT_GH = gh;
+	return gh;
 }
 
 test("LANDCLOSEPR1 closes a landed pull request naming the landed commit and keeps an unlanded one open", () => {
 	const { repo, candidate } = repoWithMain();
 	const log = join(repo, "gh.log");
 	mkdirSync(dirname(log), { recursive: true });
-	fakeGh(repo, candidate, log);
 	const previous = process.env.OMP_KIT_GH;
 	try {
+		process.env.OMP_KIT_GH = fakeGh(repo, candidate, log);
 		const closed = closePrForLanded(repo, candidate, "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
 		expect(closed?.closed).toBe(false);
 		expect(readFileSync(log, "utf8")).not.toContain("pr close 7");
@@ -81,15 +81,31 @@ test("LANDCLOSEPR1 sweep closes only pull requests whose subject matches a lande
 	const { repo, candidate } = repoWithMain();
 	const log = join(repo, "gh-sweep.log");
 	writeFileSync(log, "");
-	fakeGh(repo, candidate, log);
 	const previous = process.env.OMP_KIT_GH;
 	try {
+		process.env.OMP_KIT_GH = fakeGh(repo, candidate, log);
 		const sweep = closeLandedPullRequests(repo, true);
 		expect(sweep.closed.map((row) => row.pr)).toEqual([11]);
 		expect(sweep.kept.map((row) => row.pr)).toEqual([12]);
 		const text = readFileSync(log, "utf8");
 		expect(text).toContain("pr close 11 --comment Landed on main as ");
 		expect(text).not.toContain("pr close 12");
+	} finally {
+		if (previous === undefined) delete process.env.OMP_KIT_GH;
+		else process.env.OMP_KIT_GH = previous;
+	}
+});
+
+test("LANDCLOSEPR1 fakeGh leaves OMP_KIT_GH untouched for later files in the same shard", () => {
+	const { repo, candidate } = repoWithMain();
+	const log = join(repo, "gh-env.log");
+	writeFileSync(log, "");
+	const previous = process.env.OMP_KIT_GH;
+	delete process.env.OMP_KIT_GH;
+	try {
+		const gh = fakeGh(repo, candidate, log);
+		expect(process.env.OMP_KIT_GH).toBeUndefined();
+		expect(gh.endsWith("fake-gh.sh")).toBe(true);
 	} finally {
 		if (previous === undefined) delete process.env.OMP_KIT_GH;
 		else process.env.OMP_KIT_GH = previous;
