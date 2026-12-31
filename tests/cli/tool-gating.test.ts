@@ -120,11 +120,12 @@ describe("LIVESETGATE1 fleet liveset is tool-gated on tern", () => {
 		const root = workspace();
 		const ternOnly = robot(["capabilities", "--json"], root, fakeBin(["tern"]));
 		const ternFleet = ternOnly.data.commands.find((command) => command.name === "fleet");
-		expect((ternFleet?.subcommands ?? []).map((child) => child.name)).toEqual(["liveset", "tern-window", "kit-load"]);
+		expect((ternFleet?.subcommands ?? []).map((child) => child.name)).toEqual(["pause", "resume", "observe", "doctor", "help", "liveset", "tern-window", "kit-load"]);
 		const tmuxOnly = robot(["capabilities", "--json"], root, fakeBin(["tmux"]));
 		const tmuxNames = (tmuxOnly.data.commands.find((command) => command.name === "fleet")?.subcommands ?? []).map((child) => child.name);
 		expect(tmuxNames).toContain("flush-pending");
 		expect(tmuxNames).toContain("respawn");
+		for (const command of ["pause", "resume", "observe", "doctor", "help"]) expect(tmuxNames).not.toContain(command);
 		const stockTools = stockBin();
 		for (const command of ["liveset", "tern-window"]) {
 			expect(tmuxNames).not.toContain(command);

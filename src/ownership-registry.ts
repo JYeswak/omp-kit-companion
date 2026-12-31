@@ -140,6 +140,16 @@ export const OWNERSHIP_REGISTRY: readonly OwnershipEntry[] = [
 		census: null, noCensus: "one lock and holder record per repository/branch slot under <state>/land-fleet/, plus the old machine-wide lock probed without keeping it; the next holder overwrites a stale record", ownerBead: "ompkit-auqbu",
 	},
 	{
+		id: "fleet-control-pause-hold", title: "Fleet control registry/state temp files <state>/chief/podboss-exempt.json.tmp-<pid> and <state>/fleet-control/state.json.tmp-<pid>",
+		rows: [], class: "RELEASE", ownerKey: "pid", scope: "cli-run", survivesRespawn: false,
+		writers: ["src/fleet-control.ts"],
+		cancel: "writeJson renames its pid temp into the registry or state path, and unlinks the temp when the write or rename fails",
+		crash: "the temp is inert; the next fleet pause or resume writes the registry/state through a fresh pid temp and never reads an orphan temp",
+		respawn: "a short-lived CLI run, not a seat",
+		terminal: { outcome: "self-heals", producer: "src/fleet-control.ts writeJson rename or unlink" },
+		census: null, noCensus: "at most one temp per concurrent pause or resume invocation; the durable registry and state files are keyed by hold id, not pid", ownerBead: "ompkit-x9msas.58",
+	},
+	{
 		id: "kit-execution-receipt", title: "Native Kit activation evidence in the composer state directory",
 		rows: [], class: "RELEASE", ownerKey: "pid+start+session", scope: "child-process", survivesRespawn: false,
 		writers: ["src/kit-load-receipt.ts"],

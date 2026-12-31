@@ -1,0 +1,1 @@
+- `omp-kit fleet pause|resume|observe|help|doctor` now provides native fleet control: staged bounded dated holds in the chief exemption registry, safe WIP-save notices and goal pause/resume with identity readback, read-only observation and health checks, and explicit nonmutating dry-run plans with JSON output.

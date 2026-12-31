@@ -131,7 +131,7 @@ import { SHA_PATTERN, discoverFleetRepos, formatShaText, lookupSha, type ShaRunn
 import { admitActuator, type AdmissionInput } from "./actuator-admission.ts";
 import { reservationAgeFinding } from "./reservation-age.ts";
 import { flushPending, inspectFleetScope, liveFleetIo, logFlushReport } from "./fleet-flywheel-doctor.ts";
-import { gateFleetWake, inspectFleetLiveset, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts";
+import { gateFleetWake, inspectFleetLiveset, LIVESET_REMEDIATION, loadFleetLiveset } from "./fleet-liveset.ts"; import { FLEET_CONTROL_COMMANDS, FLEET_CONTROL_VERBS, runFleetControlVerb } from "./fleet-control.ts";
 import { readKitLoad } from "./kit-load-receipt.ts";
 import { compareVersions } from "./plugin-release.ts";
 import { applyActivationManifest, inspectActivation, liveActivationDeps, recordOptOut, updatePostApplyEnvelope } from "./activation.ts";
@@ -207,7 +207,7 @@ const kitLoadCommand: Command = {
 	} },
 };
 const COMMANDS: readonly Command[] = [...BASE_COMMANDS.map(command => command.name === "fleet"
-	? { ...command, usage: "fleet liveset|tern-window|kit-load|flush-pending|respawn", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), livesetCommand, ternWindowCommand, kitLoadCommand] }
+	? { ...command, usage: "fleet liveset|tern-window|kit-load|flush-pending|respawn|pause|resume|observe|help|doctor", description: "Inspect and operate on fleet seats", subcommands: [...(command.subcommands ?? []), ...FLEET_CONTROL_COMMANDS, livesetCommand, ternWindowCommand, kitLoadCommand] }
 	: command), siteCommand];
 const findCommand = (name: string, children: readonly Command[] = COMMANDS) => findRegisteredCommand(name, children);
 
@@ -278,10 +278,10 @@ const TOOL_GATED_COMMANDS: Record<string, readonly string[]> = {
 	"save": ["am"],
 	"send": ["ntm", "tmux"],
 	"rch lease": ["rch"],
-	"fleet flush-pending": ["tmux"],
-	"fleet respawn": ["tmux"],
-	"fleet liveset": ["tern"],
-	"fleet tern-window": ["tern"],
+	"fleet flush-pending": ["tmux"], "fleet respawn": ["tmux"],
+	"fleet liveset": ["tern"], "fleet tern-window": ["tern"],
+	"fleet pause": ["tern"], "fleet resume": ["tern"], "fleet observe": ["tern"],
+	"fleet help": ["tern"], "fleet doctor": ["tern"],
 	"planning convert": ["br"],
 	"beads migrate": ["br", "python3"], "beads repair-acceptance-shape": ["br"],
 	"beads clean-closes": ["br"],
@@ -5497,8 +5497,8 @@ async function fleetCommand(request: ParsedCommand): Promise<CliResult> {
 	if (report.liveset_code) return refusal(report.liveset_code, "Fleet flush is not admitted by the operator liveset", LIVESET_REMEDIATION);
 	return { code: report.panes.some((pane) => pane.result === "STILL_STUCK" || pane.liveset_code) ? 1 : 0, data: report, verification: report.applied ? "PERFORMED" : "UNVERIFIED" };
 }
-registerCommandHandler("fleet flush-pending", fleetCommand);
-registerCommandHandler("fleet liveset", fleetCommand);
+registerCommandHandler("fleet flush-pending", fleetCommand); registerCommandHandler("fleet liveset", fleetCommand);
+for (const verb of FLEET_CONTROL_VERBS) registerCommandHandler(`fleet ${verb}`, request => runFleetControlVerb(verb, request.flags, { env: process.env, argument: request.argument }));
 registerCommandHandler("fleet kit-load", request => {
 	const argument = request.argument ?? "";
 	const pid = Number(argument);
