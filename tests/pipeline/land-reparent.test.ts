@@ -12,7 +12,7 @@ import { COMMANDS } from "../../src/commands.ts";
 import type * as LandModule from "../../src/land.ts";
 import { cleanMergeQueueReparent, verbatimPatchIdFromDiff } from "../../src/land-reparent.ts";
 import type * as RetestModule from "../../src/land-reparent.ts";
-import { run } from "../../src/kitlib/run.ts";
+import { run, type RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import { exactParentRun, exactParentSetup, writeExactParentGate } from "../cli/land-exact-parent.helpers.ts";
@@ -22,7 +22,7 @@ setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
 
 // Dynamic: the specifier is runtime-selected so a planted run can load the parent commit's module (same seam as land-rebase.test.ts).
 const { landCommand } = (await import(process.env.LAND_REPARENT_MODULE ?? "../../src/land.ts")) as typeof LandModule;
-const { retestReparentedCandidate, retestSingleReparent } = (await import(process.env.LAND_REPARENT_RETEST_MODULE ?? "../../src/land-reparent.ts")) as typeof RetestModule;
+const { retestReparentedCandidate, retestSingleReparent } = (await import(process.env.RCH_CAP_LAND_MODULE ?? process.env.LAND_REPARENT_RETEST_MODULE ?? "../../src/land-reparent.ts")) as typeof RetestModule;
 
 async function gitIn(work: string, args: string[]): Promise<string> {
 	const result = await run(["git", "-C", work, ...args], { deadline_s: fixtureDeadlineS(10) });
@@ -388,4 +388,149 @@ test("retestSingleReparent: the verdict follows the reviewed commit, not the suc
 	const rec = await retestSingleReparent(fixture.work, fixture.tip, successor, fixture.candidate);
 	expect(rec.status, rec.detail).toBe("FAIL");
 	expect(rec.detail).toContain("range-diff");
+});
+
+type CapacityFixtureCall = { kind: string; env?: string; request?: Record<string, unknown>; argv?: readonly string[] };
+
+async function rchCapacityFixture(outcome: "ADMIT" | "REFUSED") {
+	const work = ownedTmp("land-reparent-rch-capacity").path;
+	const files = ["tests/remote-a.test.ts", "tests/remote-b.test.ts"];
+	const contents = files.map((file, index) => `// remote capacity fixture ${String(index)}\nexport const value = ${String(index)};\n`);
+	const commit = async (message: string): Promise<string> => {
+		await gitIn(work, ["add", "-A"]);
+		await gitIn(work, ["commit", "-q", "-m", message]);
+		return await gitIn(work, ["rev-parse", "HEAD"]);
+	};
+	await gitIn(work, ["init", "-q", "-b", "main"]);
+	await gitIn(work, ["config", "user.email", "fixture@example.invalid"]);
+	await gitIn(work, ["config", "user.name", "fixture"]);
+	mkdirSync(join(work, "scripts", "chief"), { recursive: true });
+	mkdirSync(join(work, "tests"), { recursive: true });
+	mkdirSync(join(work, ".github"), { recursive: true });
+	writeFileSync(join(work, "scripts", "affected-tests.ts"), `console.log(${JSON.stringify(files.join("\n"))});\n`);
+	for (const [index, file] of files.entries()) writeFileSync(join(work, file), contents[index] ?? "");
+	for (const file of ["suite-metrics.py", "full-suite-verdict-store.py", "full-suite-remote.py"]) {
+		writeFileSync(join(work, "scripts", file), "raise AssertionError('only the injected coordinator may execute')\n");
+	}
+	writeFileSync(join(work, "scripts", "chief", "rch-capacity.py"), "# injected capacity helper stub\n");
+	writeFileSync(join(work, ".github", "core-test-timings.json"), JSON.stringify({ version: 1, files: { [files[0]!]: 10, [files[1]!]: 10 } }));
+	const base = await commit("feat: capacity fixture base [test]");
+	writeFileSync(join(work, "reviewed.txt"), "reviewed bytes\n");
+	const candidate = await commit("feat: capacity fixture candidate [test]");
+	writeFileSync(join(work, "reviewed.txt"), "working copy must not be used\n");
+	const checks = "e".repeat(64);
+	const workerId = "worker-1";
+	const host = "worker-1.test";
+	const target = `omp-suite@${host}`;
+	const tree = await gitIn(work, ["rev-parse", `${candidate}^{tree}`]);
+	const calls: CapacityFixtureCall[] = [];
+	const result = (text = "", rc = 0, stderr = ""): RunResult => {
+		const encoder = new TextEncoder();
+		return {
+			rc, stdout: encoder.encode(text), stderr: encoder.encode(stderr), timed_out: false, killed: false,
+			truncated: false, total_truncated: false, elapsed_s: 0, captured_bytes: text.length,
+			streamed_bytes: 0, stream_dropped_bytes: 0, sink_error: null,
+		};
+	};
+	const arg = (argv: readonly string[], name: string): string => {
+		const index = argv.indexOf(name);
+		return index >= 0 ? argv[index + 1] ?? "" : "";
+	};
+	const execute = async (argv: readonly string[], options: Parameters<typeof run>[1]): Promise<RunResult> => {
+		if (argv.some((word) => word.endsWith("rch-capacity.py"))) {
+			const request = JSON.parse(arg(argv, "--request-json")) as Record<string, unknown>;
+			calls.push({ kind: "capacity", request });
+			const receipt = outcome === "ADMIT"
+				? { outcome: "ADMIT", reason: "above_floor_no_reclaim", worker: workerId, targets_validated: true, reservation_required: true }
+				: { outcome: "REFUSED", reason: "insufficient_capacity", worker: null, targets_validated: true };
+			return result(JSON.stringify(receipt), outcome === "ADMIT" ? 0 : 77);
+		}
+		if (argv[0] === "python3" && argv[2] === "-m") {
+			const moduleName = argv[3];
+			const action = argv[4];
+			if (moduleName === "full-suite-verdict-store") {
+				if (argv.includes("timings")) return result(join(work, "cache"));
+				if (argv.includes("local-required")) return result("");
+			}
+			if (moduleName === "suite-metrics") return result(checks);
+			if (moduleName === "full-suite-remote") {
+				if (action === "workers") return result(JSON.stringify([{ id: workerId, host, user: "root" }]));
+				if (action === "plan") {
+					calls.push({ kind: "plan", env: options.env?.FULL_SUITE_REMOTE_WORKERS });
+					const out = arg(argv, "--out");
+					const local = readFileSync(arg(argv, "--local-required"), "utf8").split("\n").filter(Boolean);
+					const selected = readFileSync(arg(argv, "--files"), "utf8").split("\n").filter(Boolean);
+					const remote = selected.filter((file) => !local.includes(file));
+					const plan = {
+						repo: arg(argv, "--repo"), commit: arg(argv, "--commit"), tree: arg(argv, "--tree"), role: "main",
+						checks: arg(argv, "--checks"), local_required: local,
+						shards: [{ worker: target, jobs: 1, files: remote }], admitted_workers: { [target]: 1 }, tool_pins: {},
+					};
+					writeFileSync(join(out, "plan.json"), JSON.stringify(plan));
+					return result("planned");
+				}
+				if (action === "run") {
+					calls.push({ kind: "run", env: options.env?.FULL_SUITE_REMOTE_WORKERS });
+					const out = arg(argv, "--out");
+					const plan = JSON.parse(readFileSync(join(out, "plan.json"), "utf8")) as {
+						tree: string; shards: { worker: string; files: string[] }[];
+					};
+					const shards = plan.shards.map((shard) => ({ ...shard, runtime: "fixture-linux/runtime", verdict: "PASS" }));
+					const rows = plan.shards.flatMap((shard) => shard.files.map((path) => ({
+						path, runner: path.endsWith(".sh") ? "sh" : "bun", worker: shard.worker, origin: "remote",
+						complete: true, rc: 0, test_count: 1, test_failures: 0, timed_out: false, killed: false,
+						closure: { kind: "whole-source-tree", tree: plan.tree },
+					})));
+					writeFileSync(join(out, "shards.json"), JSON.stringify(shards));
+					writeFileSync(join(out, "rows.json"), JSON.stringify(rows));
+					return result("ran");
+				}
+			}
+		}
+		calls.push({ kind: "unexpected", argv });
+		return result("", 1, "unexpected local execution");
+	};
+	return { work, base, candidate, files, contents, calls, execute };
+}
+
+test("RCHCAPLAND refused capacity leaves land unqualified before dispatch", async () => {
+	const fixture = await rchCapacityFixture("REFUSED");
+	const before = process.env.FULL_SUITE_REMOTE_WORKERS;
+	delete process.env.FULL_SUITE_REMOTE_WORKERS;
+	try {
+		const result = await retestReparentedCandidate(fixture.work, fixture.base, fixture.candidate, fixture.execute);
+		expect(result.status, result.detail).toBe("UNRUN");
+		expect(result.selected).toEqual(fixture.files);
+		expect(result.ran).toBe(0);
+		expect(result.detail).toContain("capacity");
+		expect(fixture.calls.map((call) => call.kind)).toEqual(["capacity"]);
+		expect(readFileSync(join(fixture.work, "reviewed.txt"), "utf8")).toBe("working copy must not be used\n");
+	} finally {
+		if (before === undefined) delete process.env.FULL_SUITE_REMOTE_WORKERS;
+		else process.env.FULL_SUITE_REMOTE_WORKERS = before;
+	}
+});
+
+test("RCHCAPLAND exact selected route qualifies the named worker before dispatch", async () => {
+	const fixture = await rchCapacityFixture("ADMIT");
+	const before = process.env.FULL_SUITE_REMOTE_WORKERS;
+	delete process.env.FULL_SUITE_REMOTE_WORKERS;
+	try {
+		const result = await retestReparentedCandidate(fixture.work, fixture.base, fixture.candidate, fixture.execute);
+		expect(result.status, result.detail).toBe("PASS");
+		expect(result.ran).toBe(2);
+		expect(fixture.calls.map((call) => call.kind)).toEqual(["capacity", "plan", "run"]);
+		const expectedBytes = fixture.contents.reduce((total, content) => total + Buffer.byteLength(content), 0);
+		expect(fixture.calls[0]?.request).toMatchObject({
+			targets: { "worker-1": "omp-suite@worker-1.test" },
+			required_slots: 1,
+			transfer_bytes: expectedBytes,
+			command: ["bun", "test", "--timeout=120000", "--path-ignore-patterns", "var/agent-tmp/**", ...fixture.files],
+		});
+		expect(fixture.calls[1]?.env).toBe("omp-suite@worker-1.test");
+		expect(fixture.calls[2]?.env).toBe("omp-suite@worker-1.test");
+	} finally {
+		if (before === undefined) delete process.env.FULL_SUITE_REMOTE_WORKERS;
+		else process.env.FULL_SUITE_REMOTE_WORKERS = before;
+	}
 });

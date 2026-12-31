@@ -112,7 +112,12 @@ function gateRun(mode: Record<string, string>) {
 		git(["init", "-q"], archive);
 		const work = join(dir, "work");
 		mkdirSync(work);
+		const home = join(dir, "home");
+		const state = join(dir, "state");
+		mkdirSync(home, { recursive: true, mode: 0o700 });
+		mkdirSync(state, { recursive: true, mode: 0o700 });
 		const run = sh(dir, ["sh", join(dir, "harness.sh"), A, B], {
+			HOME: home, XDG_STATE_HOME: state,
 			ARCHIVE_SUPPLIED: "0", WORK: work, ARCHIVE_DIR: archive, ROOT: repo, COMMIT: commit, SCRIPT_DIR: join(root, "scripts"),
 			// Both suites are added by the candidate: the load step judges every changed selected file.
 			CHANGED: `${A}\n${B}`, KITROOT_DIR: root, FRESH_GATE_LEDGER: join(work, "runs.jsonl"), FRESH_GATE_REMOTE: "1",

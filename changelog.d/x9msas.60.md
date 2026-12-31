@@ -1,0 +1,1 @@
+- Selected re-parent retests now obtain a named-worker RCH capacity admission before full-suite-remote planning and fail closed on refused capacity or any plan, shard, admitted-worker or result outside the approved worker scope, with no payload upload or local fallback on refusal.
