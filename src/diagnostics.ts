@@ -24,7 +24,7 @@ import { liveReleaseSkew } from "./release-skew.ts";
 import { inspectHookInstallers, inspectHooks, liveHookFreshnessIo } from "./hook-refresh.ts";
 import { analyzeBeadBreadth, loadPlanningScoreConfig } from "./planning-score.ts";
 import type { LoadedPlanningScoreConfig, PlanningBead } from "./planning-score.ts";
-import { inspectTestScope } from "./test-scope.ts";
+import { inspectTestScope } from "./test-scope.ts"; import { inspectIndexIntegrity } from "./index-integrity.ts";
 import { inspectAccess } from "./access-doctor.ts"; import { acceptanceShapeOffense } from "./bead-acceptance.ts"; import { inspectCheckoutCensus } from "./checkout-census-probe.ts"; import { inspectToolInventory, resolveExecutable } from "./doctor-tool-inventory.ts";
 import { defaultRunner } from "./scratch.ts";
 import { inspectGatePlane } from "./gate-plane.ts";
@@ -73,7 +73,7 @@ export const DIAGNOSTIC_SCOPE_COMPONENTS: Readonly<Record<string, readonly strin
 	identity: ["identity"],
 	hooks: ["hooks"],
 	"regex-tools": ["regex-tools"],
-	"test-scope": ["test-scope"],
+	"test-scope": ["test-scope"], "repo-index": ["index-integrity"],
 	access: ["access"],
 	tools: ["tools"],
 	gates: ["gates"],
@@ -2404,7 +2404,7 @@ export async function diagnose(input: DiagnoseInput): Promise<Finding[]> {
 		(mailEnv.FLEET_MAIL_BACKEND === "board" || mailEnv.BOARD_PROFILE || mailEnv.AGENT_NAME))) {
 		rows.push(inspectMailBackend(defaultMailBackend()));
 	}
-	if (input.scope === "test-scope") rows.push(inspectTestScope()); if (input.scope === "checkouts") rows.push(inspectCheckoutCensus(input.project ?? process.cwd(), home, stateRoot));
+	if (input.scope === "test-scope") rows.push(inspectTestScope()); if (wants("index-integrity") && input.project && !input.inventoryOnly) rows.push(await inspectIndexIntegrity(resolve(input.project))); if (input.scope === "checkouts") rows.push(inspectCheckoutCensus(input.project ?? process.cwd(), home, stateRoot));
 	if (input.scope === "access") rows.push(inspectAccess({ home, run: defaultRunner }));
 	if (input.scope === "gates") rows.push(await inspectGatePlane({ root, home }));
 	if (wants("actions-billing") && input.actionsBilling) rows.push(inspectActionsBilling(input.actionsBilling));
