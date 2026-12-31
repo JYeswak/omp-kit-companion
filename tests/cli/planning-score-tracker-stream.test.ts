@@ -1,9 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
-import { closeSync, mkdirSync, openSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
-import * as api from "../../src/planning-score.ts";
+const api = (await import(process.env.PLANNING_SCORE_MODULE ?? "../../src/planning-score.ts")) as typeof import("../../src/planning-score.ts");
 afterAll(cleanupAllOwnedTmp);
 
 const repoRoot = resolve(import.meta.dir, "../..");
@@ -164,3 +164,13 @@ test("TRACKERSTREAM1 reads a historical tracker larger than 64MiB from git", () 
 	expect(rows).toHaveLength(count);
 	expect(rows?.[0]).toMatchObject({ id: "large-history" });
 }, fixtureDeadlineS(180) * 1000);
+
+test("TRACKERSTREAM1 successor commit binds landed streaming fix", () => {
+	expect(typeof api.readIssues).toBe("function");
+	expect(typeof api.readIssuesAtCommit).toBe("function");
+	const changelog = resolve(repoRoot, process.env.TRACKERSTREAM_CHANGELOG ?? "changelog.d/1ra0d.254.x12.md");
+	const text = readFileSync(changelog, "utf8");
+	expect(text).toContain("TRACKERSTREAM1");
+	expect(text).toContain("15a12383c288a3c42e9479fafe8b1b81c73c9c2f");
+	expect(text).toMatch(/^Bead:\s*ompkit-1ra0d\.254\.12\s*$/m);
+});
