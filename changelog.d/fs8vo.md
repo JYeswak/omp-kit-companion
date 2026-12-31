@@ -1,0 +1,1 @@
+- FS8VO (LANDREBASE-CI1): a reviewed exact-parent candidate whose parent moved is re-parented locally and inherits the reviewed commit's green pull-request CI only for the exact range-diff IDENTICAL pair; the local gate still runs on the merged successor, the receipt records `pr_ci_inherited`, and a changed patch or missing original CI is still refused.
