@@ -822,9 +822,8 @@ PYEOF
 # already red on main (RELEASE_ROLE_DRIFT: tests/cli/release-verdict-reuse.test.sh fails 4 pass / 10 fail
 # identically at the unmodified tip, because br is not on the qualification PATH) is selected as affected
 # for every candidate whose graph reaches it, so the push died for a cause the candidate did not create.
-# $1 is the newline list of failing test paths; scripts/base-red.ts re-runs each on an exact export of
-# the base commit. Sets gate_base_red_named / gate_base_red_turned / gate_base_red_unknown (newline
-# lists) and returns 0 only when every failing test is already red at the base (the push may pass).
+# $1 is the newline list of failing paths; scripts/base-red.ts re-runs each on an exact base export.
+# Sets gate_base_red_named/turned/unknown and returns 0 only when every failing test is red at base.
 # TURNED_RED and BASE_UNKNOWN refuse: a base the gate could not read is never an excuse.
 base_red_excuse() {
 	gate_base_red_named=
@@ -847,9 +846,11 @@ base_red_excuse() {
 	base_red_out="$WORK/base-red/result.txt"
 	# base-red.ts judges the export itself and prints one verdict per failing test; its exit status is 0
 	# only for ALLOW, and the summary line restates the verdict for the branch in the caller.
+	base_red_candidate_args=; [ ! -s "${metric_rows:-}" ] || base_red_candidate_args="--candidate-rows $metric_rows"
+	# shellcheck disable=SC2086
 	(cd "$WORK/base-red" && bun run --no-env-file --config=/dev/null "$SCRIPT_DIR/base-red.ts" \
 		--repo "${FRESH_GATE_REPO:-$ROOT}" --base "$BASE" --work-dir "$WORK/base-red" \
-		--failing-file "$WORK/base-red/failing") >"$base_red_out" 2>&1 || :
+		--failing-file "$WORK/base-red/failing" $base_red_candidate_args) >"$base_red_out" 2>&1 || :
 	cat "$base_red_out"
 	gate_base_red_named=$(awk '$1 == "BASE_RED" { print $2 }' "$base_red_out")
 	gate_base_red_turned=$(awk '$1 == "TURNED_RED" { print $2 }' "$base_red_out")
@@ -1195,13 +1196,12 @@ print(local_scripts, json.dumps(paths, separators=(",", ":")))
 		failing_paths=$(python3 -c 'import json, sys; print("\n".join(json.loads(sys.argv[1])))' "${producer_summary#* }") || failing_paths=
 		if [ -n "$failing_paths" ] && base_red_excuse "$failing_paths"; then
 			for base_red_file in $gate_base_red_named; do
-				echo "FRESH-GATE: BASE_RED $base_red_file: already red at base ${BASE:-unknown}; it does not refuse this push"
+				echo "FRESH-GATE: BASE_RED $base_red_file $(awk -v path="$base_red_file" '$1 == "BASE_RED" && $2 == path { print $3, $4 }' "$base_red_out"): already red at base ${BASE:-unknown}; it does not refuse this push"
 			done
-			tests_rc=0
-			tests_step=base_red
+			tests_rc=0; tests_step=base_red
 		else
 			for base_red_file in ${gate_base_red_turned:-}; do
-				echo "FRESH-GATE: REFUSED reason=TURNED_RED $base_red_file: green at the base, red now" >&2
+				echo "FRESH-GATE: REFUSED reason=TURNED_RED $base_red_file $(awk -v path="$base_red_file" '$1 == "TURNED_RED" && $2 == path { print $3, $4 }' "$base_red_out"): green at the base, red now" >&2
 			done
 			for base_red_file in ${gate_base_red_unknown:-}; do
 				echo "FRESH-GATE: BASE_UNKNOWN $base_red_file: the base cannot be evaluated, so this push is refused" >&2

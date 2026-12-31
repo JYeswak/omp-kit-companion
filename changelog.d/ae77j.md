@@ -1,0 +1,2 @@
+- The pre-push fresh gate now names both the base and candidate results when it excuses an affected test that was already red at the base, so the push is admitted with the base evidence in the row.
+- An invalid or unreadable row in the test quarantine store is reported and ignored when it belongs to a file unrelated to the failing set, instead of blocking a valid quarantined member.

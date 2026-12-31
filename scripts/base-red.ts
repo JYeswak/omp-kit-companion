@@ -23,8 +23,8 @@
  * still resolve).
  *
  * Output, one line per failing test, then a summary:
- *   BASE_RED <path>
- *   TURNED_RED <path> base_rc=<n>
+ *   BASE_RED <path> base_rc=<n> candidate_rc=<n>
+ *   TURNED_RED <path> base_rc=<n> candidate_rc=<n>
  *   BASE_UNKNOWN <path> reason=<token>
  *   BASERED-SUMMARY named=<n> turned=<n> unknown=<n> verdict=<ALLOW|TURNED_RED|BASE_UNKNOWN>
  * Exit 0 only when verdict=ALLOW (every failing test is already red at the base).
@@ -43,6 +43,7 @@ export interface BaseRedRow {
 	path: string;
 	verdict: BaseRedVerdict;
 	baseRc?: number;
+	candidateRc?: number;
 	reason?: string;
 }
 
@@ -59,19 +60,20 @@ export interface BaseRedSummary {
  * an integer status is BASE_UNKNOWN, never BASE_RED: a base the gate could not read must refuse the
  * push rather than excuse it.
  */
-export function classifyOutcome(path: string, outcome: BaseRunOutcome): BaseRedRow {
+export function classifyOutcome(path: string, outcome: BaseRunOutcome, candidateRc = 1): BaseRedRow {
 	if (outcome.status !== "ran") return { path, verdict: "BASE_UNKNOWN", reason: outcome.reason || "unavailable" };
 	if (!Number.isInteger(outcome.rc)) return { path, verdict: "BASE_UNKNOWN", reason: "base_status_not_integer" };
 	return outcome.rc === 0
-		? { path, verdict: "TURNED_RED", baseRc: 0 }
-		: { path, verdict: "BASE_RED", baseRc: outcome.rc };
+		? { path, verdict: "TURNED_RED", baseRc: 0, candidateRc }
+		: { path, verdict: "BASE_RED", baseRc: outcome.rc, candidateRc };
 }
 
 export function classifyBaseRed(
 	failing: readonly string[],
 	runAtBase: (path: string) => BaseRunOutcome,
+	candidateRcFor: (path: string) => number = () => 1,
 ): BaseRedRow[] {
-	return failing.map((path) => classifyOutcome(path, runAtBase(path)));
+	return failing.map((path) => classifyOutcome(path, runAtBase(path), candidateRcFor(path)));
 }
 
 /**
@@ -180,8 +182,8 @@ export function runBaseTest(baseDir: string, path: string, env: Record<string, s
 }
 
 export function formatRow(row: BaseRedRow): string {
-	if (row.verdict === "BASE_RED") return `BASE_RED ${row.path}`;
-	if (row.verdict === "TURNED_RED") return `TURNED_RED ${row.path} base_rc=${row.baseRc ?? 0}`;
+	if (row.verdict === "BASE_RED") return `BASE_RED ${row.path} base_rc=${row.baseRc ?? 1} candidate_rc=${row.candidateRc ?? 1}`;
+	if (row.verdict === "TURNED_RED") return `TURNED_RED ${row.path} base_rc=${row.baseRc ?? 0} candidate_rc=${row.candidateRc ?? 1}`;
 	return `BASE_UNKNOWN ${row.path} reason=${row.reason ?? "unavailable"}`;
 }
 
@@ -196,10 +198,11 @@ interface Args {
 	workDir: string;
 	failingFile: string;
 	baseDir: string;
+	candidateRows: string;
 }
 
 function parseArgs(argv: readonly string[]): Args | null {
-	const args: Args = { repo: "", base: "", workDir: "", failingFile: "", baseDir: "" };
+	const args: Args = { repo: "", base: "", workDir: "", failingFile: "", baseDir: "", candidateRows: "" };
 	for (let index = 0; index < argv.length; index += 1) {
 		const flag = argv[index];
 		const value = argv[index + 1];
@@ -209,6 +212,7 @@ function parseArgs(argv: readonly string[]): Args | null {
 			case "--work-dir": args.workDir = value ?? ""; break;
 			case "--failing-file": args.failingFile = value ?? ""; break;
 			case "--base-dir": args.baseDir = value ?? ""; break;
+			case "--candidate-rows": args.candidateRows = value ?? ""; break;
 			default: return null;
 		}
 		index += 1;
@@ -220,7 +224,7 @@ function parseArgs(argv: readonly string[]): Args | null {
 function main(argv: readonly string[]): number {
 	const args = parseArgs(argv);
 	if (args === null) {
-		process.stderr.write("usage: base-red.ts --repo REPO --base SHA --work-dir DIR --failing-file LIST [--base-dir DIR]\n");
+		process.stderr.write("usage: base-red.ts --repo REPO --base SHA --work-dir DIR --failing-file LIST [--base-dir DIR] [--candidate-rows ROWS.json]\n");
 		return 2;
 	}
 	const failing = readFileSync(args.failingFile, "utf8")
@@ -231,6 +235,27 @@ function main(argv: readonly string[]): number {
 		process.stderr.write("base-red: REFUSED no failing test was named; nothing to excuse\n");
 		return 2;
 	}
+	const paths: string[] = [];
+	const candidateByPath = new Map<string, number>();
+	if (args.candidateRows) {
+		try {
+			const rows = JSON.parse(readFileSync(args.candidateRows, "utf8")) as Array<{ path?: unknown; rc?: unknown }>;
+			if (Array.isArray(rows)) {
+				for (const row of rows) {
+					if (typeof row?.path !== "string" || typeof row.rc !== "number" || !Number.isInteger(row.rc) || row.rc === 0) continue;
+					candidateByPath.set(row.path, row.rc);
+				}
+			}
+		} catch {
+			// An unreadable candidate row file leaves the candidate result at the default refusal status.
+		}
+	}
+	for (const line of failing) {
+		const [path, rcText] = line.split("\t");
+		paths.push(path);
+		const parsed = rcText !== undefined && /^-?\d+$/.test(rcText) ? Number(rcText) : Number.NaN;
+		if (Number.isInteger(parsed) && parsed !== 0) candidateByPath.set(path, parsed);
+	}
 	const baseDir = args.baseDir || join(args.workDir, "tree");
 	let tree: ExportResult = { ok: true };
 	if (!args.baseDir) {
@@ -239,14 +264,15 @@ function main(argv: readonly string[]): number {
 	}
 	if (!tree.ok) {
 		// Every failing test is unjudged: the base could not be exported, so the push is refused.
-		const rows = failing.map((path): BaseRedRow => ({ path, verdict: "BASE_UNKNOWN", reason: tree.reason }));
+		const rows = paths.map((path): BaseRedRow => ({ path, verdict: "BASE_UNKNOWN", reason: tree.reason }));
 		for (const row of rows) process.stdout.write(formatRow(row) + "\n");
 		process.stdout.write(formatSummary(summarize(rows)) + "\n");
 		return 1;
 	}
 	mkdirSync(join(baseDir, "var", "agent-tmp"), { recursive: true });
 	const env = baseEnv(baseDir);
-	const rows = classifyBaseRed(failing, (path) => runBaseTest(baseDir, path, env));
+	const rows = classifyBaseRed(paths, (path) => runBaseTest(baseDir, path, env),
+		(path) => candidateByPath.get(path) ?? 1);
 	for (const row of rows) process.stdout.write(formatRow(row) + "\n");
 	const summary = summarize(rows);
 	process.stdout.write(formatSummary(summary) + "\n");

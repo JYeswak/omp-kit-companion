@@ -45,7 +45,7 @@ QUARANTINE_ROW_KEYS = frozenset(("path", "bead", "evidence"))
 QUARANTINE_PATH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*")
 QUARANTINE_EVIDENCE = re.compile(r"[0-9a-f]{40,64}\.main\.[0-9a-f]{64}\.json")
 quarantine_override: Path | None = None
-quarantine_cache: dict[tuple[str, str, str], dict[str, tuple[str, frozenset[str]]]] = {}
+quarantine_cache: dict[tuple[str, str, str], tuple[dict[str, tuple[str, frozenset[str]]], dict[str, str]]] = {}
 # The tracker the owner beads are read from (br runs here): the --repo of the command, else the judging checkout.
 tracker_dir: Path = Path(__file__).resolve().parent.parent
 br_command = "br"
@@ -260,77 +260,73 @@ def read_bead_state(bead: str) -> str:
     return record["status"]
 
 
-def load_quarantine(directory: Path, judge_root: Path) -> dict[str, tuple[str, frozenset[str]]]:
-    """path -> (owner bead, test names its evidence shows failing then passing) for every quarantine row. A row that is
-    malformed, has no bead, whose evidence does not validate or whose evidence names no failing test refuses the whole
-    list (ValueError naming the row): the gate fails closed, never open."""
+def load_quarantine(directory: Path, judge_root: Path) -> tuple[dict[str, tuple[str, frozenset[str]]], dict[str, str]]:
+    """Return valid quarantine rows and refused row errors keyed by path or label; an unrelated refused row is reported."""
     source = quarantine_override or QUARANTINE_FILE
     key = (str(source), str(directory), str(judge_root))
-    if key in quarantine_cache:
-        return quarantine_cache[key]
+    if key in quarantine_cache: return quarantine_cache[key]
     if not source.exists():
-        return {}
+        return {}, {}
     try:
         raw = json_value(source)
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise ValueError(f"quarantine list {source} is unreadable: {error}") from error
     if not isinstance(raw, list):
         raise ValueError(f"quarantine list {source} is not a list of rows")
-    rows: dict[str, tuple[str, frozenset[str]]] = {}
+    rows: dict[str, tuple[str, frozenset[str]]] = {}; refused: dict[str, str] = {}
     for index, row in enumerate(raw):
         label = row["path"] if isinstance(row, dict) and isinstance(row.get("path"), str) else f"row {index}"
-        if not isinstance(row, dict) or set(row) != QUARANTINE_ROW_KEYS:
-            raise ValueError(f"quarantine row {label} must have exactly path, bead and evidence")
-        path, bead, evidence = row["path"], row["bead"], row["evidence"]
-        if (not isinstance(path, str) or QUARANTINE_PATH.fullmatch(path) is None or ".." in path.split("/")):
-            raise ValueError(f"quarantine row {label}: path is not a relative file path")
-        if not isinstance(bead, str) or BEAD_ID.fullmatch(bead) is None:
-            raise ValueError(f"quarantine row {label}: no owner bead")
-        if not isinstance(evidence, str) or QUARANTINE_EVIDENCE.fullmatch(evidence) is None:
-            raise ValueError(f"quarantine row {label} ({bead}): evidence is not a main-role verdict record name")
-        if path in rows:
-            raise ValueError(f"quarantine row {label} ({bead}): path is listed twice")
-        entry, reason = validate_record(directory / evidence, judge_root=judge_root, exact_filename=True, historical=True, excuse=False)
-        if entry is None:
-            raise ValueError(f"quarantine row {label} ({bead}): evidence {evidence} does not validate: {reason}")
-        if path not in {flake["file"] for flake in entry.get("flakes", [])}:
-            raise ValueError(f"quarantine row {label} ({bead}): evidence {evidence} records no failure then pass of this file")
-        # The paired log was digest-checked by validate_record. Its (fail) lines name the flaky tests only when they
-        # are exactly the failures the evidence's own rows count (headers are test output, so they are not trusted).
-        names, total = log_failing_names((directory / evidence).with_suffix(".log"))
-        counted = sum(failure_count(item.get("test_failures", 0)) for item in entry["evidence"]["files"] if item["rc"] != 0)
-        counted += sum(failure_count(item.get("test_failures", 0)) for item in entry["evidence"].get("reruns", []) if item["rc"] != 0)
-        first = next(flake["first_fail_tests"] for flake in entry["flakes"] if flake["file"] == path)
-        flaky = frozenset(names.get(path, []))
-        if not flaky or total != counted or len(names[path]) != first:
-            raise ValueError(f"quarantine row {label} ({bead}): evidence {evidence} does not name exactly the failing tests of this file")
+        try:
+            if not isinstance(row, dict) or set(row) != QUARANTINE_ROW_KEYS:
+                raise ValueError(f"quarantine row {label} must have exactly path, bead and evidence")
+            path, bead, evidence = row["path"], row["bead"], row["evidence"]
+            if (not isinstance(path, str) or QUARANTINE_PATH.fullmatch(path) is None or ".." in path.split("/")):
+                raise ValueError(f"quarantine row {label}: path is not a relative file path")
+            if not isinstance(bead, str) or BEAD_ID.fullmatch(bead) is None:
+                raise ValueError(f"quarantine row {label}: no owner bead")
+            if not isinstance(evidence, str) or QUARANTINE_EVIDENCE.fullmatch(evidence) is None:
+                raise ValueError(f"quarantine row {label} ({bead}): evidence is not a main-role verdict record name")
+            if path in rows:
+                raise ValueError(f"quarantine row {label} ({bead}): path is listed twice")
+            entry, reason = validate_record(directory / evidence, judge_root=judge_root, exact_filename=True, historical=True, excuse=False)
+            if entry is None:
+                raise ValueError(f"quarantine row {label} ({bead}): evidence {evidence} does not validate: {reason}")
+            if path not in {flake["file"] for flake in entry.get("flakes", [])}:
+                raise ValueError(f"quarantine row {label} ({bead}): evidence {evidence} records no failure then pass of this file")
+            # The paired log was digest-checked by validate_record. Its (fail) lines name the flaky tests only when they
+            # are exactly the failures the evidence's own rows count (headers are test output, so they are not trusted).
+            names, total = log_failing_names((directory / evidence).with_suffix(".log"))
+            counted = sum(failure_count(item.get("test_failures", 0)) for item in entry["evidence"]["files"] if item["rc"] != 0)
+            counted += sum(failure_count(item.get("test_failures", 0)) for item in entry["evidence"].get("reruns", []) if item["rc"] != 0)
+            first = next(flake["first_fail_tests"] for flake in entry["flakes"] if flake["file"] == path)
+            flaky = frozenset(names.get(path, []))
+            if not flaky or total != counted or len(names[path]) != first:
+                raise ValueError(f"quarantine row {label} ({bead}): evidence {evidence} does not name exactly the failing tests of this file")
+        except (OSError, UnicodeError, ValueError, TypeError, KeyError) as error:
+            refused[label] = str(error); continue
         rows[path] = (bead, flaky)
-    quarantine_cache[key] = rows
-    return rows
+    quarantine_cache[key] = (rows, refused); return rows, refused
 
 
 def quarantine_cover(failed: dict[str, int], seen: dict[str, list[str]], total_seen: int, expected_total: int,
-                     directory: Path, judge_root: Path) -> list[dict] | None:
-    """The quarantine rows covering every failing file, or None when any failing file is not covered.
-    failed maps each failing file to its failure count; seen maps files to the failing test names the log attributes
-    to them; total_seen is every (fail) line in the log, wherever it sits, and expected_total the failures the
-    measured rows account for. The log's headers are test output and prove nothing, so one (fail) line more or
-    fewer than the rows count refuses everything. A listed file is excused only when this run names exactly its
-    counted failures and every one is a test its evidence shows flaky."""
-    rows = load_quarantine(directory, judge_root)
-    if not failed or not set(failed) <= set(rows) or total_seen != expected_total:
-        return None
+                     directory: Path, judge_root: Path) -> tuple[list[dict] | None, list[str]]:
+    """Quarantine rows covering every failing file (or None), plus errors of refused rows unrelated to failing files."""
+    rows, refused = load_quarantine(directory, judge_root)
+    for name in sorted(failed):
+        if name in refused: raise ValueError(refused[name])
+    warnings = [message for label, message in refused.items() if label not in failed]
+    if not failed or not set(failed) <= set(rows) or total_seen != expected_total: return None, warnings
     covered = []
     for name in sorted(failed):
         bead, flaky = rows[name]
         names = seen.get(name, [])
         if not names or len(names) != failed[name] or not set(names) <= flaky:
-            return None
+            return None, warnings
         closed = owner_bead_open(bead)
         if closed is not None:
             raise ValueError(f"quarantine row {name} ({bead}): {closed}")
         covered.append({"file": name, "bead": bead})
-    return covered
+    return covered, warnings
 
 
 def quarantine_verdict(entry: dict, files: list, counted: int, minimum_failures: bool, flaked: set[str],
@@ -353,22 +349,25 @@ def quarantine_verdict(entry: dict, files: list, counted: int, minimum_failures:
     # Every (fail) line of the log is one failure the rows account for: the first runs' counts plus any failing rerun's.
     try:
         names, total = log_failing_names(log_path)
-        covered = quarantine_cover(remaining, names, total, expected, directory, judge_root)
+        covered, warnings = quarantine_cover(remaining, names, total, expected, directory, judge_root)
     except (OSError, ValueError) as error:
         return {**entry, "quarantine_refused": str(error)}
     if covered is None:
-        return entry
-    return {**entry, "verdict": "PASS", "exit_code": 0, "quarantined": covered}
+        return {**entry, "quarantine_refused": warnings[0]} if warnings else entry
+    result = {**entry, "verdict": "PASS", "exit_code": 0, "quarantined": covered}
+    if warnings: result["quarantine_warnings"] = warnings
+    return result
 
 
 def report_quarantine(entry: dict | None) -> None:
-    """Name each quarantined failure and any refused row on stderr; stdout stays the one-word verdict."""
+    """Name each quarantined failure, any refused row and any unrelated row error on stderr; stdout stays the one-word verdict."""
     if entry is None:
         return
     for row in entry.get("quarantined", []):
         print(f"QUARANTINED {row['file']} ({row['bead']})", file=sys.stderr)
     if "quarantine_refused" in entry:
         print("QUARANTINE_REFUSED: " + entry["quarantine_refused"], file=sys.stderr)
+    for warning in entry.get("quarantine_warnings", []): print("QUARANTINE_ROW_ERROR: " + warning, file=sys.stderr)
 
 
 def rerun_failures(args: argparse.Namespace) -> dict:
@@ -1308,7 +1307,8 @@ def main() -> int:
                 total_seen += count
                 for name, tests in names.items():
                     seen.setdefault(name, []).extend(tests)
-            covered = quarantine_cover(failed, seen, total_seen, sum(failed.values()), directory, judge_root)
+            covered, warnings = quarantine_cover(failed, seen, total_seen, sum(failed.values()), directory, judge_root)
+            for warning in warnings: print("QUARANTINE_ROW_ERROR: " + warning, file=sys.stderr)
             if covered is None:
                 return 1
             for row in covered:
