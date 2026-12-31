@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
-import { compareWatched, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "../../src/operator-snapshot.ts";
+import { compareWatched, liveWriterPaths, operatorWatchedPaths, operatorWriteFence, snapshotWatched } from "../../src/operator-snapshot.ts";
 import type { WatchedPaths, WriteFence } from "../../src/operator-snapshot.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { retainStateLedgers } from "../../src/ledger-retain.ts";
@@ -131,35 +131,55 @@ darwinTest("live producer: a change beside the namespaces is still an operator-f
 	expect(result.changed_paths).toEqual(["~/.local/state/omp-kit/pipeline.bak", "~/.local/state/omp-kit/scratch-roots-extra.json"]);
 });
 
-darwinTest("GATECHURN2: a gate-work tree past 5,000 changed paths and its tracked symlink are producer churn; a hard link inside it and a symlink outside the namespaces still fail", () => {
+darwinTest("GATECHURN2: a gate-work tree past 5,000 changed paths and its tracked symlink are producer churn; an independently fenced state-root holder still attributes; a hard link inside it and a symlink outside the namespaces still fail", async () => {
 	const { home, stateRoot, paths } = operatorHome();
 	const fence = runner.postcheckWriteFence?.(stateRoot) ?? null;
 	expect(fence).not.toBeNull();
 	if (fence === null) return;
+	// OPERATOR_SNAPSHOT lets scripts/plant-parent.sh run this row against the parent module, where attribution
+	// stops after 5,000 earlier gate-work entries and loses the independent state-root holder.
+	const planted = process.env.OPERATOR_SNAPSHOT;
+	// A static import cannot serve the planted-negative box: scripts/plant-parent.sh swaps the module path at run time.
+	const snapshotModule = planted === undefined ? undefined : await import(planted);
+	const snapshot = {
+		snapshotWatched: snapshotModule?.snapshotWatched ?? snapshotWatched,
+		compareWatched: snapshotModule?.compareWatched ?? compareWatched,
+		liveWriterPaths: snapshotModule?.liveWriterPaths ?? liveWriterPaths,
+	};
 	// UPDATEGATECHURN1 (ompkit-upgradeloop-qum98.21) fenced gate-work, but the 0.2.219 install postcheck (2026-12-18)
 	// still failed: a pre-push gate staged a whole tree there (2,537 entries per tree, two trees = ~5,074 changed
 	// paths), attribution silently stopped at MAX_LIVE_PRODUCER_PATHS = 5,000, and the three tracked symlinks under
 	// tests/fixtures/package-manifest-inputs/scripts were marked unsafe and refused. This tree alone passes the old cap.
 	mkdirSync(join(home, ".agents", "rules"), { recursive: true });
-	const before = snapshotWatched(paths, { trackIsolatedState: true });
+	const before = snapshot.snapshotWatched(paths, { trackIsolatedState: true });
 	const tree = join(stateRoot, "gate-work", "pre-push-gate.4242", "tree");
 	const scripts = join(tree, "tests", "fixtures", "package-manifest-inputs", "scripts");
 	mkdirSync(scripts, { recursive: true });
 	symlinkSync("../../../build-manifest.sh", join(scripts, "build-manifest.sh"));
 	for (let index = 0; index < 5_040; index++) writeFileSync(join(tree, `case-${String(index).padStart(4, "0")}.txt`), "x");
-	// A hard link inside the fenced namespace can write outside it, so its own entry stays an ambiguity failure.
-	const outside = join(home, ".agents", "rules", "outside-target.txt");
-	writeFileSync(outside, "outside\n");
-	linkSync(outside, join(tree, "hard-link.txt"));
-	// A symlink outside every covered namespace is not producer churn either.
-	symlinkSync(outside, join(stateRoot, "state-alias"));
-	const after = snapshotWatched(paths, { trackIsolatedState: true });
-	const result = compareWatched(before, after, home, undefined, runner.liveWriterAttribution(before, after, { stateRoot, fence }));
-	expect(result.changed_paths).toEqual([
-		"~/.agents/rules/outside-target.txt",
-		"~/.local/state/omp-kit/gate-work/pre-push-gate.4242/tree/hard-link.txt",
-		"~/.local/state/omp-kit/state-alias",
-	]);
+	try {
+		// A hard link inside the fenced namespace can write outside it, so its own entry stays an ambiguity failure.
+		const outside = join(home, ".agents", "rules", "outside-target.txt");
+		writeFileSync(outside, "outside\n");
+		linkSync(outside, join(tree, "hard-link.txt"));
+		// A symlink outside every covered namespace is not producer churn either.
+		symlinkSync(outside, join(stateRoot, "state-alias"));
+		// A top-level watched holder written after the gate-work churn is still independently fenced and attributed.
+		const holder = join(stateRoot, "independent-land.holder.json");
+		writeFileSync(holder, '{"pid":1,"token":"live"}\n');
+		const after = snapshot.snapshotWatched(paths, { trackIsolatedState: true });
+		const live = snapshot.liveWriterPaths(before, after, { stateRoot, fence });
+		expect(live.has(holder), "POSTCHECK_CAP_LOST_independent-land.holder.json").toBe(true);
+		const result = snapshot.compareWatched(before, after, home, undefined, runner.liveWriterAttribution(before, after, { stateRoot, fence }));
+		expect(result.changed_paths).toEqual([
+			"~/.agents/rules/outside-target.txt",
+			"~/.local/state/omp-kit/gate-work/pre-push-gate.4242/tree/hard-link.txt",
+			"~/.local/state/omp-kit/state-alias",
+		]);
+	} finally {
+		// The 5,000-entry tree outlives the afterEach hook timeout on slow volumes; remove it inside the test bound.
+		rmSync(tree, { recursive: true, force: true });
+	}
 }, fixtureDeadlineS(60) * 1000);
 
 // POSTCHECKCUTTER1 (ompkit-r3d55h): the release cutter's machine-wide lease dir (ONECUTTER1 scripts/release-local.sh)

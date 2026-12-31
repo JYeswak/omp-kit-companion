@@ -1,0 +1,1 @@
+- The install postcheck snapshot now attributes every changed path under a proven live-fleet fence instead of stopping after 5,000 attributed paths: gate-work churn can no longer hide a later independently fenced write such as a top-level state-root holder file, while hard links, outside files and symlinks outside the covered namespaces still fail.

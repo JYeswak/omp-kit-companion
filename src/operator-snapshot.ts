@@ -22,7 +22,6 @@ const MAX_STATE_FILE_HASH_BYTES = 1_048_576;
 const MAX_CONCURRENT_WRITER_CANDIDATES = 50;
 const CONCURRENT_WRITER_PROBE_MS = 1_000; // Timeout never counts as writer evidence; unobserved changes remain failures.
 const EMPTY_CONCURRENT_WRITER_PATHS: ReadonlySet<string> = new Set();
-const MAX_LIVE_WRITER_CANDIDATES = 5_000;
 const SANDBOX_EXEC = "/usr/bin/sandbox-exec";
 // cc-spool writes one UTC day file directly under its kit producer directory.
 const KIT_DAY_FILE = /^[0-9]{4}-[0-9]{2}-[0-9]{2}\.jsonl$/;
@@ -648,12 +647,13 @@ export function liveWriterPaths(before: WatchedSnapshot, after: WatchedSnapshot,
 			relativePathWithinRoot(namespaces.selfReplay, path, true) !== null) return null;
 		return fencedStateNamespace(path, stateRoot, physicalState, after);
 	};
+	// Every changed path is judged: the snapshot entry budgets bound this walk, and an attribution cap
+	// let early gate-work churn hide a later independently fenced write (GATECHURN2, ompkit-i58nup.1).
 	for (const path of changedWatchedPaths(before, after).sort()) {
 		if (exclude.has(path)) continue;
 		const namespace = namespaceOf(path);
 		if (namespace === null) continue;
 		attributed.set(path, { source: "write-fence", namespace, profile_sha256: fence.profile_sha256 });
-		if (attributed.size === MAX_LIVE_WRITER_CANDIDATES) break;
 	}
 	return attributed;
 }
