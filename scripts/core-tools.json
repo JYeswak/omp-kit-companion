@@ -1,0 +1,146 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "omp": {
+      "version": "19.9.1",
+      "absent_default": "OMP is not installed; omp-kit status and doctor report omp absent, and OMP-facing verbs refuse with OMP_UNAVAILABLE.",
+      "platforms": {
+        "darwin_arm64": {
+          "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.9.1/omp-darwin-arm64",
+          "sha256": "a4653c878286426d75613f17f7892c5012c99b59ff10eed4fb3712443b6a0a7f",
+          "format": "binary"
+        },
+        "linux_amd64": {
+          "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.9.1/omp-linux-x64",
+          "sha256": "5a6c34dd6c44b823592db6e1d01814e6faa1350ca3789dbe800abf4ff6ea6e46",
+          "format": "binary"
+        },
+        "linux_arm64": {
+          "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.9.1/omp-linux-arm64",
+          "sha256": "6ad67c90cc729bf432d5d9242c2d217c026f56b1929c85dedddc5e66221ebb86",
+          "format": "binary"
+        }
+      }
+    },
+    "bun": {
+      "version": "1.5.0",
+      "absent_default": "Bun is not installed; rule checks and contributor tests refuse until Bun is on PATH.",
+      "platforms": {
+        "darwin_arm64": {
+          "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-darwin-aarch64.zip",
+          "sha256": "f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67",
+          "format": "zip",
+          "member": "bun"
+        },
+        "linux_amd64": {
+          "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip",
+          "sha256": "a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e",
+          "format": "zip",
+          "member": "bun"
+        },
+        "linux_arm64": {
+          "url": "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-aarch64.zip",
+          "sha256": "24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159",
+          "format": "zip",
+          "member": "bun"
+        }
+      }
+    },
+    "br": {
+      "version": "0.7.6",
+      "absent_default": "br is absent; doctor reports br absent and bead commands refuse until it is installed.",
+      "platforms": {
+        "darwin_arm64": {
+          "url": "https://github.com/Dicklesworthstone/beads_rust/releases/download/v0.7.6/br-0.7.6-darwin_arm64.tar.gz",
+          "sha256": "d01a4ef66aa5cd40152fc6481b78def7b6dfefd56da1b26dd1c84b38603de6f6",
+          "format": "tar.gz",
+          "member": "br"
+        },
+        "linux_amd64": {
+          "url": "https://github.com/Dicklesworthstone/beads_rust/releases/download/v0.7.6/br-0.7.6-linux_amd64.tar.gz",
+          "sha256": "56baae2df5e7cc6f6537e05fd5f560192a9d5ceb02659c61b10b9610b45eb3ef",
+          "format": "tar.gz",
+          "member": "br"
+        },
+        "linux_arm64": {
+          "url": "https://github.com/Dicklesworthstone/beads_rust/releases/download/v0.7.6/br-0.7.6-linux_arm64.tar.gz",
+          "sha256": "22c27c037ceb9663d2d532c7974b81d2c0efbcdc48995dbff46589a1b31b2fab",
+          "format": "tar.gz",
+          "member": "br"
+        }
+      }
+    },
+    "bv": {
+      "version": "0.30.0",
+      "absent_default": "bv is absent; doctor reports bv absent and bead graph views are unavailable until it is installed.",
+      "platforms": {
+        "darwin_arm64": {
+          "url": "https://github.com/Dicklesworthstone/beads_viewer/releases/download/v0.30.0/bv_0.30.0_darwin_arm64.tar.gz",
+          "sha256": "e1405d205223dd4f638af1d6589d70894e99c022cad9bb059bfe1b93418af966",
+          "format": "tar.gz",
+          "member": "bv"
+        },
+        "linux_amd64": {
+          "url": "https://github.com/Dicklesworthstone/beads_viewer/releases/download/v0.30.0/bv_0.30.0_linux_amd64.tar.gz",
+          "sha256": "057bf712c4fa4992fcba0ffba9cdd4b07388d5c572c59e218ab1db6faf1a1b51",
+          "format": "tar.gz",
+          "member": "bv"
+        },
+        "linux_arm64": {
+          "url": "https://github.com/Dicklesworthstone/beads_viewer/releases/download/v0.30.0/bv_0.30.0_linux_arm64.tar.gz",
+          "sha256": "020f9bddcadfdcc38560dfa9209e998aff92fa53d643046a6ed5d3d7270d4237",
+          "format": "tar.gz",
+          "member": "bv"
+        }
+      }
+    },
+    "ovnfs": {
+      "version": "0.13.7",
+      "absent_default": "ovnfs is absent; doctor reports ovnfs absent and isolated-checkout commands refuse until it is installed.",
+      "platforms": {
+        "darwin_arm64": {
+          "url": "https://github.com/stencil-hq/ovnfs/releases/download/v0.13.7/ovnfs_0.13.7_darwin_arm64.tar.gz",
+          "sha256": "23c40ef9de5606fc2f5e9e741ebc20577deda2bd08679fd244b915c975106fed",
+          "format": "tar.gz",
+          "member": "ovnfs"
+        },
+        "linux_amd64": {
+          "url": "https://github.com/stencil-hq/ovnfs/releases/download/v0.13.7/ovnfs_0.13.7_linux_amd64.tar.gz",
+          "sha256": "a1a2df6c5b37275043c33d9631af4bc6535de515f52997c225a8860f80e561f0",
+          "format": "tar.gz",
+          "member": "ovnfs"
+        },
+        "linux_arm64": {
+          "url": "https://github.com/stencil-hq/ovnfs/releases/download/v0.13.7/ovnfs_0.13.7_linux_arm64.tar.gz",
+          "sha256": "335db97056a1c9b162c670aa4faeb0370bc1917aa329662d0d886b61739d01b4",
+          "format": "tar.gz",
+          "member": "ovnfs"
+        }
+      }
+    },
+    "dcg": {
+      "version": "0.18.1",
+      "absent_default": "dcg is absent; doctor reports dcg absent and destructive-command guard integration is inactive until it is installed.",
+      "platforms": {
+        "darwin_arm64": {
+          "url": "https://github.com/Dicklesworthstone/destructive_command_guard/releases/download/v0.18.1/dcg-aarch64-apple-darwin.tar.xz",
+          "sha256": "352f2413806c1361b8859f90d4d851fd23bf90001f32a1c49a23dc33ec1f02ab",
+          "format": "tar.xz",
+          "member": "dcg"
+        },
+        "linux_amd64": {
+          "url": "https://github.com/Dicklesworthstone/destructive_command_guard/releases/download/v0.18.1/dcg-x86_64-unknown-linux-musl.tar.xz",
+          "sha256": "ef067df4607f3abfd2da467a28048b8da6a91790f4ad9b51b9f95c14a70ad53a",
+          "format": "tar.xz",
+          "member": "dcg"
+        },
+        "linux_arm64": {
+          "url": "https://github.com/Dicklesworthstone/destructive_command_guard/releases/download/v0.18.1/dcg-aarch64-unknown-linux-gnu.tar.xz",
+          "sha256": "37f5d83efbcc270bf6d9cf6619a2fce2cfd76c1af7121c5bec75f6bfd8c7733b",
+          "format": "tar.xz",
+          "member": "dcg"
+        }
+      }
+    }
+  }
+}

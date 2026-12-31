@@ -1,0 +1,3 @@
+### Added
+- The release-pinned installer now provisions pinned, SHA-256-verified `omp`, `bun`, `br`, `bv`, `ovnfs` and `dcg` into the kit prefix from the release's `scripts/core-tools.json` manifest, records versions and checksums in `core-tools-receipt.json`, and fails closed on a missing required pin or checksum mismatch.
+- A tool with no pin for the current platform, or a release without a core-tools manifest, records and prints that tool's documented absent-tool default so `omp-kit status` and `omp-kit doctor` complete and report the tool's path and state; setup and install guidance document the behavior.

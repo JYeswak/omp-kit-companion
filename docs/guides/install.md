@@ -123,10 +123,13 @@ Check both are present with one command:
 command -v br; command -v ovnfs
 ```
 
-Success looks like one path printed for each tool. If either is missing,
-install it from the source above before the job that needs it. `omp-kit
-doctor` does not yet report these two, so do not rely on it as the only
-check.
+The installer provisions pinned `omp`, `bun`, `br`, `bv`, `ovnfs` and `dcg`
+into `$HOME/.local/opt/omp-kit/bin` from the release's verified
+`scripts/core-tools.json` manifest, checking each artifact's SHA-256 and
+recording its version and checksum in `core-tools-receipt.json`. If a pin is
+absent for your platform, it prints that tool's documented absent-tool
+default instead. `omp-kit doctor` reports each core tool's actual path and
+installed/absent state after install.
 
 ## 4. Prove it worked
 
