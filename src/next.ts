@@ -13,6 +13,7 @@ import { action, detectNextStage, isRow, planningAction, quote, scopeSummary, sh
 	type Action as StageAction, type Fact, type LandRoute, type Row, type Scope, type Stage, type StageDecision, type StageFact, type Station as StageStation } from "./next-stage.ts";
 import { FactUnavailable, note, readCommand, readStage, type NextRuntime, type StageRead } from "./next-substrate.ts";
 import { readLiveBoxes, type LiveBoxFact, type Waiting } from "./next-live.ts";
+import { realReviewWakeDeps, reviewFirstAction, sweepReviewWakes } from "./review-wake.ts";
 import * as settlement from "./next-action-settlement.ts";
 import { acceptance, hasLabel, replayable } from "./next-action-settlement.ts";
 export { classify, classifyComplete, claimLease, applyScan, bestEligible, bestWait, hasHeld, prunedHeld, eligibleIn, heldIn, firstWaitIn, leaseFor, pickBest, listenReason, classifyNoEligible } from "./next-action-settlement.ts";
@@ -600,13 +601,12 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	const settlementWarnings: string[] = [];
 	let stage = detectNextStage(input);
 	let candidate: Action | null = planningAction(input, stage, context.agent, read.files);
+	if (options.role === "worker" && existsSync(join(input.repo, ".git"))) { try { sweepReviewWakes(realReviewWakeDeps(input.repo)); } catch { /* review wake sweep is best-effort; next never fails on it */ } } const reviewAction = options.role === "worker" ? reviewFirstAction(input.repo, context.agent, io.now()) : null; if (reviewAction) { note(read, at, "seat", "--agent", context.agent ?? "unset"); candidate = reviewAction; }
 	let workerValid: boolean | null = null, waiting: Waiting | null = null;
-	let live: LiveBoxFact[] = [];
-	const skippedWarnings: string[] = [];
+	let live: LiveBoxFact[] = []; const skippedWarnings: string[] = [];
 	let required = candidate?.required_facts ?? stage.required;
-	const beadStage = stage.stage === "building" || stage.stage === "beads graded and admitted";
-	const scopeEmpty = input.plan !== null && input.rows.length === 0;
-	if (beadStage || required.includes("seat") || (scopeEmpty && options.role === "worker")) {
+	const beadStage = stage.stage === "building" || stage.stage === "beads graded and admitted"; const scopeEmpty = input.plan !== null && input.rows.length === 0;
+	if (!reviewAction && (beadStage || required.includes("seat") || (scopeEmpty && options.role === "worker"))) {
 		try {
 			required = [...new Set<Fact>([...required, "seat"])];
 			if (!context.agent || ((beadStage || scopeEmpty) && !explicitAgent)) throw new FactUnavailable("seat", "--agent", "a scoped build action requires an explicit --agent seat");

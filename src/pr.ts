@@ -16,6 +16,7 @@ import { recordCandidateReview } from "./pr-review-state.ts";
 import { wipBranchFor } from "./wip-branch.ts";
 import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
 import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, isCiWorkflow, priorPolicyVerdict } from "./pr-dispatch.ts";
+import { resolveLiveSeat } from "./live-seat.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
 export const decoder = new TextDecoder();
@@ -696,6 +697,10 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	if (repo === null) return refusal(2, { code: "PR_REPOSITORY_REQUIRED", message: "The target directory is not inside a Git repository", remediation: "Run `omp-kit pr open` inside a checkout or pass --repo PATH." });
 	const bead = flag("--bead");
 	if (bead === undefined) return refusal(2, { code: "PR_BEAD_REQUIRED", message: "`pr open` needs the bead its pull request records", remediation: "Pass --bead <id>." });
+	const requestedReviewer = flag("--reviewer");
+	if (requestedReviewer !== undefined && requestedReviewer !== "none recorded" && resolveLiveSeat(requestedReviewer) === null) {
+		return refusal(2, { code: "PR_REVIEWER_NOT_LIVE", message: `Reviewer ${requestedReviewer} has no live Tern pane named by seat-names`, remediation: "Pass a live seat name resolved from seat-names plus tern inspect; nothing was pushed." });
+	}
 	// PRBRANCH1 rework: the publishing identity is the caller's own AGENT_NAME, never a flag. Its internal
 	// push is spawned by omp-kit, so the tool-call guard cannot see it; a flag that renamed the prefix would
 	// let one seat publish under another seat's branch.
@@ -741,7 +746,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	// PRBRANCH1: bind the digest to the hosted base tip, not the checkout's possibly stale origin/<base>.
 	const baseCommit = hostedBaseCommit(repo, base);
 	const digest = baseCommit === null ? null : candidateDigest(repo, sha, base, baseCommit);
-	const reviewer = flag("--reviewer") ?? "none recorded";
+	const reviewer = requestedReviewer ?? "none recorded";
 	const subject = gitOut(repo, ["show", "-s", "--format=%s", sha]).out.trim() || bead;
 	const body = [
 		`Bead: ${bead}`,
