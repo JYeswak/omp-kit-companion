@@ -1083,14 +1083,14 @@ function trackedPaths(repo: string, path: string): string[] | null {
 function prCiBootstrapReason(value: string | true | undefined): { ok: true; id: string } | { ok: false; why: string } {
 	if (value === undefined) return { ok: false, why: "no --allow-absent-pr-ci was passed" };
 	const text = typeof value === "string" ? value.trim() : "";
-	if (!/^J-\d{4}-\d{2}-\d{2}-\d{2}$/.test(text))
-		return { ok: false, why: "the value must be a decision-ledger id (J-YYYY-MM-DD-NN), not a free-text reason" };
+	if (!/^J-\d{4}-\d{2}-\d{2}-\d{2}$/.test(text)) return { ok: false, why: "the value must be a decision-ledger id (J-YYYY-MM-DD-NN), not a free-text reason" };
 	return { ok: true, id: text };
 }
 
-function refused(code: string, message: string, remediation: string): CliResult {
-	return { code: 1, data: { overall: "REFUSED", check: pushCheckResult("UNRUN", "not_started") }, errors: [{ code, message, remediation }], verification: "NOT_RUN" };
-}
+type LocalOriginDecision = { origin: string; decision: string };
+function localBareOrigin(repo: string): string | null { if (process.env.OMP_KIT_GH !== undefined) return null; const remote = git(repo, ["remote", "get-url", "origin"]); const origin = remote.code === 0 && !remote.interrupted ? remote.out.trim() : ""; if (origin === "" || /(?:^|[/:@])github\.com[/:]/.test(origin)) return null; const path = origin.startsWith("file://") ? origin.slice("file://".length) : origin; if (!path.startsWith("/") || path.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return null; const bare = git(path, ["rev-parse", "--is-bare-repository"]); return bare.code === 0 && !bare.interrupted && bare.out.trim() === "true" ? origin : null; }
+function localOriginAuthorization(repo: string, request: ParsedCommand): LocalOriginDecision | null { if (request.flags.get("--exact-parent") === undefined) return null; const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci")); if (!bootstrap.ok) return null; const origin = localBareOrigin(repo); return origin === null ? null : { origin, decision: bootstrap.id }; }
+function refused(code: string, message: string, remediation: string): CliResult { return { code: 1, data: { overall: "REFUSED", check: pushCheckResult("UNRUN", "not_started") }, errors: [{ code, message, remediation }], verification: "NOT_RUN" }; }
 
 type PaneKey = { key: string } | { refusal: CliResult };
 
@@ -2015,7 +2015,7 @@ export type AfterPushReadback = (readback: { candidateSha: string; pushedSha: st
 // Fresh and stranded candidates share one publisher; custody refusals name the saved commit.
 async function publishQualifiedCandidate(
 	repo: string,
-	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean; reviewAuto?: boolean; precomputedFullSuite?: PrecomputedFullSuite; prior_policy?: PriorPolicyCustody },
+	input: LandCommitBytes & { owner: string; checkPreflight: PushCheckPlan; pushDeadlineS?: number; keepCheckout?: boolean; namedCheckout?: string | null; patchFile?: string | null; spawnEnv?: Record<string, string>; pushRepo?: string; gateStartedAt: number; admissionDeadlineAt?: number; service?: ExactLandServiceContext; chainMembers?: LandCommitBytes[]; reservationExempt?: boolean; reviewAuto?: boolean; precomputedFullSuite?: PrecomputedFullSuite; prior_policy?: PriorPolicyCustody; local_origin?: LocalOriginDecision },
 	deferTipEvent?: (event: PublishedLandTip) => void,
 	afterPushReadback?: AfterPushReadback,
 ): Promise<CliResult> {
@@ -2080,10 +2080,9 @@ async function publishQualifiedCandidate(
 				// Bind the exact bytes about to transport; a failed binding refuses before any transport.
 				if (!recordBoundTransportIntent(repo, { attempt: candidate, candidate: candidateSha, base: baseSha, publication_ref: LAND_PUBLICATION_REF, mode: input.pushRepo === undefined ? "patch" : "exact-parent" })) return { allow: false, reason: "PRE_TRANSPORT_INTENT_PERSIST_FAILED" };
 				// Reuse the immutable parent's proof of absence only after matching both endpoints.
-				checkResult = input.pushRepo !== undefined && checkPreflight.kind === "skip" && checkPreflight.result.reason === "unregistered"
-					? { ...checkPreflight.result, candidate_sha: candidateSha }
-					: await runPushCheck(repo, baseSha, candidateSha, input.pushRepo !== undefined, input.admissionDeadlineAt);
-				const admission = pushCheckAdmission(checkResult);
+				checkResult = input.pushRepo !== undefined && checkPreflight.kind === "skip" && checkPreflight.result.reason === "unregistered" && input.local_origin === undefined ? { ...checkPreflight.result, candidate_sha: candidateSha } : await runPushCheck(repo, baseSha, candidateSha, input.pushRepo !== undefined, input.admissionDeadlineAt);
+				const localOk = input.local_origin !== undefined && checkResult.status === "PASS" && checkResult.checked_sha === candidateSha && typeof checkResult.sha256 === "string";
+				const admission = input.local_origin !== undefined ? (localOk ? { allow: true } : { allow: false, reason: checkResult.status === "FAIL" ? "CHECK_FAILED" : checkResult.status === "SKIP" ? "LOCAL_CHECK_UNREGISTERED" : "CHECK_UNRUN" }) : pushCheckAdmission(checkResult);
 				if (!admission.allow) return admission;
 				// An explicitly requested inline suite is incompatible with bounded admission.
 				fullSuiteVerdict = await publicationFullSuiteVerdict({ admissionDeadlineAt: input.admissionDeadlineAt, pushSuite: process.env.PRE_PUSH_FULL_SUITE, precomputed: input.precomputedFullSuite, candidate: candidateSha, base: baseSha, recompute: () => runFullSuiteVerdict(repo, baseSha, candidateSha) });
@@ -2108,14 +2107,13 @@ async function publishQualifiedCandidate(
 		const pushedSha = convergence.pushed ? convergence.remote_after ?? null : null;
 		const postPushText = unverifiedPostPushText(checkResult);
 		const postPushVerified = postPushText === null && checkResult.status === "PASS" && checkResult.checked_sha !== null && checkResult.checked_sha === pushedSha;
-		checkResult = { ...checkResult, pushed_sha: pushedSha, ...(postPushText !== null ? { post_push_verification: "unverified post-push" as const } : postPushVerified ? { post_push_verification: "verified" as const } : {}) };
+		checkResult = { ...checkResult, pushed_sha: pushedSha, ...(postPushText !== null ? { post_push_verification: "unverified post-push" as const } : postPushVerified ? { post_push_verification: "verified" as const } : {}) }; const localReceipt = input.local_origin === undefined ? null : { origin: input.local_origin.origin, decision: input.local_origin.decision, checked_sha: checkResult.checked_sha, registration_sha256: checkResult.sha256, candidate_sha256: checkResult.candidate_sha256 ?? null, status: checkResult.status, exit_code: checkResult.exit_code, reason: checkResult.reason ?? null };
 		// HANDOFFPUSHCHECK1: every completed push-check verdict lands in the
 		// <git-dir>/omp-kit/push-check-runs.jsonl ledger the handoff gate reads.
 		recordLandPushCheck(repo, checkResult);
 		const checkUnavailable = checkResult.status === "UNRUN" && checkResult.reason !== "not_run";
-		const fullSuiteUnavailable = fullSuiteVerdict === "UNRUN";
-		const pushUnverified = convergence.reason === "PUSH_UNVERIFIED";
-		const checkAllowed = checkResult.status === "PASS" || checkResult.status === "SKIP";
+		const fullSuiteUnavailable = fullSuiteVerdict === "UNRUN"; const pushUnverified = convergence.reason === "PUSH_UNVERIFIED";
+		const checkAllowed = checkResult.status === "PASS" || (input.local_origin === undefined && checkResult.status === "SKIP");
 		const published = convergence.pushed && pushedSha === candidateSha && checkAllowed &&
 			(fullSuiteVerdict === "PASS" || fullSuiteVerdict === "DEFERRED");
 		// LOCKAFTERPUSH1: exact receipt after verified readback; write failure preserves PUSHED truth and both locks.
@@ -2125,12 +2123,12 @@ async function publishQualifiedCandidate(
 			const event = {
 				event: "PUBLISHED" as const, candidate: pushedSha, base, mode: (input.pushRepo === undefined ? "patch" : "exact-parent") as "patch" | "exact-parent", elapsed_ms: Math.ceil(performance.now() - input.gateStartedAt),
 				post_push_verification: postPushText !== null ? PUSH_CHECK_UNVERIFIED_POST_PUSH : postPushVerified ? "verified" : checkResult.status,
-				post_push_check: { status: checkResult.status, reason: checkResult.reason ?? null, checked_sha: checkResult.checked_sha, pushed_sha: pushedSha, ...(postPushText !== null ? { detail: postPushText } : {}) },
+				post_push_check: { status: checkResult.status, reason: checkResult.reason ?? null, checked_sha: checkResult.checked_sha, pushed_sha: pushedSha, ...(postPushText !== null ? { detail: postPushText } : {}) }, ...(localReceipt === null ? {} : { local_origin_check: localReceipt }),
 			};
 			if (deferTipEvent === undefined) recordLandTipEvent(repo, event);
 			else deferTipEvent({ ...event, transport_ms: convergence.transport_ms });
 			const boundIdentity = readBoundIdentity(repo, candidate, LAND_PUBLICATION_REF);
-			const receiptDurable = recordPublishedReceipt(repo, { candidate: boundIdentity?.candidate ?? candidateSha, pushed_sha: pushedSha, base: boundIdentity?.base ?? base, publication_ref: LAND_PUBLICATION_REF, mode: input.pushRepo === undefined ? "patch" : "exact-parent", beads: landedBeads(repo, pushedSha) });
+			const receiptRow = { candidate: boundIdentity?.candidate ?? candidateSha, pushed_sha: pushedSha, base: boundIdentity?.base ?? base, publication_ref: LAND_PUBLICATION_REF, mode: input.pushRepo === undefined ? "patch" : "exact-parent", beads: landedBeads(repo, pushedSha), ...(localReceipt === null ? {} : { local_origin_check: localReceipt }) }; const receiptDurable = recordPublishedReceipt(repo, receiptRow as Parameters<typeof recordPublishedReceipt>[1]);
 			receiptStatus = { status: receiptDurable ? "DURABLE" : "PUBLISHED_WITH_MISSING_RECEIPT", verify: `git fetch -q origin ${LAND_PUBLICATION_REF} && git merge-base --is-ancestor ${pushedSha} FETCH_HEAD` };
 			if (receiptDurable) afterPushReadback?.({ candidateSha: boundIdentity?.candidate ?? candidateSha, base: boundIdentity?.base ?? base, pushedSha });
 		}
@@ -2150,7 +2148,7 @@ async function publishQualifiedCandidate(
 			? { code: "LAND_CHECK_FAILED", message: `The registered repo check failed for the exact publication candidate${checkResult.diagnostic_path ? `; diagnostics: ${checkResult.diagnostic_path}` : ""}`, remediation: checkResult.diagnostic_path ? `Inspect diagnostics at ${checkResult.diagnostic_path}, then repair the check or candidate; it was not published.` : "Repair the check or candidate; it was not published." }
 			: checkUnavailable
 				? { code: "LAND_CHECK_UNRUN", message: `The registered repo check did not complete: ${checkResult.reason ?? "unknown"}`, remediation: "Restore the registered check tooling and retry; no publication was authorized." }
-					: convergence.reason === "PUSH_REJECTED"
+					: input.local_origin !== undefined ? { code: "LAND_LOCAL_CHECK_UNREGISTERED", message: `The local bare origin ${input.local_origin.origin} requires the registered ${PUSH_CHECK_PATH} to PASS for the exact candidate; observed ${checkResult.status}${checkResult.reason === undefined ? "" : ` (${checkResult.reason})`}`, remediation: `Register a passing ${PUSH_CHECK_PATH} at the trusted landing base and keep it identical in the candidate; nothing was published.` } : convergence.reason === "PUSH_REJECTED"
 						? { code: "LAND_PUSH_REJECTED", message: "origin/main advanced after candidate check; the exact checked candidate was refused without retry or force", remediation: "Reconcile with current origin/main and run land again so the new candidate is checked." }
 						: convergence.reason === "LOCAL_REF_MOVED"
 							? { code: "LAND_LOCAL_REF_MOVED", message: "Local main advanced while the exact candidate was checked; the stale candidate was not published and nothing was pushed", remediation: "Run land again so the new tip is checked before anything publishes; the advanced tip is preserved on local main." }
@@ -2183,7 +2181,7 @@ async function publishQualifiedCandidate(
 		}
 		return {
 			code: published ? 0 : overall === "UNRUN" ? 77 : 1,
-			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(published && postPushText !== null ? { text: postPushText } : {}), ...(receiptStatus !== null ? { receipt: receiptStatus } : {}), ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...(priorPolicyQualified !== null ? { prior_policy: priorPolicyQualified } : {}), ...checkoutFields },
+			data: { overall, commit: candidate, candidate_sha: candidateSha, pushed_sha: pushedSha, owner, paths, base, localMain: git(repo, ["rev-parse", "refs/heads/main"]).out.trim(), convergence: convergenceData, check: checkResult, phases, ...(published && postPushText !== null ? { text: postPushText } : {}), ...(receiptStatus !== null ? { receipt: receiptStatus } : {}), ...(canonicalCatchUp !== null ? { canonical_catch_up: canonicalCatchUp } : {}), ...(scratchNotice !== null ? { scratch_disposal_notice: scratchNotice } : {}), ...(releaseQualification !== null ? { release_qualification: releaseQualification } : {}), ...(input.service?.witness ? { service_witness: input.service.witness } : {}), ...(priorPolicyQualified !== null ? { prior_policy: priorPolicyQualified } : {}), ...(localReceipt === null ? {} : { local_origin_check: localReceipt }), ...checkoutFields },
 			...(failure ? { errors: [failure] } : {}),
 			verification: overall === "UNRUN" ? "UNVERIFIED" : "PERFORMED",
 		};
@@ -3719,7 +3717,7 @@ function resolveReviewedRange(repo: string, value: string): { base: string; tip:
 }
 type PreparedExactParent = LandCommitBytes & {
 	owner: string; checkPreflight: PushCheckPlan; gitDir: string; gateStartedAt: number; admissionDeadlineAt: number | undefined; precomputedFullSuite?: PrecomputedFullSuite;
-	carried_gate?: { candidate: string; base: string; patch_id: string }; prior_policy?: PriorPolicyCustody;
+	carried_gate?: { candidate: string; base: string; patch_id: string }; prior_policy?: PriorPolicyCustody; local_origin?: LocalOriginDecision;
 	chain?: { receipt: ChainReceipt; members: LandCommitBytes[] };
 };
 async function prepareExactParentAttempt(
@@ -3818,10 +3816,10 @@ async function prepareExactParentAttempt(
 	timing.preflight = gateStartedAt - attemptStarted;
 	const admission = parentAdmission(repo, base, gateStartedAt);
 	admission.timing = timing; admission.ci = ci; // CI-first: hosted PR CI is read by default; unbound or inapplicable verdicts are typed at the gate
-	let checkPreflight = preparePushCheck(repo, base, undefined, admission.deadlineAt);
-	if (checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
-		const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`],
-			undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
+	const localOrigin = ci?.state === "unavailable" && ci.pr === null ? localOriginAuthorization(repo, request) : null; let checkPreflight = localOrigin === null ? preparePushCheck(repo, base, undefined, admission.deadlineAt) : preparePushCheck(repo, base, candidate, admission.deadlineAt);
+	if (localOrigin !== null && checkPreflight.kind === "skip") return refused("LAND_LOCAL_CHECK_UNREGISTERED", `The local bare origin ${localOrigin.origin} has no trusted ${PUSH_CHECK_PATH} registration for ${candidate.slice(0, 12)}${checkPreflight.result.reason === "hash_changed" ? " (the candidate changes or removes it)" : checkPreflight.result.reason ? ` (${checkPreflight.result.reason})` : ""}`, `Register a runnable ${PUSH_CHECK_PATH} at the trusted landing base and keep it identical in the candidate; nothing was published.`);
+	if (localOrigin === null && checkReplaceable(checkPreflight) && paths.includes(PUSH_CHECK_PATH)) {
+		const checkDiff = git(repo, ["diff", "--quiet", base, candidate, "--", `:(literal)${PUSH_CHECK_PATH}`], undefined, admission.deadlineAt === undefined ? undefined : Math.max(1, admission.deadlineAt - performance.now()));
 		if (checkDiff.code === 1) checkPreflight = { kind: "skip", result: pushCheckResult("SKIP", "hash_changed", checkPreflight.result.sha256) };
 	}
 	// Judge both trees with the trusted gate at fresh main, not a gate changed by the first reviewed commit.
@@ -3831,7 +3829,7 @@ async function prepareExactParentAttempt(
 		if (gateRefusal !== null) return gateRefusal;
 	}
 	return { ...members[members.length - 1]!, base, paths, owner: owner.owner,
-		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt, precomputedFullSuite: await precomputeExactParentFullSuite({ candidate, base, admissionDeadlineAt: admission.deadlineAt, pushSuite: process.env.PRE_PUSH_FULL_SUITE, compute: () => runFullSuiteVerdict(repo, base, candidate) }), ...(request.flags.has("--queue") ? { reservationExempt: true } : {}),
+		checkPreflight, gitDir: gitDir.out.trim(), gateStartedAt, admissionDeadlineAt: admission.deadlineAt, precomputedFullSuite: await precomputeExactParentFullSuite({ candidate, base, admissionDeadlineAt: admission.deadlineAt, pushSuite: process.env.PRE_PUSH_FULL_SUITE, compute: () => runFullSuiteVerdict(repo, base, candidate) }), ...(request.flags.has("--queue") ? { reservationExempt: true } : {}), ...(localOrigin === null ? {} : { local_origin: localOrigin }),
 		...(chain === undefined ? {} : { chain: { receipt: chain, members } }),
 		...(carriedGate?.candidate === candidate ? { carried_gate: carriedGate } : {}), ...(ci?.state === "unavailable" && ci.pr !== null && ci.pr > 0 && ci.sha !== "" ? { prior_policy: { reviewed: ci.sha, pr: ci.pr, url: ci.url } } : {}) };
 }
@@ -4213,14 +4211,14 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 			} else if (priorPolicyTransition(repo, candidate, prCi)) { console.error(`omp-kit land: prior-policy CI transition for ${candidate!.slice(0, 12)}; requiring the exact protected replay before publication`); } else if (prCi.state !== "green") {
 				// A decision can waive absent CI, never a PR's actual result.
 				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"));
-				const scoped = bootstrap.ok && prCi.state === "absent" && prCi.pr === null;
+				const localOrigin = bootstrap.ok && prCi.state === "unavailable" && prCi.pr === null ? localBareOrigin(repo) : null; const scoped = bootstrap.ok && ((prCi.state === "absent" && prCi.pr === null) || localOrigin !== null);
 				if (!scoped) {
 					const ledger = recordPrCi(repo, prCi, "land-dispatch-exact-parent");
 					const why = bootstrap.ok ? (prCi.state === "absent" ? "A pull request already carries this head, so the bootstrap exception does not apply. " : `The reading is ${prCi.state}, not a commit known to have no pull request, so the bootstrap exception does not apply. `) : `${bootstrap.why}. `;
 					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for ${candidate.slice(0, 12)}: ${prCi.detail}${ledger === null ? "" : ` (recorded at ${ledger})`}`, `${why}Push the candidate with \`omp-kit pr open --bead <id>\` so hosted CI runs on it and land again. The only exception is a commit no pull request carries yet, authorized by \`--allow-absent-pr-ci J-YYYY-MM-DD-NN\` (a decision-ledger id), and the reading plus the id are recorded in the ledger. Nothing was created or published.`);
 				}
 				const ledger = recordPrCi(repo, prCi, "land-dispatch-exact-parent", { decision: bootstrap.id });
-				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34, decision ${bootstrap.id}): landing ${candidate.slice(0, 12)} without green pull-request CI (${prCi.state}: ${prCi.detail})${ledger === null ? "" : `; reading and decision recorded at ${ledger}`}`);
+				console.error(localOrigin === null ? `omp-kit land: BOOTSTRAP (J-2026-12-11-34, decision ${bootstrap.id}): landing ${candidate.slice(0, 12)} without green pull-request CI (${prCi.state}: ${prCi.detail})${ledger === null ? "" : `; reading and decision recorded at ${ledger}`}` : `omp-kit land: local bare origin ${localOrigin} decision ${bootstrap.id}: landing ${candidate.slice(0, 12)} requires the registered ${PUSH_CHECK_PATH} PASS${ledger === null ? "" : `; reading and decision recorded at ${ledger}`}`);
 			} else {
 				recordPrCi(repo, prCi, "land-dispatch-exact-parent");
 			}

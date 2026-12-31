@@ -1,15 +1,15 @@
 // Affected-test source dependencies: src/land.ts, src/pr.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { priorPolicyVerdict } from "../../src/pr-dispatch.ts";
 import { prCiForCommit } from "../../src/pr.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
-import { cliPath, command, commandEnvironment, fixture, git, remoteHead, repoRoot, responseCode, stringEnvironment } from "./private-index-land.helpers.ts";
+import { cliPath, command, commandEnvironment, fixture, git, remoteHead, repoRoot, responseCode, scratch, stringEnvironment } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(180) * 1000));
-
 /** A gh stub whose pull-request answer for the exact candidate carries the given rollup. The number and
  * head are fixed so the SHA binding is the property under test, not the lookup. */
 function ghStub(fakeBin: string, sha: string, checks: Array<{ name: string; bucket: string; workflow?: string }>, api: Record<string, unknown> = {}, baseRefOid?: string): string {
@@ -342,13 +342,11 @@ test("PRIORPOLICYREPLAY1 freshly judged base and successor qualify despite the o
 	expect(result.state, JSON.stringify(result)).toBe("green");
 	expect(result.replay).toMatchObject({ base, successor, reviewed, pr: 7, runId: 123, attempt: 1 });
 });
-
 test("PRIORPOLICYREPLAY1 a fresh exact base policy failure is red", async () => {
 	const { result } = await replayPolicy({ conclusion: "failure" });
 	expect(result.state, JSON.stringify(result)).toBe("red");
 	expect(result.replay).toMatchObject({ runId: 123, attempt: 1 });
 });
-
 test("PRIORPOLICYREPLAY1 resumes the returned run without another dispatch", async () => {
 	const { result } = await replayPolicy({ resume: true });
 	expect(result.state, JSON.stringify(result)).toBe("green");
@@ -404,7 +402,6 @@ test.each([false, true])("LANDAUTHCOMPOSE1 binds hosted green to the published c
 	// re-parented successor runs the local gate: exactly one gate line.
 	expect(readFileSync(join(setup.copyRoot, "gate.log"), "utf8").trim().split("\n").filter(Boolean)).toHaveLength(1);
 });
-
 test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch touches", () => {
 	const setup = exactParentSetup();
 	const { work, bare, base, reviewed, fakeBin } = setup;
@@ -431,7 +428,6 @@ test("LANDREPARENTAX1 still refuses when trunk changed a path the reviewed patch
 	expect(refusedAs === "LAND_EXACT_PARENT_REBASE_CONFLICT" || refusedAs === "LAND_PUBLICATION_REFUSED", JSON.stringify(result.body)).toBe(true);
 	expectUnpublished(setup, reviewed);
 });
-
 test("land refuses an exact-parent candidate whose pull-request CI failed, before any checkout", () => {
 	const setup = exactParentSetup("reviewed");
 	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pass" }, { name: "suite", bucket: "fail" }]);
@@ -446,7 +442,6 @@ test("land refuses an exact-parent candidate whose pull-request CI failed, befor
 		delete process.env.OMP_KIT_GH;
 	}
 });
-
 test("land refuses an exact-parent candidate whose pull-request CI has not concluded", () => {
 	const setup = exactParentSetup("reviewed");
 	process.env.OMP_KIT_GH = ghStub(setup.fakeBin, setup.reviewed, [{ name: "verify", bucket: "pending" }]);
@@ -458,7 +453,6 @@ test("land refuses an exact-parent candidate whose pull-request CI has not concl
 		delete process.env.OMP_KIT_GH;
 	}
 });
-
 test("a pull request that now heads a different commit does not gate this candidate", () => {
 	const setup = exactParentSetup("reviewed");
 	// The stub answers for a different head, so the lookup must report absent rather than borrow that verdict.
@@ -475,7 +469,6 @@ test("a pull request that now heads a different commit does not gate this candid
 		delete process.env.OMP_KIT_GH;
 	}
 });
-
 test("land refuses an exact-parent candidate with no pull request at all", () => {
 	const setup = exactParentSetup("reviewed");
 	// The lookup finds nothing for this commit: no pull request means no hosted CI on it.
@@ -491,7 +484,6 @@ test("land refuses an exact-parent candidate with no pull request at all", () =>
 		delete process.env.OMP_KIT_GH;
 	}
 });
-
 test("a free-text bootstrap reason is refused: the exception needs a decision id", () => {
 	const setup = exactParentSetup("reviewed");
 	const script = join(setup.fakeBin, "gh");
@@ -507,7 +499,6 @@ test("a free-text bootstrap reason is refused: the exception needs a decision id
 		delete process.env.OMP_KIT_GH;
 	}
 });
-
 test("a decision-id bootstrap lands a candidate no pull request carries yet, and the ledger names the decision", () => {
 	const setup = exactParentSetup("reviewed");
 	const script = join(setup.fakeBin, "gh");
@@ -528,7 +519,6 @@ test("a decision-id bootstrap lands a candidate no pull request carries yet, and
 		delete process.env.OMP_KIT_GH;
 	}
 });
-
 test("an unreadable gh is not a bootstrap case even with a decision id", () => {
 	const setup = exactParentSetup("reviewed");
 	const script = join(setup.fakeBin, "gh");
@@ -543,7 +533,6 @@ test("an unreadable gh is not a bootstrap case even with a decision id", () => {
 		delete process.env.OMP_KIT_GH;
 	}
 });
-
 test("the bootstrap exception does not apply once a pull request carries another head", () => {
 	const setup = exactParentSetup("reviewed");
 	// A pull request exists but heads a different commit: this is not the bootstrap case, so even a decision
@@ -563,7 +552,6 @@ test("the bootstrap exception does not apply once a pull request carries another
 const POLICY_SLUG = "JYeswak/omp-kit-companion";
 const POLICY_CI = ".github/workflows/ci.yml";
 const POLICY_WRAPPER = ".github/workflows/gate-transition.yml";
-
 function policyTransitionCI(): string {
 	return `name: CI
 on:
@@ -734,7 +722,6 @@ test("PRIORPOLICYLAND1 red exact base policy leaves main unchanged", () => {
 	expect(dispatch).toContain(`inputs[base]=${f.base}`);
 	expect(dispatch).toContain("inputs[pr]=7");
 });
-
 test("PRIORPOLICYLAND1 moved-main successor lands only on protected exact replay", () => {
 	const f = priorPolicyTransitionFixture("success");
 	const run = priorPolicyLandRun(f);
@@ -759,7 +746,6 @@ test("PRIORPOLICYLAND1 moved-main successor lands only on protected exact replay
 const STRANDED_MESSAGE = "feat(land): publish reserved fixture [test]\n\nBead: ompkit-1ra0d.220";
 const strandedArgs = (): string[] => ["--paths", "owned.txt", "--message", STRANDED_MESSAGE, "--apply", "--yes"];
 const hold = [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
-
 test("the --paths route refuses an adopted stranded tip whose pull-request CI failed", () => {
 	const { work, fakeBin } = fixture();
 	const base = remoteHead(work);
@@ -780,3 +766,35 @@ test("the --paths route refuses an adopted stranded tip whose pull-request CI fa
 		delete process.env.OMP_KIT_GH;
 	}
 }, Math.round(fixtureDeadlineS(180) * 1000));
+const LOCAL_DECISION = "J-2026-12-19-57";
+function localOriginLand(setup: ReturnType<typeof exactParentSetup>, decision = LOCAL_DECISION) { const planted = process.env.LOCAL_ORIGIN_LAND_MODULE; const entry = planted === undefined ? [cliPath] : ["-e", `import { mock } from "bun:test"; const parent = await import(process.env.LOCAL_ORIGIN_LAND_MODULE); mock.module(${JSON.stringify(join(repoRoot, "src/land.ts"))}, () => parent); const { runCli } = await import(${JSON.stringify(cliPath)}); process.exitCode = await runCli(process.argv.slice(1));`, "--"]; const env = commandEnvironment(setup.work, setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env, prCiScope: null }); const run = runFixture(["bun", ...entry, "land", "--exact-parent", setup.reviewed, "--apply", "--yes", "--allow-absent-pr-ci", decision, "--json"], { cwd: setup.work, env: stringEnvironment(env), floor_s: fixtureDeadlineS(120) }); return { rc: run.rc, body: JSON.parse(new TextDecoder().decode(run.stdout)) as Record<string, unknown>, stderr: new TextDecoder().decode(run.stderr) }; }
+function localCheckBody(log: string): string {
+	return ["#!/bin/sh", "set -eu", `[ "$(git -C "$OMP_LAND_REPOSITORY" rev-parse --verify "\${OMP_LAND_CANDIDATE_SHA}^{commit}")" = "$OMP_LAND_CANDIDATE_SHA" ]`, `[ "$(git -C "$OMP_LAND_REPOSITORY" show "\${OMP_LAND_CANDIDATE_SHA}:.omp/push-check" | shasum -a 256 | cut -d" " -f1)" = "$OMP_LAND_CHECK_SHA256" ]`, `[ "$(git -C "$OMP_LAND_REPOSITORY" show "\${OMP_LAND_CANDIDATE_SHA}:reviewed.txt")" = "$(cat reviewed.txt)" ]`, `printf "%s %s\\n" "$OMP_LAND_CANDIDATE_SHA" "$OMP_LAND_CHECK_SHA256" >> ${JSON.stringify(log)}`, "exit 0", ""].join("\n");
+}
+test("LOCALORIGINLAND1 red local registered test refuses", () => { const setup = exactParentSetup(undefined, null, "#!/bin/sh\nexit 1\n"); const result = localOriginLand(setup); expect(responseCode(result.body), JSON.stringify(result.body)).toBe("LAND_CHECK_FAILED"); expectUnpublished(setup, setup.reviewed); });
+test("LOCALORIGINLAND1 missing local registration refuses", () => { const setup = exactParentSetup(undefined, null); const result = localOriginLand(setup); expect(responseCode(result.body), JSON.stringify(result.body)).toBe("LAND_LOCAL_CHECK_UNREGISTERED"); expectUnpublished(setup, setup.reviewed); });
+test("LOCALORIGINLAND1 unavailable GitHub CI remains refused", () => {
+	const setup = exactParentSetup(undefined, null);
+	const wrapper = join(setup.fakeBin, "git"); writeFileSync(wrapper, ["#!/bin/sh", 'if [ "$1" = "remote" ] && [ "$2" = "get-url" ] && [ "$3" = "origin" ]; then printf "%s\\n" "https://github.com/JYeswak/omp-kit-companion.git"; exit 0; fi', 'exec /usr/bin/git "$@"', ""].join("\n")); chmodSync(wrapper, 0o755);
+	const gh = join(setup.fakeBin, "gh"); writeFileSync(gh, "#!/bin/sh\nexit 4\n"); chmodSync(gh, 0o755);
+	process.env.OMP_KIT_GH = gh;
+	try {
+		const result = localOriginLand(setup);
+		expect(responseCode(result.body), JSON.stringify(result.body)).toBe("LAND_PR_CI_UNAVAILABLE");
+		expectUnpublished(setup, setup.reviewed);
+	} finally { delete process.env.OMP_KIT_GH; }
+});
+test("LOCALORIGINLAND1 registered exact test authorizes local bare publication", () => {
+	const log = join(scratch, `local-origin-check-${Date.now()}.log`); const body = localCheckBody(log);
+	const setup = exactParentSetup(undefined, null, body); const digest = createHash("sha256").update(body).digest("hex");
+	const result = localOriginLand(setup);
+	expect(result.rc, `${JSON.stringify(result.body)}\n${result.stderr}`).toBe(0);
+	const data = result.body.data as Record<string, unknown>;
+	expect(data.overall).toBe("PUSHED"); expect(remoteHead(setup.work)).toBe(setup.reviewed);
+	expect(readFileSync(log, "utf8").trim()).toBe(`${setup.reviewed} ${digest}`);
+	const journal = readFileSync(join(git(setup.work, ["rev-parse", "--absolute-git-dir"]).trim(), "omp-kit", "land-tip-events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>);
+	const expected = { origin: setup.bare, decision: LOCAL_DECISION, checked_sha: setup.reviewed, registration_sha256: digest, status: "PASS", exit_code: 0 };
+	expect(journal.find((row) => row.event === "PUBLISHED")?.local_origin_check).toMatchObject(expected);
+	expect(journal.find((row) => row.event === "PUBLISHED_RECEIPT")?.local_origin_check).toMatchObject(expected);
+	expect(data.local_origin_check).toMatchObject(expected);
+});
