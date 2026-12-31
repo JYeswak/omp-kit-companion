@@ -1,0 +1,1 @@
+- `omp-kit planning round` now treats a missing `README.md` beside the plan as an explicit hint naming the manual `omp-kit planning prompt refine --plan ...` route instead of refusing with `README_UNREADABLE`; a present-but-unreadable README still fails closed with `README_UNREADABLE`.

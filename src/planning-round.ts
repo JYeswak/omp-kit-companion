@@ -254,13 +254,18 @@ export async function runPlanningRound(
   } catch {
     return refusal("PLAN_UNREADABLE", `Cannot read a plan file at ${planAbs}`, "Pass --plan the markdown plan file to review.");
   }
-  let readmeBytes: Buffer;
+  let readmeBytes: Buffer | null = null;
   try {
     if (!statSync(readmeAbs).isFile()) throw new Error("not a file");
     readmeBytes = readFileSync(readmeAbs);
-  } catch {
-    return refusal("README_UNREADABLE", `Cannot read the repo README at ${readmeAbs}`, "Run from the repository root so its README.md is beside the plan.");
+  } catch (error) {
+    // A missing README beside the plan is a hint, not a refusal: hand off to the
+    // manual prompt route instead of failing closed. Present-but-unreadable
+    // README still fails closed below.
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+      return refusal("README_UNREADABLE", `Cannot read the repo README at ${readmeAbs}`, "Run from the repository root so its README.md is beside the plan.");
   }
+  const readmeCopy = readmeBytes;
   const planSha = sha256Hex(planBytes);
   // BAR J4: record the planted menu's identity and instant before the reviewer runs,
   // so the seal predates every finding the reviewer files.
@@ -299,6 +304,30 @@ export async function runPlanningRound(
   const basePrompt = (promptResult.data as Record<string, unknown>)["prompt"];
   if (typeof basePrompt !== "string" || !basePrompt.trim())
     return refusal("PROMPT_UNAVAILABLE", "The pinned refine prompt produced no text", "Reinstall the kit release; the prompts ship in its skills tree.");
+
+  // F3: no README beside the plan is a hint with the manual prompt route, not
+  // a refusal. The automated round needs the README copy in its fresh scratch,
+  // so hand off up front without creating a scratch or spawning.
+  if (readmeCopy === null) {
+    const manual = `omp-kit planning prompt refine --plan ${planFlag}`;
+    return {
+      code: 2,
+      data: {
+        overall: "NOT_RUN",
+        hint: `No README.md beside the plan at ${readmeAbs}; run the refine prompt manually instead of the automated round.`,
+        text: `No README.md beside the plan at ${readmeAbs}; manual route: ${manual}.`,
+        prompt: basePrompt,
+        prompt_sha256: sha256Hex(basePrompt),
+      },
+      errors: [{
+        code: "README_MISSING",
+        message: `No README.md beside the plan at ${readmeAbs}`,
+        remediation: `Run the round by hand: ${manual}, then paste the output to a reviewer that did not write the plan.`,
+      }],
+      commands: [manual],
+      verification: "NOT_RUN",
+    };
+  }
 
   // F2: pre-spawn reviewer credential check. A bare repo cannot run the
   // automated reviewer round, so say so up front with the manual handoff
@@ -371,7 +400,7 @@ export async function runPlanningRound(
         }
       }
       writeFileSync(join(scratch.path, SCRATCH_PLAN_NAME), planBytes);
-      writeFileSync(join(scratch.path, SCRATCH_README_NAME), readmeBytes);
+      writeFileSync(join(scratch.path, SCRATCH_README_NAME), readmeCopy);
       const entries = readdirSync(scratch.path);
       const stale = freshScratchError(entries);
       if (stale !== null) throw new Error(`scratch is not fresh: ${stale}`);
