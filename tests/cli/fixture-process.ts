@@ -1,4 +1,4 @@
-import { closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { hostLoad, scaleLoad } from "../../src/kitlib/load.ts";
 import { run, runSync, type RunResult } from "../../src/kitlib/run.ts";
@@ -7,6 +7,15 @@ import { fixturePycachePrefix } from "./lib/fixture-pycache.ts";
 
 /** Runnable processes one test file keeps alive at once (the bun file process plus the child it drives). */
 export const FIXTURE_RUNNABLE_PER_FILE = 2;
+/** Create executable stubs for required tools so a fixture PATH resolves them. */
+export function installExecutableStubs(bin: string, names: Iterable<string>): void {
+	for (const name of new Set(names)) {
+		const path = join(bin, name);
+		if (existsSync(path)) continue;
+		writeFileSync(path, "#!/bin/sh\nexit 127\n");
+		chmodSync(path, 0o755);
+	}
+}
 
 /** A root these fixtures need: the mutation engine pins every directory by birth time and refuses one
  * that reports none (src/mutations.ts:155 captureDirectory -> UNSAFE_PATH), and the REAP1 fixtures block

@@ -23,7 +23,7 @@ async function fixture(failingFrom: number | null, options: { onlyTip?: boolean;
 		copyFileSync(join(kit, "scripts", file), join(scripts, file));
 	let startSource = readFileSync(resolve(kit, startScript), "utf8");
 	if (options.plantedNoProgress) {
-		const undetached = startSource.replace("    detach()\n", "    pass  # planted: stay in the bounded fixture process group\n");
+		const undetached = startSource.replace("    detach()\n    priority = os.getpriority", "    pass  # planted: stay in the bounded fixture process group\n    priority = os.getpriority");
 		const planted = undetached.replace("if not progressed:\n", "if False:  # planted: missing no-progress release branch\n");
 		if (undetached === startSource || planted === undetached) throw new Error("planted no-progress mutation did not apply");
 		startSource = planted;

@@ -9,7 +9,7 @@ import type { Finding, RchConfigRead, RchDaemonWorker, RchProbeWorker, RchReacha
 // Separate additive import: the shared import above stays byte-identical (fp72.96).
 import { attributeAckSender } from "../../src/diagnostics.ts";
 import type { IdentityAck, PaneBinding, ReservationHolder, SeatBindingRow } from "../../src/diagnostics.ts";
-import { STACK_SOURCE } from "../../src/diagnostics.ts";
+import { STACK_SOURCE } from "../../src/diagnostics.ts"; import { DOCTOR_TOOL_REQUIREMENTS } from "../../src/doctor-tool-inventory.ts";
 import { RCH_DAEMON_STATUS_TIMEOUT_MS } from "../../src/diagnostics.ts";
 import { DOCTOR_INFORMATIONAL_COMPONENTS, readFleetManifest } from "../../src/diagnostics.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -17,7 +17,7 @@ import type { OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { ompFingerprint, recordTestReceipt } from "../../src/omp-watch.ts";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { snapshotWatched } from "../../src/operator-snapshot.ts";
-import { runFixture, runFixtureAsync, withoutMailEnv } from "./fixture-process.ts";
+import { installExecutableStubs, runFixture, runFixtureAsync, withoutMailEnv } from "./fixture-process.ts";
 import { run } from "../../src/kitlib/run.ts";
 
 const decoder = new TextDecoder();
@@ -381,7 +381,7 @@ test("DOCTORDEGRADED1: doctor CLI rules scope accepts a fresh HOME plugin and re
 });
 
 test("DOCTORDEGRADED1: fixture install with only structural UNVERIFIED rows reports overall OK", async () => {
-	const f = fixture(); installOmp(f);
+	const f = fixture(); installOmp(f); installExecutableStubs(dirname(f.ompPath), [...DOCTOR_TOOL_REQUIREMENTS.filter((tool) => tool.requirement === "required").map((tool) => tool.bin), ...Object.entries(STACK_SOURCE).filter(([, spec]) => spec.tier === "core").map(([tool]) => tool)]);
 	writeFileSync(join(f.root, "package.json"), JSON.stringify({ name: "omp-kit-companion", version: "0.2.24" }));
 	mkdirSync(join(f.root, "extensions"));
 	mkdirSync(join(f.home, ".omp", "agent"), { recursive: true });

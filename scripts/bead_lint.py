@@ -358,7 +358,7 @@ def replayable_findings(bead: dict, baseline: str | None, *, authoring: bool = F
             f"{REPLAYABLE_CHECK}:ACCEPTANCE_NOT_REPLAYABLE "
             + " ; ".join(f["detail"] for f in refused))
     # BOXLINTADMIT1: the conveyor's own words, printed, never a refusal unless --admission; s-pipeline-admissible warns, and refuses lane:pipeline.
-    notices = [f"{PIPELINE_ADMISSIBLE_CHECK}: {f['detail']} (warning; refused at create when the bead carries lane:pipeline)" if f.get("reason") == "not-admissible" else f["detail"] for f in row.get("advisory") or [] if f.get("reason") != "not-admissible" or not any(str(label).strip() == "lane:pipeline" for label in ([bead.get("labels")] if isinstance(bead.get("labels"), str) else (bead.get("labels") or [])))]
+    notices = [f"{f['detail']} ({PIPELINE_ADMISSIBLE_CHECK} warning; refused at create when the bead carries lane:pipeline)" if f.get("reason") == "not-admissible" else f["detail"] for f in row.get("advisory") or [] if f.get("reason") != "not-admissible" or not any(str(label).strip() == "lane:pipeline" for label in ([bead.get("labels")] if isinstance(bead.get("labels"), str) else (bead.get("labels") or [])))]
     failures.extend(f"{PIPELINE_ADMISSIBLE_CHECK}: {f['detail']}" for f in row.get("advisory") or [] if f.get("reason") == "not-admissible" and any(str(label).strip() == "lane:pipeline" for label in ([bead.get("labels")] if isinstance(bead.get("labels"), str) else (bead.get("labels") or []))))
     if authoring:
         notices.extend(f["detail"] for f in row["refused"] if f["reason"] == suffix)
