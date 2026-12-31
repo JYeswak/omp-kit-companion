@@ -1321,7 +1321,6 @@ async function sbhAdvisory(env: Env, timeoutS: number): Promise<string> {
 	return "sbh advisory unavailable; portable default governs";
 }
 
-
 /** One Board thread mentioning the lead, only for BLOCKED/PARKED outcomes that need a decision. Success needs no reader. */
 async function postBlocker(env: Env, ledger: PipelineLedger, code: string, detail: string, timeoutS: number, handoffUnconfirmed = false): Promise<void> {
 	if (ledger.boardChannel === null || ledger.boardChannel.trim() === "") {
@@ -3880,7 +3879,6 @@ interface LandLeaseRecord {
 	at: string;
 }
 
-
 function readLandLease(path: string): LandLeaseRecord | null {
 	try {
 		const value = JSON.parse(readFileSync(path, "utf8")) as Partial<LandLeaseRecord>;
@@ -3891,7 +3889,6 @@ function readLandLease(path: string): LandLeaseRecord | null {
 		return null;
 	}
 }
-
 
 /**
  * Repo-wide single-writer lease for the qualify-to-push window (LANDRACE1, ompkit-odae1).
@@ -4098,7 +4095,6 @@ function readCandidatePrCi(repo: string, sha: string, env: Env): PrCiVerdict {
 		keys.forEach((key, index) => set(key, saved[index]));
 	}
 }
-
 
 async function qualifyCandidatePr(ledger: PipelineLedger, env: Env, timeoutS: number, persist: () => void): Promise<PrCiVerdict | null> {
 	const candidate = ledger.shas.candidate ?? "";
@@ -6176,7 +6172,6 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 /* serve / digest / stats                                              */
 /* ------------------------------------------------------------------ */
 
-
 /** What the digest reads from outside the ledgers: the tracker's hand writes per bead and the week's break-glass lands (LANDSTATUS1). */
 export interface DigestExtras {
 	/** `br audit log` status_changed events by an actor that is not the bead's pipeline seat or its role labels; null when the audit log is unreadable or has no snapshot-bound pipeline provenance. */
@@ -6790,7 +6785,7 @@ async function runServe(request: ParsedCommand): Promise<CliOk> {
 			}
 			let dueAt = Number.POSITIVE_INFINITY;
 			// A deferred ledger is a run waiting on a condition that clears by itself: it is picked again whether or not the bead is ready (a deferred land holds an in_review bead).
-			const deferredIds = (listLedgers(base.resultDir) ?? []).filter((ledger) => isDeferred(ledger.state)).map((ledger) => ledger.bead);
+			const deferredIds: string[] = []; for (const ledger of listLedgers(base.resultDir) ?? []) { await markDriverLost(ledgerPathFor(base.resultDir, ledger.bead), ledger); if (isDeferred(ledger.state)) deferredIds.push(ledger.bead); }
 			const pending = [...new Set([...deferredIds, ...ids])].filter((id) => {
 				if (inflight.has(id)) return false;
 				const ledger = readLedger(ledgerPathFor(base.resultDir, id));
@@ -6932,7 +6927,7 @@ async function runResume(request: ParsedCommand): Promise<CliOk> {
 		throw error;
 	}
 	const ledger = readLedger(path);
-	if (ledger === null) return refusal("RESUME_NOT_FOUND", `no ledger for ${bead} in ${base.resultDir}; resume continues a recorded pipeline, it never starts one`, "Run pipeline run first, or point --result-dir at the run's dir.");
+	if (ledger === null) return refusal("RESUME_NOT_FOUND", `no ledger for ${bead} in ${base.resultDir}; resume continues a recorded pipeline, it never starts one`, "Run pipeline run first, or point --result-dir at the run's dir."); await markDriverLost(path, ledger);
 	try {
 		const resumeOpts: PipelineRunOptions = {
 			bead: ledger.bead,
@@ -6967,6 +6962,11 @@ async function runResume(request: ParsedCommand): Promise<CliOk> {
 	}
 }
 
+/** ORPHANLEDGER1 (ompkit-6riy6): a non-terminal ledger whose recorded driver is gone becomes DEFERRED:driver-lost at the station it left; candidate, holds and checkouts stay. */
+async function markDriverLost(path: string, ledger: PipelineLedger): Promise<boolean> {
+	if (isTerminal(ledger.state) || isDeferred(ledger.state) || ledger.driver === undefined || !["ADMITTED", "BUILDING", "REVIEWING", "LANDING", "VERIFYING"].includes(ledger.state)) return false;
+	const state = await driverState(ledger.driver); if (!isDead(state)) return false; const at = new Date().toISOString(); const from = ledger.state as DeferFrom; ledger.state = "DEFERRED:driver-lost"; ledger.deferredFrom = from; ledger.deferredSince = at; ledger.deferredTicks = 1; ledger.deferredCodeTicks = 1; ledger.updatedAt = at;
+	event(ledger, `driver pid ${String(ledger.driver.pid)} is gone (${state}) during ${from}: DEFERRED:driver-lost`); writeLedgerAtomic(path, ledger); return true; }
 /** How long `pipeline cancel` waits for a signalled run to finish its own cancel and exit before it stops the run with SIGKILL. */
 const CANCEL_WAIT_MS = 60_000;
 
