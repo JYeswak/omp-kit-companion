@@ -199,7 +199,7 @@ afterAll(() => {
 		try { outputTmp.cleanup(); }
 		finally { cleanupAllOwnedTmp(); }
 	}
-});
+}, fixtureDeadlineS(120) * 1_000);
 
 export { repo, caseCwd, nativeCacheEnv, output, stubFirstPath, authorityPath, platform, key,
  indexPath, asset, bytes, index, sourceRevision, sourceGit, sourceTree, installArgs, installCandidate, run, candidateEnv };

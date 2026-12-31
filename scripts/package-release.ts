@@ -11,6 +11,8 @@ import { RELEASE_DATA_FILES, RELEASE_SERVICE_ASSETS } from "../src/release-asset
 import { authorizeSourceAct } from "../src/source-authority.ts";
 import { record } from "../src/tern/model.ts";
 import { parseMap, SHIPPED_ROOTS } from "./check-flywheel-invariants.ts";
+import { PACKAGED_RUNTIME_SOURCES, checkPackagedScriptModuleImports } from "./package-script-imports.ts";
+export { PACKAGED_RUNTIME_SOURCES, checkPackagedScriptModuleImports } from "./package-script-imports.ts";
 import { BUN_LIBRARIES, bunComponentVersion, gzipRelease } from "./bun-components.ts";
 const root = resolve(import.meta.dir, "..");
 const platformTargets: Record<string, string> = {
@@ -49,7 +51,7 @@ const files = ["CHANGELOG.md", "LICENSE", "package.json", "MANIFEST.fleet.tsv", 
 	"scripts/bead_lint.py", "scripts/ac_phase.py", "scripts/acceptance_shape.py", "scripts/br_create_guard_core.py", "scripts/br-create-lint.py", "scripts/br-update-lint.py", "scripts/box-lint.ts", "scripts/inreview-file-check.py",
 	"scripts/tern-docs-census.py", "scripts/tern-script-routes.json",
 	"docs/tern-integration.md", "docs/tern-verb-map.md", "docs/tern-coverage.tsv",
-	"scripts/context-inventory.ts", "scripts/doctor.sh", "scripts/regex-budget.ts", "scripts/regex-budget-ladder.ts", "scripts/e2e-live.sh", "scripts/install-extensions.sh", "scripts/install.sh",
+	"scripts/context-inventory.ts", "scripts/doctor.sh", "scripts/regex-budget.ts", ...PACKAGED_RUNTIME_SOURCES, "scripts/regex-budget-ladder.ts", "scripts/e2e-live.sh", "scripts/install-extensions.sh", "scripts/install.sh",
 	"scripts/install-commit-msg-bead.sh", "scripts/install-pre-push-gate.sh", "scripts/install-pre-commit-storage-root-gate.sh", ...RELEASE_SERVICE_ASSETS, "scripts/pre-push-gate.sh", "scripts/regexploit-gate.py", "scripts/release-verdict-start.py", "scripts/kit-commit.sh", "scripts/kit-commit.py",
 	"scripts/release-verdict.sh",
 	"scripts/check-portable-paths.sh", "scripts/portable_paths_check.py", "scripts/portable-paths-baseline.json",
@@ -240,7 +242,6 @@ export function packageSecretOutputGuard(source: Buffer): Buffer {
 	if (text.split(from).length !== 2) fail(`PACKAGE_IMPORT_MISMATCH: ${file}: expected exactly one ${from}`);
 	return Buffer.from(text.replace(from, '"../scripts/secret-output-policy.v1.json"'));
 }
-
 /**
  * Packaged sources that live beside their consumer under a different path than in
  * the checkout: runtime replay data ships under scripts/, independently of SDK judging sources.
@@ -317,7 +318,6 @@ export function closeOverInstallerReferences(names: string[], readSource: (name:
 		}
 	}
 }
-
 function safeSource(name: string): Buffer {
 	const source = join(root, name);
 	const stat = lstatSync(source);
@@ -461,7 +461,6 @@ export async function checkPackagedScriptDependencies(stagedRoot: string): Promi
 	}
 	return failures;
 }
-
 /** Never publish a standalone installer whose generated runner predates canonical source. */
 export async function checkInstallerBootstrap(sourceRoot: string): Promise<void> {
 	const checked = await runBounded(["python3", "-I", "installer/embed-bootstrap.py", "--check"],
@@ -470,7 +469,6 @@ export async function checkInstallerBootstrap(sourceRoot: string): Promise<void>
 		fail(`INSTALLER_BOOTSTRAP_STALE_OR_UNAVAILABLE (${checked.rc}): ${new TextDecoder().decode(checked.stdout)} ${new TextDecoder().decode(checked.stderr)}`);
 	}
 }
-
 async function run(): Promise<void> {
 	const { version, key, out, signKey } = argumentsOf(process.argv.slice(2));
 	try {
@@ -563,6 +561,8 @@ async function run(): Promise<void> {
 		if (loadFailures.length > 0) fail(`EXTENSION_LOAD_FAILED: ${loadFailures.map(failure => `${failure.file} (${failure.error})`).join("; ")}`);
 		const scriptFailures = await checkPackagedScriptDependencies(loadStage);
 		if (scriptFailures.length > 0) fail(`EXTENSION_SCRIPT_DEPENDENCY_FAILED: ${scriptFailures.map(failure => `${failure.file} (${failure.error})`).join("; ")}`);
+		const moduleFailures = checkPackagedScriptModuleImports(loadStage);
+		if (moduleFailures.length > 0) fail(`SCRIPT_MODULE_IMPORT_FAILED: ${moduleFailures.map(failure => `${failure.file} (${failure.error})`).join("; ")}`);
 		const installerFailures = checkShippedInstallerReferences(loadStage, content.keys());
 		if (installerFailures.length > 0) fail(`INSTALLER_REFERENCE_UNSHIPPED: ${installerFailures.map(failure => `${failure.file} (${failure.error})`).join("; ")}`);
 		// Reobserve after compilation and resource reads. This detects an observed

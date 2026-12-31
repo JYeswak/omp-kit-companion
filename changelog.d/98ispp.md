@@ -1,0 +1,1 @@
+- The release archive now ships `src/regex-budget-classifier.ts` beside the scripts, so the installed `regex-budget` stage resolves the classifier import instead of stopping with `REGEX_BUDGET_REPORT_MISSING`; an archive that omits the classifier is refused before sealing.

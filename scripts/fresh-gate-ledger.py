@@ -216,7 +216,7 @@ entry = {"version": 2, "ts": datetime.now(timezone.utc).isoformat(),
          # CI-CONTRACT: a count, never the path list. The refusal's own stdout is asserted not to
          # name a file the push did not offend against (fresh-gate-dispatch CIGATE1 deletion-mixed,
          # red on main for 14 commits), and the paths stay recoverable from commit..base.
-         "selection": {"changed_code": len(changed_code), "gap": bool(changed_code) and selected_files == 0},
+         "selection": {"changed_code": len(changed_code), "gap": bool(changed_code) and selected_files == 0 and os.environ.get("SELECTION_SKIPPED") != "1"},
          "rig": {"runners": sorted({row["runner"] for row in rows}), "judge_scope": "focused" if os.environ["JUDGE_ID"] else "standalone-fixture"},
          "judge": {"sha256": os.environ["JUDGE_ID"] or hashlib.sha256(Path(os.environ["JUDGE"]).read_bytes()).hexdigest(),
                    "scope": "focused" if os.environ["JUDGE_ID"] else "standalone-fixture"},

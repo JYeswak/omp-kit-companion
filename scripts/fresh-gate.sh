@@ -1562,7 +1562,7 @@ record_run() {
 	[ "${gate_defer_record:-0}" != 1 ] || return 0
 	METRICS="${metric_rows:-}" DECLARED="${metric_declared:-}" START_MS="${gate_started_ms:-${metric_started_ms:-0}}" LOAD_START="${gate_load_start:-${metric_load_start:-null}}" \
 	WORKER_COUNT="${workers:-0}" LEDGER="${FRESH_GATE_LEDGER:-}" RUN_COMMIT="$COMMIT" RUN_BASE="${BASE:-}" \
-	RUN_CHANGED="$CHANGED" RUN_TESTS="$1" RUN_FILES="$2" RUN_RC="$3" JUDGE="$SCRIPT_DIR/fresh-gate.sh" JUDGE_ID="${gate_judge_id:-}" GATE_PHASES="$WORK/gate-phases.jsonl" WORKDIR="$WORK" \
+	RUN_CHANGED="$CHANGED" RUN_TESTS="$1" RUN_FILES="$2" RUN_RC="$3" SELECTION_SKIPPED="${selection_skipped:-0}" JUDGE="$SCRIPT_DIR/fresh-gate.sh" JUDGE_ID="${gate_judge_id:-}" GATE_PHASES="$WORK/gate-phases.jsonl" WORKDIR="$WORK" \
 	BASE_RED_NAMES="${gate_base_red_named:-}" BASE_UNKNOWN_NAMES="${gate_base_red_unknown:-}" \
 	FULL_SUITE_TREE_FILE="$WORK/full-suite-tree" python3 "$SCRIPT_DIR/fresh-gate-ledger.py"
 }
@@ -2397,7 +2397,7 @@ run_gate() {
 	gate_load_start=$(python3 -c 'import os,json; print(json.dumps(os.getloadavg()))')
 	gate_judge_id=$(python3 "$SCRIPT_DIR/suite-metrics.py" identity --root "$SCRIPT_DIR/.." --scope focused) || return 1
 	gate_defer_record=1
-	last_record_tests=0; last_record_files=0
+	last_record_tests=0; last_record_files=0; selection_skipped=0
 	# SAVEFIRST1 (ompkit-774u.16): everything under the gate — including ladders nested
 	# inside `test --full` — admits on physical bytes. sanitizedEnv carries this into the
 	# isolated fixture; ladder.sh applies it to its heavy calls. Standalone runs leave it
@@ -2408,7 +2408,7 @@ run_gate() {
 	gate_rc=0
 	for phase in manifest:gate_manifest file-budget-policy:gate_file_budget_policy cli-compile:gate_cli_compile cli-boot:gate_cli_boot \
 		harness-gate:gate_harness notes:gate_notes readme:gate_readme staged:gate_staged focused:gate_focused; do
-		case "${phase%%:*}:$FAST_ONLY" in harness-gate:1|focused:1) echo "SKIP ${phase%%:*}: fast-only mode leaves test tiers to CI"; continue;; esac; if ! phase_needed "${phase%%:*}"; then
+		case "${phase%%:*}:$FAST_ONLY" in harness-gate:1|focused:1) echo "SKIP ${phase%%:*}: fast-only mode leaves test tiers to CI"; if [ "${phase%%:*}" = focused ]; then selection_skipped=1; fi; continue;; esac; if ! phase_needed "${phase%%:*}"; then
 			echo "SKIP ${phase%%:*}: no changed input paths"
 			continue
 		fi
