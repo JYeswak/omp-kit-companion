@@ -459,8 +459,7 @@ class RollingReleaseTest(unittest.TestCase):
                      "repository": {"full_name": REPOSITORY}, "status": "completed", "conclusion": "failure",
                      "display_title": f"Promote run {RUN_ID}", "run_started_at": "2026-01-01T00:00:00Z",
                      "updated_at": "2026-01-01T00:02:00Z"}
-        qualified = dict(candidate_run(), id=int(RUN_ID), run_attempt=1, status="completed", conclusion="success",
-                         display_title=release_reuse.release_title("qualify", version, source, train))
+        qualified = dict(candidate_run(), id=int(RUN_ID), run_attempt=1, status="completed", conclusion="success", display_title=release_reuse.release_title("qualify", version, source, train))
         destination = f"github.com:{REPOSITORY}.git"
         receipt = {"schema_version": 1, "repository": REPOSITORY, "publisher_id": "90", "publisher_attempt": "1",
                    "selection": selection, "destination": destination, "push_status": 0,
@@ -571,8 +570,7 @@ class RollingReleaseTest(unittest.TestCase):
     def test_devid_signer_dispatches_tag_ref_signing_exactly_once_behind_a_crash_receipt(self) -> None:
         selection = selected_owner()
         source, version, train = selection["source_sha"], selection["version"], selection["train_run_id"]
-        qualified = dict(candidate_run(), id=int(RUN_ID), run_attempt=1, status="completed", conclusion="success",
-                         display_title=release_reuse.release_title("qualify", version, source, train))
+        qualified = dict(candidate_run(), id=int(RUN_ID), run_attempt=1, status="completed", conclusion="success", display_title=release_reuse.release_title("qualify", version, source, train))
         sign = dict(candidate_run(), id=777, head_sha=source, head_branch=f"v{version}", status="in_progress", conclusion=None,
                     display_title=release_reuse.release_title("sign", version, source, train), run_started_at="2026-01-01T00:00:00Z")
         darwin = "d" * 64
@@ -720,8 +718,7 @@ class RollingReleaseTest(unittest.TestCase):
         proof["version"] = BASE_VERSION
         index["version"] = BASE_VERSION
         index["source_tag"] = "v" + BASE_VERSION
-        run = dict(candidate_run(), head_sha="f" * 40,
-                   display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))
+        run = dict(candidate_run(), head_sha="f" * 40, display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))
         artifacts = candidate_artifacts("f" * 40)
         artifacts["artifacts"].append({"id": 999, "name": "release-selection-attempt-1", "expired": False,
                                       "created_at": "2026-10-17T01:05:00Z",
@@ -832,10 +829,8 @@ class RollingReleaseTest(unittest.TestCase):
                             release_reuse.main(args)
 
     def test_tag_ref_signing_cannot_claim_main_execution_identity(self) -> None:
-        run = dict(candidate_run(), head_branch="v" + BASE_VERSION,
-                   display_title=release_reuse.release_title("sign", BASE_VERSION, SOURCE_SHA, "810"))
-        self.assertTrue(release_reuse.final_run_matches(run, repository=REPOSITORY, source_sha=SOURCE_SHA,
-                                                       version=BASE_VERSION, train_id="810", phase="sign"))
+        run = dict(candidate_run(), head_branch="v" + BASE_VERSION, display_title=release_reuse.release_title("sign", BASE_VERSION, SOURCE_SHA, "810"))
+        self.assertTrue(release_reuse.final_run_matches(run, repository=REPOSITORY, source_sha=SOURCE_SHA, version=BASE_VERSION, train_id="810", phase="sign"))
         for changed in (dict(run, head_branch="main"), dict(run, head_sha="f" * 40),
                         dict(run, display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))):
             self.assertFalse(release_reuse.final_run_matches(changed, repository=REPOSITORY, source_sha=SOURCE_SHA,
@@ -847,16 +842,13 @@ class RollingReleaseTest(unittest.TestCase):
         # with a failure (or cancelled) conclusion, or a non-completed status,
         # is refused for both the qualify and sign phases.
         for phase, branch in (("qualify", "main"), ("sign", "v" + BASE_VERSION)):
-            run = dict(candidate_run(), head_branch=branch,
-                       display_title=release_reuse.release_title(phase, BASE_VERSION, SOURCE_SHA, "810"))
-            self.assertTrue(release_reuse.final_run_matches(run, repository=REPOSITORY, source_sha=SOURCE_SHA,
-                                                            version=BASE_VERSION, train_id="810", phase=phase))
+            run = dict(candidate_run(), head_branch=branch, display_title=release_reuse.release_title(phase, BASE_VERSION, SOURCE_SHA, "810"))
+            self.assertTrue(release_reuse.final_run_matches(run, repository=REPOSITORY, source_sha=SOURCE_SHA, version=BASE_VERSION, train_id="810", phase=phase))
             for changed in (dict(run, conclusion="failure"), dict(run, conclusion="cancelled"),
                             dict(run, conclusion="timed_out"), dict(run, status="in_progress"),
                             dict(run, status="in_progress", conclusion="success")):
                 with self.subTest(phase=phase, changed={k: changed[k] for k in ("status", "conclusion")}):
-                    self.assertFalse(release_reuse.final_run_matches(changed, repository=REPOSITORY,
-                                                                     source_sha=SOURCE_SHA, version=BASE_VERSION,
+                    self.assertFalse(release_reuse.final_run_matches(changed, repository=REPOSITORY, source_sha=SOURCE_SHA, version=BASE_VERSION,
                                                                      train_id="810", phase=phase))
 
     def test_signed_final_requires_actual_installer_and_upgrade_receipts(self) -> None:
@@ -898,10 +890,8 @@ class RollingReleaseTest(unittest.TestCase):
             path = Path(directory) / "plan.json"
             path.write_text(json.dumps(plan))
             # The signer appears on the next poll, i.e. inside the publisher-delivery grace window this test is about.
-            qualified = dict(candidate_run("f" * 40), updated_at="2999-01-01T00:00:00Z",
-                             display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))
-            signed = dict(candidate_run(), id=67890, head_branch=f"v{BASE_VERSION}",
-                          display_title=release_reuse.release_title("sign", BASE_VERSION, SOURCE_SHA, "810"))
+            qualified = dict(candidate_run("f" * 40), updated_at="2999-01-01T00:00:00Z", display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))
+            signed = dict(candidate_run(), id=67890, head_branch=f"v{BASE_VERSION}", display_title=release_reuse.release_title("sign", BASE_VERSION, SOURCE_SHA, "810"))
             calls = {"cycle": 0, "publisher": 0}
             def rows(repository, workflow, event="workflow_dispatch", **kwargs):
                 if workflow == "release.yml":
@@ -914,8 +904,7 @@ class RollingReleaseTest(unittest.TestCase):
                     return qualified if calls["qualifier"] >= 2 else dict(qualified, status="in_progress", conclusion=None)
                 if endpoint == "actions/runs/9001":
                     calls["publisher"] += 1
-                    return dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW,
-                                status="in_progress" if calls["publisher"] == 1 else "completed",
+                    return dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW, status="in_progress" if calls["publisher"] == 1 else "completed",
                                 conclusion=None if calls["publisher"] == 1 else "cancelled")
                 if endpoint == "actions/runs/9001/attempts/1/jobs?per_page=100":
                     check = {"run_id": 9001, "status": "completed", "conclusion": "success"}
@@ -950,8 +939,7 @@ class RollingReleaseTest(unittest.TestCase):
                     "qualification_run_id": RUN_ID, "rehearsal": "false", "publisher_floor": 0, "recovery_ids": []}
             path = Path(directory) / "plan.json"
             path.write_text(json.dumps(plan))
-            qualified = dict(candidate_run("f" * 40), display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"),
-                             **(qualified_overrides or {}))
+            qualified = dict(candidate_run("f" * 40), display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"), **(qualified_overrides or {}))
             def rows(repository, workflow, event="workflow_dispatch", **kwargs):
                 if workflow == "release.yml":
                     return list(sign_rows or [])
@@ -1016,11 +1004,8 @@ class RollingReleaseTest(unittest.TestCase):
             "failed qualification": dict(qualified_overrides={"conclusion": "failure"}),
             "delivery still inside its grace": dict(qualified_overrides={"updated_at": "2999-01-01T00:00:00Z"}),
             "completion time unknown": dict(qualified_overrides={"updated_at": None}),
-            "natural workflow_run delivery exists": dict(publisher_rows=[
-                dict(candidate_run(), id=9100, display_title=f"Publish {title}", status="in_progress", conclusion=None)]),
-            "manual publisher already running": dict(publisher_rows=[
-                dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW,
-                     display_title=f"Promote run {RUN_ID}", status="in_progress", conclusion=None)]),
+            "natural workflow_run delivery exists": dict(publisher_rows=[dict(candidate_run(), id=9100, display_title=f"Publish {title}", status="in_progress", conclusion=None)]),
+            "manual publisher already running": dict(publisher_rows=[self._publisher(id=9001, status="in_progress", conclusion=None)]),
             "signing already requested": dict(sign_rows=[sign]),
         }
         for name, options in cases.items():
@@ -1760,8 +1745,7 @@ class RollingReleaseTest(unittest.TestCase):
     def test_ready_signed_cut_recovers_without_waiting_for_an_unrelated_rehearsal(self) -> None:
         def rows(source):
             return self._prior_cut(sign={"conclusion": "success"}, source=source) + [
-                dict(candidate_run(), id=99999, status="in_progress", conclusion=None,
-                     display_title="rehearse 0.0.1 " + SOURCE_SHA + " train-99999")]
+                dict(candidate_run(), id=99999, status="in_progress", conclusion=None, display_title="rehearse 0.0.1 " + SOURCE_SHA + " train-99999")]
         plan, error, _, dispatch = self._drive_prior_cut(rows, state="executed")
         self.assertIsNone(error)
         assert plan is not None
@@ -1771,8 +1755,7 @@ class RollingReleaseTest(unittest.TestCase):
 
     def test_new_allocation_waits_for_native_idle_then_refreshes_reserved_versions(self) -> None:
         with self.published_floor_case(with_remote=True) as (args, root, source, dispatch):
-            active = dict(candidate_run(), status="in_progress", conclusion=None,
-                          display_title="rehearse 0.0.1 " + SOURCE_SHA + " train-99999")
+            active = dict(candidate_run(), status="in_progress", conclusion=None, display_title="rehearse 0.0.1 " + SOURCE_SHA + " train-99999")
             state = {"idle": False}
             waited = []
             original_command = release_reuse._command
@@ -1795,8 +1778,7 @@ class RollingReleaseTest(unittest.TestCase):
 
     def test_native_work_racing_an_idle_observation_cannot_allocate_or_wait_forever(self) -> None:
         with self.published_floor_case(with_remote=True) as (args, root, _, dispatch):
-            active = dict(candidate_run(), status="in_progress", conclusion=None,
-                          display_title="rehearse 0.0.1 " + SOURCE_SHA + " train-99999")
+            active = dict(candidate_run(), status="in_progress", conclusion=None, display_title="rehearse 0.0.1 " + SOURCE_SHA + " train-99999")
             waited = []
             original_command = release_reuse._command
             def command(argv, **kwargs):
@@ -1869,36 +1851,57 @@ class RollingReleaseTest(unittest.TestCase):
             plan = json.loads((root / "plan.json").read_text()) if (root / "plan.json").exists() else None
             return plan, error, source, dispatch
 
-    def test_recovery_tracks_an_existing_publisher_without_duplicate_dispatch(self) -> None:
+    def _publisher(self, event="workflow_dispatch", *, status="completed", conclusion="success", title=None, id=9002):
         qualification = self._prior_cut()[0]
+        title = title or (f"Promote run {RUN_ID}" if event == "workflow_dispatch" else f"Publish {qualification['display_title']}")
+        return dict(candidate_run(), id=id, path=release_reuse.OWNER_WORKFLOW, event=event, display_title=title, status=status, conclusion=conclusion)
+
+    def _drive_publisher(self, publisher, rows_for=None, **kwargs):
+        return self._drive_prior_cut(rows_for or (lambda _s: self._prior_cut()), publisher_rows=[publisher], **kwargs)
+
+    def test_recovery_tracks_an_existing_publisher_without_duplicate_dispatch(self) -> None:
         for event in ("workflow_dispatch", "workflow_run"):
             for status in ("queued", "in_progress", "waiting", "completed"):
                 with self.subTest(event=event, status=status):
-                    title = (f"Promote run {RUN_ID}" if event == "workflow_dispatch"
-                             else f"Publish {qualification['display_title']}")
-                    publisher = dict(candidate_run(), id=9002, path=release_reuse.OWNER_WORKFLOW,
-                                     event=event, display_title=title, status=status,
-                                     conclusion="success" if status == "completed" else None)
-                    plan, error, _, dispatch = self._drive_prior_cut(
-                        lambda source: self._prior_cut(), publisher_rows=[publisher])
+                    conclusion = "success" if status == "completed" else None
+                    plan, error, _, dispatch = self._drive_publisher(self._publisher(event, status=status, conclusion=conclusion))
                     self.assertIsNone(error)
-                    self.assertEqual(plan["kind"], "resume")
-                    self.assertEqual(plan["publisher_runs"], {"9002": "qualify"})
-                    self.assertEqual(plan["recovery_ids"], [RUN_ID])
+                    self.assertEqual((plan["kind"], plan["publisher_runs"], plan["recovery_ids"]), ("resume", {"9002": "qualify"}, [RUN_ID]))
                     dispatch.assert_not_called()
 
-    def test_failed_or_unrelated_publisher_does_not_discharge_recovery(self) -> None:
-        for change in ({"status": "completed", "conclusion": "failure"},
-                       {"display_title": "Promote run 999999", "status": "in_progress", "conclusion": None}):
-            with self.subTest(change=change):
-                publisher = dict(candidate_run(), id=9002, path=release_reuse.OWNER_WORKFLOW,
-                                 display_title=f"Promote run {RUN_ID}")
-                publisher.update(change)
-                plan, error, _, dispatch = self._drive_prior_cut(
-                    lambda source: self._prior_cut(), publisher_rows=[publisher])
+    def test_failed_publisher_retains_the_pending_source_and_never_redispatches(self) -> None:
+        for event in ("workflow_dispatch", "workflow_run"):
+            for conclusion in ("failure", "cancelled", "timed_out"):
+                with self.subTest(event=event, conclusion=conclusion):
+                    plan, error, source, dispatch = self._drive_publisher(self._publisher(event, conclusion=conclusion))
+                    self.assertIsNone(error)
+                    self.assertEqual((plan["kind"], plan["source_sha"], plan["version"]), ("allocate", source, "0.2.21"))
+                    self.assertNotEqual(plan["source_sha"], SOURCE_SHA)
+                    self.assertIn(f"RETAINED=publisher-failed source_sha={SOURCE_SHA} version={BASE_VERSION} publisher_run_id=9002 attempt=1 conclusion={conclusion}", self.drive_output)
+                    dispatch.assert_not_called()
+
+    def test_failed_publisher_never_reallocates_the_same_pending_source(self) -> None:
+        plan, error, _, dispatch = self._drive_publisher(self._publisher(conclusion="failure"), lambda source: self._prior_cut(source=source), source_bound=True, owns=True)
+        self.assertIsNone(error)
+        self.assertEqual(plan, {"kind": "skip"})
+        self.assertIn("REASON=selected-source-signing-unrepairable", self.drive_output)
+        self.assertIn("RETAINED=publisher-failed", self.drive_output)
+        dispatch.assert_not_called()
+
+    def test_successful_or_skipped_publisher_does_not_retain_a_green_candidate(self) -> None:
+        for conclusion in ("success", "skipped"):
+            with self.subTest(conclusion=conclusion):
+                plan, error, _, dispatch = self._drive_publisher(self._publisher(conclusion=conclusion))
                 self.assertIsNone(error)
-                self.assertEqual(plan["publisher_runs"], {"9001": "qualify"})
-                dispatch.assert_called_once()
+                self.assertEqual((plan["kind"], plan["publisher_runs"]), ("resume", {"9002": "qualify"}))
+                self.assertNotIn("RETAINED=publisher-failed", self.drive_output)
+                dispatch.assert_not_called()
+
+    def test_unrelated_publisher_does_not_discharge_recovery(self) -> None:
+        plan, error, _, dispatch = self._drive_publisher(self._publisher(status="in_progress", conclusion=None, title="Promote run 999999"))
+        self.assertIsNone(error)
+        self.assertEqual(plan["publisher_runs"], {"9001": "qualify"})
+        dispatch.assert_called_once()
 
     def test_matching_publisher_with_unknown_or_foreign_identity_refuses_new_effects(self) -> None:
         for change in ({"path": ".github/workflows/foreign.yml"},
@@ -1907,10 +1910,10 @@ class RollingReleaseTest(unittest.TestCase):
                        {"head_sha": "unknown"},
                        {"id": True},
                        {"run_attempt": 0},
-                       {"status": "unknown"}):
+                       {"status": "unknown"},
+                       {"status": "completed", "conclusion": "unknown"}):
             with self.subTest(change=change):
-                publisher = dict(candidate_run(), id=9002, path=release_reuse.OWNER_WORKFLOW,
-                                 display_title=f"Promote run {RUN_ID}", status="in_progress", conclusion=None)
+                publisher = self._publisher(status="in_progress", conclusion=None)
                 publisher.update(change)
                 plan, error, _, dispatch = self._drive_prior_cut(
                     lambda source: self._prior_cut(), publisher_rows=[publisher])
@@ -2160,8 +2163,7 @@ class RollingReleaseTest(unittest.TestCase):
 
     def test_unpublished_high_tag_cannot_hide_authenticated_inflight_candidate(self) -> None:
         with self.published_floor_case(unpublished_tag="v0.2.47") as (args, root, _, dispatch):
-            pending = dict(candidate_run(), status="in_progress", conclusion=None,
-                           display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))
+            pending = dict(candidate_run(), status="in_progress", conclusion=None, display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))
             with patch.object(release_reuse, "_run_rows", return_value=[pending]), \
                  patch.object(release_reuse, "_find_owner_for_qualification", return_value=owner_fixture()):
                 self.assertEqual(release_reuse._drive(args), 0)
@@ -2175,8 +2177,7 @@ class RollingReleaseTest(unittest.TestCase):
         for status in ("queued", "in_progress", "waiting", None):
             with self.subTest(status=status), \
                  self.published_floor_case(unpublished_tag="v0.2.22") as (args, root, _, dispatch):
-                active = dict(candidate_run(), status=status, conclusion=None,
-                              display_title="Unrecognized active release")
+                active = dict(candidate_run(), status=status, conclusion=None, display_title="Unrecognized active release")
                 with patch.object(release_reuse, "_run_rows", return_value=[active]):
                     with self.assertRaises(ValueError):
                         release_reuse._drive(args)
@@ -2401,8 +2402,7 @@ class PublishedAssetsTest(unittest.TestCase):
             (root / "notes.md").write_bytes(owner_notes)
             (root / "binding.json").write_text(json.dumps(selected_owner()))
             qualified = dict(candidate_run("f" * 40), display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"))
-            producer = dict(candidate_run(), id=67890, head_branch=f"v{BASE_VERSION}",
-                            display_title=release_reuse.release_title("sign", BASE_VERSION, SOURCE_SHA, "810"))
+            producer = dict(candidate_run(), id=67890, head_branch=f"v{BASE_VERSION}", display_title=release_reuse.release_title("sign", BASE_VERSION, SOURCE_SHA, "810"))
             (root / "producer.json").write_text(json.dumps(producer))
             remote = {name: {"id": 1000 + number, "name": name, "bytes": content}
                       for number, (name, content) in enumerate(files.items()) if not only_index or name == "release-index.json"}

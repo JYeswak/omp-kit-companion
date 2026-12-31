@@ -863,11 +863,8 @@ def _existing_publisher_id(repository: str, rows: list[dict[str, Any]], candidat
                 or row.get("status") not in ("queued", "in_progress", "waiting", "pending", "requested", "completed")):
             raise ValueError("matching native publisher has unknown or foreign identity")
         if row["status"] == "completed":
-            if row.get("conclusion") not in ("success", "failure", "cancelled", "timed_out", "skipped",
-                                              "neutral", "action_required", "stale"):
+            if row.get("conclusion") not in ("success", "failure", "cancelled", "timed_out", "skipped", "neutral", "action_required", "stale"):
                 raise ValueError("matching native publisher has unknown terminal outcome")
-            if row["conclusion"] != "success":
-                continue
         if selected is None or _attempt_order(row) > _attempt_order(selected):
             selected = row
     return str(selected["id"]) if selected is not None else None
@@ -911,6 +908,10 @@ def _sign_authority_state(repository: str, sign_run: dict[str, Any]) -> str:
 
 TERMINAL_SIGNING_FAILURES = ("failure", "timed_out")
 
+def _latest_sign(rows: list[dict[str, Any]], allocation: dict[str, Any]) -> dict[str, Any] | None:
+    signs = [row for row in rows if row.get("display_title") == release_title("sign", allocation["version"], allocation["source_sha"], allocation["train_run_id"])]
+    return max(signs, key=_attempt_order) if signs else None
+
 def _signing_terminal_outcome(repository: str, rows: list[dict[str, Any]], allocation: dict[str, Any]) -> dict[str, Any] | None:
     """The positively established terminal outcome of an owner-authorized cut's canonical tag-ref signing run, if any.
     Returns {"outcome": "skipped-dag"|"failed", "run_id", "run_attempt"} or None. The identity comes from the immutable
@@ -921,10 +922,9 @@ def _signing_terminal_outcome(repository: str, rows: list[dict[str, Any]], alloc
     repaired for the same source and version; the caller retains the cut as evidence and never re-signs it. In-flight,
     cancelled, fully executed, non-canonical and unknown/transient runs return None and keep their existing path."""
     version, sha, train_id = allocation["version"], allocation["source_sha"], allocation["train_run_id"]
-    signs = [row for row in rows if row.get("display_title") == release_title("sign", version, sha, train_id)]
-    if not signs:
+    latest = _latest_sign(rows, allocation)
+    if latest is None:
         return None
-    latest = max(signs, key=_attempt_order)
     run = _api(repository, f"actions/runs/{latest['id']}")
     identity = dict(repository=repository, source_sha=sha, version=version, train_id=train_id, phase="sign")
     if final_run_matches(run, **identity):
@@ -1231,8 +1231,7 @@ def _drive(args: argparse.Namespace) -> int:
             targets = {f"Promote run {row['id']}" for row in signed}
             targets.add(f"Publish {release_title('sign', prior_version, prior_sha, prior_train[6:])}")
             completed = _run_rows(repository, "release-train.yml", "workflow_dispatch") + _run_rows(repository, "release-train.yml", "workflow_run")
-            if not any(row.get("display_title") in targets and row.get("status") == "completed"
-                       and row.get("conclusion") == "success" for row in completed):
+            if not any(row.get("display_title") in targets and row.get("status") == "completed" and row.get("conclusion") == "success" for row in completed):
                 try:
                     _find_owner_for_qualification(repository, prior_train[6:], str(unfinished["id"]))
                 except UnboundQualification:
@@ -1270,15 +1269,21 @@ def _drive(args: argparse.Namespace) -> int:
             continue
         if pending.get("status") == "completed" and pending.get("conclusion") == "success":
             allocation, canonical, owner_notes = authority
-            selection = dict(allocation, qualification_run_id=canonical.get("qualification_run_id"),
-                             allocation_artifact_id=canonical.get("allocation_artifact_id"),
-                             allocation_sha256=canonical.get("allocation_sha256"), qualification_attempt=pending.get("run_attempt"))
-            terminal = (_signing_terminal_outcome(repository, rows, allocation)
-                        if owner_allocation_matches(allocation, canonical, selection, owner_notes, qualification_id=str(pending["id"]),
-                                                    qualification_attempt=int(pending.get("run_attempt", 0))) else None)
+            selection = dict(allocation, qualification_run_id=canonical.get("qualification_run_id"), allocation_artifact_id=canonical.get("allocation_artifact_id"), allocation_sha256=canonical.get("allocation_sha256"), qualification_attempt=pending.get("run_attempt"))
+            owned = owner_allocation_matches(allocation, canonical, selection, owner_notes, qualification_id=str(pending["id"]), qualification_attempt=int(pending.get("run_attempt", 0)))
+            terminal = _signing_terminal_outcome(repository, rows, allocation) if owned else None
+            retained = None
             if terminal is not None:
-                print(f"RETAINED=signing-{terminal['outcome']} source_sha={allocation['source_sha']} version={allocation['version']} "
-                      f"sign_run_id={terminal['run_id']} attempt={terminal['run_attempt']}")
+                retained = f"RETAINED=signing-{terminal['outcome']} source_sha={allocation['source_sha']} version={allocation['version']} sign_run_id={terminal['run_id']} attempt={terminal['run_attempt']}"
+            elif owned:
+                target = _latest_sign(rows, allocation) or pending
+                publishers = _run_rows(repository, "release-train.yml", "workflow_run") + _run_rows(repository, "release-train.yml", "workflow_dispatch")
+                publisher_id = _existing_publisher_id(repository, publishers, target)
+                publisher = next((row for row in publishers if str(row.get("id")) == publisher_id), None)
+                if publisher is not None and publisher.get("status") == "completed" and publisher.get("conclusion") not in ("success", "skipped"):
+                    retained = f"RETAINED=publisher-failed source_sha={allocation['source_sha']} version={allocation['version']} publisher_run_id={publisher['id']} attempt={publisher['run_attempt']} conclusion={publisher['conclusion']}"
+            if retained is not None:
+                print(retained)
                 unsignable_shas.add(allocation["source_sha"])
                 remaining = [row for row in remaining if row["id"] != pending["id"]]
                 authority = None
@@ -1291,23 +1296,18 @@ def _drive(args: argparse.Namespace) -> int:
         if authority is None:
             raise ValueError("pending qualification has no native owner authority")
         allocation, canonical, owner_notes = authority
-        selection = dict(allocation, qualification_run_id=canonical.get("qualification_run_id"),
-                         allocation_artifact_id=canonical.get("allocation_artifact_id"), allocation_sha256=canonical.get("allocation_sha256"),
-                         qualification_attempt=pending.get("run_attempt"))
-        if not owner_allocation_matches(allocation, canonical, selection, owner_notes,
-                                         qualification_id=str(pending["id"]), qualification_attempt=int(pending.get("run_attempt", 0))):
+        selection = dict(allocation, qualification_run_id=canonical.get("qualification_run_id"), allocation_artifact_id=canonical.get("allocation_artifact_id"), allocation_sha256=canonical.get("allocation_sha256"), qualification_attempt=pending.get("run_attempt"))
+        if not owner_allocation_matches(allocation, canonical, selection, owner_notes, qualification_id=str(pending["id"]), qualification_attempt=int(pending.get("run_attempt", 0))):
             raise ValueError("pending candidate does not own its claimed allocation")
         version, sha, train_id = allocation["version"], allocation["source_sha"], allocation["train_run_id"]
         if args.rehearsal == "true":
             raise ValueError("an unfinished production candidate must finish before a rehearsal")
         if pending["status"] == "completed":
-            signs = [row for row in rows if row.get("display_title") == release_title("sign", version, sha, train_id)]
-            latest_sign = max(signs, key=_attempt_order) if signs else None
+            latest_sign = _latest_sign(rows, allocation)
             if latest_sign and latest_sign.get("status") == "completed" and latest_sign.get("conclusion") != "success":
                 raise ValueError(f"tag-ref signing {latest_sign['id']} failed; diagnose the post-certification issue, never recertify")
             if not latest_sign or latest_sign.get("status") == "completed":
-                previous = (_run_rows(repository, "release-train.yml", "workflow_run")
-                            + _run_rows(repository, "release-train.yml", "workflow_dispatch"))
+                previous = _run_rows(repository, "release-train.yml", "workflow_run") + _run_rows(repository, "release-train.yml", "workflow_dispatch")
                 publisher_floor = max((int(row["id"]) for row in previous), default=0)
                 target = latest_sign or pending
                 recovery_ids.add(str(target["id"]))

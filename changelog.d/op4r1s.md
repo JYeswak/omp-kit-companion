@@ -1,0 +1,1 @@
+- A failed release-train publisher is now retained as evidence instead of being skipped, so the train never dispatches a second publisher for the same stale candidate and can move to a fresh qualified source. (`ompkit-op4r1s`)
