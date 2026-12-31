@@ -3,3 +3,4 @@
 - Public land guide documents the tested GitHub PR route, the plain-git second-agent approval/verify route, recovery, and optional `ovnfs` use.
 - `omp-kit help commit` now prints the commit workflow and message/verification-level rules; public docs document `project add` prerequisites and standalone behavior, published-release `update --plan`/`--apply` with explicit consent and the local-triple opt-out, and a `SHA256SUMS` verification step.
 - The public install guide now uses the release-pinned installer one-liner that resolves the latest tag at run time and passes that explicit tag to `get.sh`.
+- The outsider docs checker now lives in `src/commit-help.ts` and is covered by a discriminating witness test that fails against the parent module.
