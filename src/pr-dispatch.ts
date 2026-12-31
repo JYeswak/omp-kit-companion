@@ -121,7 +121,7 @@ function linkPath(from: string, body: string): { path: string } | { why: string 
 }
 
 /** Every local file a workflow reaches, transitively, depth-bounded, following Git symlinks. */
-function localClosure(repo: string, root: string, revision = "origin/main"): { paths: string[] } | { why: string } {
+function localClosure(repo: string, root: string, revision = "origin/main", label = revision === "origin/main" ? "origin/main" : revision): { paths: string[] } | { why: string } {
 	const seen = new Set<string>();
 	const queue: Array<{ path: string; depth: number }> = [{ path: root, depth: 0 }];
 	/** Follow every Git symlink at `path`, returning the file it finally names. */
@@ -137,7 +137,7 @@ function localClosure(repo: string, root: string, revision = "origin/main"): { p
 		for (;;) {
 			if (treeMode(repo, resolved, revision) !== "120000") break;
 			const body = gitOut(repo, ["show", `${revision}:${resolved}`]);
-			if (body.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
+			if (body.rc !== 0) return { why: `${label} has no readable ${resolved}` };
 			const linked = linkPath(resolved, body.out);
 			if ("why" in linked) return { why: linked.why };
 			if (onPath.has(linked.path)) return { why: `${resolved} links to ${linked.path}, a symlink cycle, so the gate cannot be proven` };
@@ -146,7 +146,7 @@ function localClosure(repo: string, root: string, revision = "origin/main"): { p
 			resolved = linked.path;
 		}
 		const file = gitOut(repo, ["show", `${revision}:${resolved}`]);
-		if (file.rc !== 0) return { why: `origin/main has no readable ${resolved}` };
+		if (file.rc !== 0) return { why: `${label} has no readable ${resolved}` };
 		return { path: resolved, file, links };
 	};
 	while (queue.length > 0) {
@@ -177,7 +177,7 @@ function localClosure(repo: string, root: string, revision = "origin/main"): { p
 					break;
 				}
 			}
-			if (file.rc !== 0) return { why: `${item.path} is a directory with no action.yml or action.yaml on origin/main, so the gate cannot be proven unmodified` };
+			if (file.rc !== 0) return { why: `${item.path} is a directory with no action.yml or action.yaml on ${label}, so the gate cannot be proven unmodified` };
 		}
 		for (const use of usesOf(file.out)) {
 			if (use.kind === "remote") {
@@ -200,6 +200,18 @@ function localClosure(repo: string, root: string, revision = "origin/main"): { p
 
 export type GateRoute = { workflow: string; path: string; kind: "pr" } | { workflow: string; path: string; kind: "dispatch" };
 export type DispatchGate = { kind: "routes"; routes: GateRoute[] } | { kind: "none" } | { kind: "unavailable"; why: string };
+
+/** Whether `workflow` (a `gh pr checks` workflow name) is one of the declared gate workflows. Each
+ * declaration matches its own name with or without the `.yml`/`.yaml` extension and any directory prefix. */
+export function isCiWorkflow(workflow: string, declared: readonly string[]): boolean {
+	const name = workflow.trim().toLowerCase();
+	for (const wanted of declared) {
+		if (name === wanted) return true;
+		if (name === `${wanted}.yml` || name === `${wanted}.yaml`) return true;
+		if (name.endsWith(`/${wanted}.yml`) || name.endsWith(`/${wanted}.yaml`)) return true;
+	}
+	return false;
+}
 
 /** The `.github/workflows/` path on origin/main whose stem or filename is the declared name. */
 export function workflowPath(repo: string, name: string): string | null {
@@ -267,6 +279,25 @@ function listField(value: unknown, key: string): unknown[] | null {
 
 interface RunRow { id: number; path: string; head_sha: string; conclusion: string | null; status: string; head_branch: string | null; run_number: number; created_at: string }
 
+type ClosureDetail = { differsFromMain?: boolean };
+type TreeEntry = { present: false } | { present: true; mode: string; oid: string } | { why: string };
+
+function treeEntry(repo: string, revision: string, path: string): TreeEntry {
+	const listed = gitOut(repo, ["ls-tree", revision, "--", path]);
+	if (listed.rc !== 0) return { why: `cannot read ${path} at ${revision}` };
+	const line = listed.out.split("\n").find((row) => row.trim() !== "") ?? "";
+	if (line === "") return { present: false };
+	const match = /^(\d{6})\s+\S+\s+([0-9a-f]{40,64})\t/.exec(line);
+	if (match?.[1] === undefined || match[2] === undefined) return { why: `cannot parse the tree entry for ${path} at ${revision}` };
+	return { present: true, mode: match[1], oid: match[2] };
+}
+
+function sameEntry(left: TreeEntry, right: TreeEntry): boolean {
+	if ("why" in left || "why" in right) return false;
+	if (!left.present || !right.present) return !left.present && !right.present;
+	return left.mode === right.mode && left.oid === right.oid;
+}
+
 /**
  * Why a workflow path cannot be trusted for `sha`, or null when it can.
  *
@@ -274,10 +305,51 @@ interface RunRow { id: number; path: string; head_sha: string; conclusion: strin
  * `rollupVerdict`, which reads `gh pr checks` and nothing else - so a candidate that empties the very workflow
  * it is judged by still gets that workflow's checks counted, and the module's contract ("the candidate cannot
  * edit its gate") held only on the rarer route. Both routes use this now.
+ *
+ * A pull_request run executes the workflow from the merge of the head into the trusted base, so a branch cut
+ * before main changed its workflow legitimately carries the old bytes and must not be refused over main's own
+ * later edit. Compare the candidate's protected closure against the one merge base, the only range that can say
+ * what this candidate changed, and accept a head identical to that merge base or to current main. Dispatch
+ * routes keep the strict head-to-main comparison.
  */
-export function closureMismatch(repo: string, route: GateRoute, sha: string, allowMissing = false): string | null {
+export function closureMismatch(repo: string, route: GateRoute, sha: string, allowMissing = false, detail?: ClosureDetail): string | null {
 	const closure = localClosure(repo, route.path);
 	if ("why" in closure) return closure.why;
+	if (route.kind === "pr") {
+		const merged = gitOut(repo, ["merge-base", "--all", "origin/main", sha]);
+		const bases = merged.out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+		if (merged.rc !== 0 || bases.length !== 1) return `cannot authenticate one readable merge base of origin/main and ${sha.slice(0, 12)}`;
+		const base = bases[0] as string;
+		const verified = gitOut(repo, ["rev-parse", "--verify", `${base}^{commit}`]);
+		if (!SHA.test(base) || verified.rc !== 0 || verified.out.trim() !== base)
+			return `the merge base ${base.slice(0, 12)} of origin/main and ${sha.slice(0, 12)} is not a readable commit`;
+		const paths = new Set(closure.paths);
+		const baseWorkflow = treeEntry(repo, base, route.path);
+		if ("why" in baseWorkflow) return baseWorkflow.why;
+		if (baseWorkflow.present) {
+			const baseClosure = localClosure(repo, route.path, base, `the merge base ${base.slice(0, 12)}`);
+			if ("why" in baseClosure) return baseClosure.why;
+			for (const path of baseClosure.paths) paths.add(path);
+		}
+		const entries: Array<{ path: string; main: TreeEntry; base: TreeEntry; head: TreeEntry }> = [];
+		for (const path of paths) {
+			const main = treeEntry(repo, "origin/main", path);
+			if ("why" in main) return main.why;
+			const baseEntry = treeEntry(repo, base, path);
+			if ("why" in baseEntry) return baseEntry.why;
+			const head = treeEntry(repo, sha, path);
+			if ("why" in head) return head.why;
+			entries.push({ path, main, base: baseEntry, head });
+		}
+		const headEqualsBase = entries.every((entry) => sameEntry(entry.head, entry.base));
+		const headEqualsMain = entries.every((entry) => sameEntry(entry.head, entry.main));
+		if (!headEqualsBase && !headEqualsMain) {
+			const changed = entries.find((entry) => !sameEntry(entry.head, entry.base) && !sameEntry(entry.head, entry.main)) ?? entries[0];
+			return `${changed?.path ?? route.path} differs between the merge base ${base.slice(0, 12)} and ${sha.slice(0, 12)} and from origin/main, so the run would be judged by the candidate's own copy`;
+		}
+		if (detail !== undefined) detail.differsFromMain = !headEqualsMain;
+		return null;
+	}
 	for (const path of closure.paths) {
 		const trusted = gitOut(repo, ["rev-parse", `origin/main:${path}`]).out.trim();
 		const candidate = gitOut(repo, ["rev-parse", `${sha}:${path}`]);
