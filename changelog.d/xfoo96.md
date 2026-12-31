@@ -1,0 +1,1 @@
+- One PR poller now fetches all open PRs and workflow runs in one GraphQL request and wakes the author when CI ends, the reviewer when the PR is ready, and the lander when approval and CI are both present; wakes are deduped per PR, head and event. `omp-kit next` reads the poller's waiting review state instead of calling GitHub per seat.

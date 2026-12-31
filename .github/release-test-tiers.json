@@ -894,6 +894,7 @@
     "tests/cli/pr-number-planted.test.ts": 359,
     "tests/cli/pr-push-deadline.test.ts": 1,
     "tests/cli/pr.test.ts": 4246,
+    "tests/cli/pr-poll.test.ts": 500,
     "tests/cli/pre-push-gate-debounce.test.ts": 4470,
     "tests/cli/pre-push-gate-routing.test.sh": 30978,
     "tests/cli/pre-push-gate-scratch.test.sh": 36189,
