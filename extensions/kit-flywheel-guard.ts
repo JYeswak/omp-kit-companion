@@ -34,67 +34,18 @@ interface SpawnModelIdentity { provider: string; id: string }
 
 /**
  * kit-flywheel-guard: lifecycle invariants enforced at the act.
- *
- * COMPACTION_REREAD (Anti-Pattern "not re-reading AGENTS.md after compaction";
- * Kernel invariant 7). OMP emits `session_compact` once a compaction entry is
- * committed; the guard does the reread itself in that handler, with its own
- * bounded `br list` reads, and injects one context message naming the AGENTS.md
- * nearest the session cwd (resolved now, via `nearestAgentsMd`), the seat's
- * held beads (each as id and status, with the title when the row has one, from
- * the existing owned-bead query on the session cwd's tracker and every tracker
- * the session has touched; `none held` when the queries return nothing), and
- * any tracker it could not read (by path, with the exit code or timeout). A
- * failed tracker is reported, never fatal.
- *
- * The gate never blocks for COMPACTION_REREAD: every `tool_call` verdict is
- * computed without it, so a seat is never halted after a compaction, whether
- * or not it holds a bead (ompkit-j27dd: an unreadable remembered tracker used
- * to veto an empty session list and stall a bead-less seat). `isMutatingCall`
- * stays exported for its other consumers (kit-save-guard) and their tests.
- *
- * Only applicable trackers are queried: AGENTS discovery ends at the nearest
- * Git boundary; bead queries need executable br and a local/ancestor .beads
- * or explicit BEADS_DB/BEADS_DIR. Absent prerequisites mean nothing to report.
- *
- * Fail-open stays only where it already is: the self-close check keeps its
- * fail-open behaviour; the compaction summary's own errors land in the message
- * as unreadable trackers, so a failure is visible but never fatal.
- *
- * SELF_CLOSE_REFUSED (Kernel invariant 9, no self-certification). A bash call
- * that runs `br close <id>` or `bd close <id>` is blocked when the bead's
- * assignee (read-only `br show <id> --json` in the call's cwd) is one of the
- * caller's identities: `--actor`/`--agent-name` on the command, BR_ACTOR /
- * BR_AGENT_NAME / AGENT_NAME, or the Agent Mail pane identity file for
- * $TMUX_PANE. Unknown caller identities and missing assignees allow the call
- * with a warning; failed or unparseable `br show` results refuse the close
- * under SELF_CLOSE_REFUSED (fail-closed self-certification, ompkit-xa5s.13).
- * The bead filer and DONE-first commenters are refused too, except that a
- * caller who only filed a bead assigned to a different seat may record its
- * close on a non-author verification record naming an export sha and every
- * acceptance box, with the verifier family in the reason (AGENTCLOSE1).
- *
- * CLAIM_REFUSED: native claim/start prechecks name the current holder or
- * unreadable prerequisite. br --claim remains the atomic award; an actor
- * flag selects that native actor, never grants authority or transfers custody.
- *
- * BEAD_LINT_REFUSED (LINTEVERY1, ompkit-nskhp): `br create` and `br update`
- * bash calls run the release-shipped bead-lint helpers (scripts/br-create-lint.py,
- * scripts/br-update-lint.py) before the command executes; exit 4 refuses with
- * the failing check names and the WHAT:/WHY: template. A helper that cannot
- * run warns BEAD_LINT_UNVERIFIED and allows (the helpers' fail-open contract).
+ * COMPACTION_REREAD (Kernel invariant 7) never blocks: session_compact rereads the nearest AGENTS.md and summarizes held beads
+ * with bounded `br list` reads; unreadable trackers are reported, never fatal. Only applicable trackers are queried.
+ * SELF_CLOSE_REFUSED (Kernel invariant 9): a `br|bd close` by the bead's assignee, filer or a DONE-first commenter refuses;
+ * unknown identities and missing assignees warn and allow, while failed `br show` reads fail closed (ompkit-xa5s.13).
+ * A filer-only close may pass on a non-author verification record naming an export sha, every box and the verifier family.
+ * CLAIM_REFUSED: native claim/start prechecks name the holder or unreadable prerequisite; `br --claim` stays the atomic award.
+ * BEAD_LINT_REFUSED (LINTEVERY1): `br create|update` runs scripts/br-create-lint.py or br-update-lint.py before execution;
+ * exit 4 refuses with the failing checks and WHAT:/WHY: template; unavailable helpers warn BEAD_LINT_UNVERIFIED and allow.
  */
 
-export interface FlywheelExecResult {
-	stdout: string;
-	stderr?: string;
-	code: number;
-	killed?: boolean;
-}
-
-export interface FlywheelExecOptions {
-	cwd?: string;
-	timeout?: number;
-}
+export interface FlywheelExecResult { stdout: string; stderr?: string; code: number; killed?: boolean; }
+export interface FlywheelExecOptions { cwd?: string; timeout?: number; }
 
 export type FlywheelExec = (command: string, args: string[], options?: FlywheelExecOptions) => Promise<FlywheelExecResult>;
 
@@ -121,21 +72,8 @@ export interface FlywheelToolCallEvent {
 /** Result side of a tool call. Same shape omp exposes (cf. kit-save-guard's
  * SaveGuardToolExecutionEndEvent): `isError` marks failure, `result` carries
  * the tool-specific details envelope. */
-export interface FlywheelToolExecutionEndEvent {
-	type?: "tool_execution_end";
-	toolCallId?: unknown;
-	toolName?: unknown;
-	result?: unknown;
-	isError?: unknown;
-}
-
-export interface FlywheelToolResultEvent {
-	toolName: string;
-	input: Record<string, unknown>;
-	content: { type: string; text?: string }[];
-	details?: unknown;
-	isError?: boolean;
-}
+export interface FlywheelToolExecutionEndEvent { type?: "tool_execution_end"; toolCallId?: unknown; toolName?: unknown; result?: unknown; isError?: unknown; }
+export interface FlywheelToolResultEvent { toolName: string; input: Record<string, unknown>; content: { type: string; text?: string }[]; details?: unknown; isError?: boolean; }
 
 export interface FlywheelToolCallResult {
 	block?: boolean;
@@ -185,6 +123,8 @@ export interface FlywheelGuardDeps {
 	rosterPath?: string;
 	/** Directory of the bead-lint helpers; defaults to the loaded release's scripts/ (BEAD_LINT_SCRIPTS_DIR). */
 	lintScriptsDir?: string;
+	/** INREVIEWBUDGET1: override the shared in_review handoff budget (ms); OMP_KIT_HANDOFF_BUDGET_MS overrides the default. */
+	handoffBudgetMs?: number;
 }
 
 /** Per-command ceiling for `br show` and the tmux pane-key lookup. */
@@ -207,6 +147,34 @@ export const CLOSE_UNRESOLVED_ID = "CLOSE_UNRESOLVED_ID";
 export const SCRATCH_DISPOSAL_NOTICE = "SCRATCH_DISPOSAL_NOTICE";
 export const EXPORT_INDEX_REFUSED = "EXPORT_INDEX_REFUSED";
 export const RELEASE_NOTICE = "RELEASE_NOTICE";
+
+/** INREVIEWBUDGET1 (ompkit-dih0e): one shared deadline for the guarded in_review handoff. Required receipt/identity/custody phases run first; slow optional phases (scratch census, bead lint) only get what is left and defer with evidence. */
+export const HANDOFF_BUDGET_MS = 3000, HANDOFF_PHASE_REFUSED = "HANDOFF_PHASE_REFUSED", HANDOFF_DEFERRED = "HANDOFF_DEFERRED";
+export interface HandoffBudget { readonly budgetMs: number; readonly deadline: number; remaining(): number; }
+export function createHandoffBudget(budgetMs: number = HANDOFF_BUDGET_MS): HandoffBudget { const ms = Number.isFinite(budgetMs) && budgetMs > 0 ? Math.floor(budgetMs) : HANDOFF_BUDGET_MS; const deadline = Date.now() + ms; return { budgetMs: ms, deadline, remaining: () => deadline - Date.now() }; }
+export function resolveHandoffBudgetMs(env: Record<string, string | undefined>, override?: number): number { if (override !== undefined && Number.isFinite(override) && override > 0) return Math.floor(override); const parsed = env.OMP_KIT_HANDOFF_BUDGET_MS === undefined ? NaN : Number(env.OMP_KIT_HANDOFF_BUDGET_MS); return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : HANDOFF_BUDGET_MS; }
+type BudgetOutcome<T> = { kind: "value"; value: T } | { kind: "timeout" } | { kind: "error"; error: unknown };
+async function raceHandoffBudget<T>(leftMs: number, fn: (remainingMs: number) => Promise<T>): Promise<BudgetOutcome<T>> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try { const work = Promise.resolve().then(() => fn(leftMs)).then(value => ({ kind: "value" as const, value }), error => ({ kind: "error" as const, error })); const timeout = new Promise<{ kind: "timeout" }>(resolve => { timer = setTimeout(() => resolve({ kind: "timeout" }), leftMs); }); return await Promise.race([work, timeout]); }
+	finally { if (timer !== undefined) clearTimeout(timer); }
+}
+async function runRequiredPhase<T>(budget: HandoffBudget, phase: string, fn: (remainingMs: number) => Promise<T>): Promise<FlywheelToolCallResult | T> {
+	const left = budget.remaining(), refusal = (why: string): FlywheelToolCallResult => ({ block: true, reason: `kit-flywheel-guard ${HANDOFF_PHASE_REFUSED}: required phase '${phase}' ${why}; no status change was made.` });
+	if (left <= 0) return refusal(`had no time left in the shared ${budget.budgetMs} ms in_review handoff budget`);
+	const outcome = await raceHandoffBudget(left, fn);
+	if (outcome.kind === "value") return outcome.value;
+	if (outcome.kind === "error") throw outcome.error;
+	return refusal(`did not answer within the shared ${budget.budgetMs} ms in_review handoff budget`);
+}
+async function runOptionalPhase<T>(budget: HandoffBudget, phase: string, fn: (remainingMs: number) => Promise<T>): Promise<{ ok: true; value: T } | { ok: false; evidence: string }> {
+	const left = budget.remaining();
+	if (left <= 0) return { ok: false, evidence: `${HANDOFF_DEFERRED}: optional phase '${phase}' skipped; the shared ${budget.budgetMs} ms in_review handoff budget was spent on required phases.` };
+	const outcome = await raceHandoffBudget(left, fn);
+	if (outcome.kind === "value") return { ok: true, value: outcome.value };
+	const detail = outcome.kind === "timeout" ? `did not answer within the shared ${budget.budgetMs} ms in_review handoff budget` : `failed (${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)})`;
+	return { ok: false, evidence: `${HANDOFF_DEFERRED}: optional phase '${phase}' skipped because it ${detail}.` };
+}
 
 const IDENTITY_ENV = ["BR_ACTOR", "BR_AGENT_NAME", "AGENT_NAME"] as const;
 /** br 0.7.4 global/close/update options that consume a value. */
@@ -1524,6 +1492,9 @@ export interface TrackerMutationDeps {
 	/** SCRATCHSIBLING1: the omp session of the agent whose tool call this is (a background agent's own), for SCRATCH_OWED. */
 	callerSession?: string;
 	nativeContext?: NativeContext;
+	/** INREVIEWBUDGET1: shared in_review handoff budget supplied by the guard handler. */
+	handoffBudget?: HandoffBudget;
+	handoffBudgetMs?: number;
 }
 
 /** Production liveness: the same seat, Agent Mail and reservation sources `drain stale-claims` reads. */
@@ -1746,11 +1717,11 @@ const MAX_OWED_LISTED = 5;
  * agent's, so the tool call's own session is handed over as `--session`: a background agent is told about its own
  * dirs only, never the lead's or a sibling's live ones. The command stays `omp-kit scratch mine`, one argv shape.
  */
-export async function scratchOwedNote(exec: FlywheelExec, cwd: string, point: "review" | "close", session?: string): Promise<string | null> {
+export async function scratchOwedNote(exec: FlywheelExec, cwd: string, point: "review" | "close", session?: string, timeoutMs: number = SCRATCH_MINE_TIMEOUT_MS): Promise<string | null> {
 	let result: FlywheelExecResult;
 	try {
 		result = await exec("omp-kit", ["scratch", "mine", "--at", point, ...(session ? ["--session", session] : []), "--json"],
-			{ cwd, timeout: SCRATCH_MINE_TIMEOUT_MS });
+			{ cwd, timeout: timeoutMs });
 	} catch {
 		return null;
 	}
@@ -2083,6 +2054,8 @@ export interface BeadLintDeps {
 	sessionCwd: string;
 	/** Directory holding br-create-lint.py / br-update-lint.py; defaults to the loaded release's scripts/. */
 	scriptsDir?: string;
+	/** INREVIEWBUDGET1: optional residual budget from the shared in_review handoff; slow lint defers instead of spending required time. */
+	budget?: HandoffBudget;
 }
 
 /** The `--db` a br argv selects, or null for br's own discovery. */
@@ -2249,7 +2222,11 @@ export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLint
 		const db = brDbArg(args, deps.home);
 		const env = [`${gate.env}_REAL=${line.argv[0]!}`, `${gate.env}_PROJECT=${line.cwd}`, ...(db === null ? [] : [`${gate.env}_DB=${db}`])];
 		let result: FlywheelExecResult;
-		try {
+		if (deps.budget !== undefined) {
+			const phase = await runOptionalPhase(deps.budget, "bead-lint", remaining => deps.exec("env", [...env, "python3", script, ...helperArgs], { cwd: line.cwd, timeout: Math.min(BEAD_LINT_TIMEOUT_MS, Math.max(1, remaining)) }));
+			if (!phase.ok) { advisories.push(phase.evidence); continue; }
+			result = phase.value;
+		} else try {
 			result = await deps.exec("env", [...env, "python3", script, ...helperArgs], { cwd: line.cwd, timeout: BEAD_LINT_TIMEOUT_MS });
 		} catch (error) {
 			warnings.push(`br ${verb} lint could not run (${error instanceof Error ? error.message : String(error)})`);
@@ -2557,6 +2534,8 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 	const requests = trackerRequests(command, callCwd, deps.home);
 	const creations = parseBrCreates(command);
 	if (requests.length === 0 && creations.length === 0) return undefined;
+	const handoff = deps.handoffBudget ?? (requests.some(request => request.operation === "review") ? createHandoffBudget(resolveHandoffBudgetMs(deps.env, deps.handoffBudgetMs)) : undefined);
+	const required = async (phase: string, run: () => Promise<FlywheelToolCallResult | undefined>): Promise<FlywheelToolCallResult | undefined> => handoff === undefined ? run() : await runRequiredPhase(handoff, phase, run) as FlywheelToolCallResult | undefined;
 	const hasClose = requests.some(request => request.operation === "close");
 	const child = hasClose && deps.nativeContext?.agent?.kind === "sub";
 	const native = child ? nativeIdentity(deps.nativeContext!) : null;
@@ -2595,27 +2574,27 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 			continue;
 		}
 		if (request.operation === "release") {
-			const refusal = await checkRelease(request, deps);
+			const refusal = await required("custody", () => checkRelease(request, deps));
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
 		if (request.operation === "custody") {
-			const refusal = await checkCustody(request, deps);
+			const refusal = await required("custody", () => checkCustody(request, deps));
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
 		if (request.operation === "block") {
-			const refusal = await checkBlockedHasFix(request, deps);
+			const refusal = await required("identity", () => checkBlockedHasFix(request, deps));
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
 		if (request.operation === "review") {
-			const refusal = await checkSelfReplayReceipt(request, deps, closeNotes);
+			const refusal = await required("receipt", () => checkSelfReplayReceipt(request, deps, closeNotes));
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
 		if (request.operation !== "close") {
-			const refusal = await checkNativeClaim(request, deps);
+			const refusal = await required("identity", () => checkNativeClaim(request, deps));
 			if (refusal !== undefined) return refusal;
 			continue;
 		}
@@ -2772,10 +2751,14 @@ export async function checkTrackerMutations(event: FlywheelToolCallEvent, deps: 
 		parts.push("PRIOR ART unavailable: lookup failed; proceeding without it.");
 	}
 	if (requests.some(request => request.operation === "review" || request.operation === "close")) {
-		const owed = await scratchOwedNote(deps.exec, deps.sessionCwd, hasClose ? "close" : "review", deps.callerSession);
-		if (owed !== null) {
+		const point = hasClose ? "close" : "review";
+		const census = handoff === undefined
+			? { ok: true as const, value: await scratchOwedNote(deps.exec, deps.sessionCwd, point, deps.callerSession) }
+			: await runOptionalPhase(handoff, "scratch-census", remaining => scratchOwedNote(deps.exec, deps.sessionCwd, point, deps.callerSession, Math.max(1, Math.min(SCRATCH_MINE_TIMEOUT_MS, remaining))));
+		if (!census.ok) parts.push(`kit-flywheel-guard ${census.evidence}`);
+		else if (census.value !== null) {
 			const prefix = parts.length > 0 ? `${parts.join(" ")} ` : "";
-			return { additionalContext: `${prefix}kit-flywheel-guard ${SCRATCH_DISPOSAL_NOTICE}: bead close/hand-off with undisposed scratch owed. ${owed}` };
+			return { additionalContext: `${prefix}kit-flywheel-guard ${SCRATCH_DISPOSAL_NOTICE}: bead close/hand-off with undisposed scratch owed. ${census.value}` };
 		}
 	}
 	return parts.length === 0 ? undefined : { additionalContext: parts.join(" ") };
@@ -3081,14 +3064,28 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		if (exportIndex?.block === true) return refuseWithNotices(exportIndex);
 		const dbOrDeploy = checkTrackerDbLiteral(event) ?? await checkWranglerDeploy(event, { sessionCwd: ctx.cwd, exec: pi.exec, env, owner: admissionOwner(env) });
 		if (dbOrDeploy !== undefined) return refuseWithNotices(dbOrDeploy);
-		const lint = await checkBeadLint(event, { exec: pi.exec, home, sessionCwd: ctx.cwd, scriptsDir: deps.lintScriptsDir });
-		if (lint?.block === true) return refuseWithNotices(lint);
-		if (lint?.additionalContext?.startsWith("kit-flywheel-guard ASSERTION_LIKE_SUFFIX ")) collect(lint);
-		else if (lint?.additionalContext) ctx.ui?.notify(lint.additionalContext, "warning");
+		const rawCwd = field(event.input, "cwd");
+		const rawCallCwd = typeof rawCwd === "string" && rawCwd.trim() !== "" ? resolve(ctx.cwd, expandHome(rawCwd.trim(), home)) : ctx.cwd;
+		const rawCommand = typeof event.toolName === "string" && event.toolName.toLowerCase() === "bash" ? field(event.input, "command") : undefined;
+		const handoff = typeof rawCommand === "string" && trackerRequests(rawCommand, rawCallCwd, home).some(request => request.operation === "review") ? createHandoffBudget(resolveHandoffBudgetMs(env, deps.handoffBudgetMs)) : undefined;
 		const started = Date.now();
 		const attempts: CloseAttempt[] = [];
-		const result = await checkTrackerMutations(event, { exec: pi.exec, env, home, sessionCwd: ctx.cwd, holderLiveness: execHolderLiveness(pi.exec, env, home),
-			callerSession: ctx.sessionManager?.getSessionId?.() || undefined, nativeContext: ctx }, attempts);
+		const trackerDeps = { exec: pi.exec, env, home, sessionCwd: ctx.cwd, holderLiveness: execHolderLiveness(pi.exec, env, home), callerSession: ctx.sessionManager?.getSessionId?.() || undefined, nativeContext: ctx, ...(handoff === undefined ? {} : { handoffBudget: handoff }) };
+		let result: FlywheelToolCallResult | undefined;
+		if (handoff !== undefined) {
+			result = await checkTrackerMutations(event, trackerDeps, attempts);
+			if (result?.block !== true) {
+				const lint = await checkBeadLint(event, { exec: pi.exec, home, sessionCwd: ctx.cwd, scriptsDir: deps.lintScriptsDir, budget: handoff });
+				if (lint?.block === true) result = lint;
+				else if (lint?.additionalContext) { if (lint.additionalContext.startsWith("kit-flywheel-guard ASSERTION_LIKE_SUFFIX ")) collect(lint); result = { ...(result ?? {}), additionalContext: [result?.additionalContext, lint.additionalContext].filter((part): part is string => typeof part === "string").join(" ") }; }
+			}
+		} else {
+			const lint = await checkBeadLint(event, { exec: pi.exec, home, sessionCwd: ctx.cwd, scriptsDir: deps.lintScriptsDir });
+			if (lint?.block === true) return refuseWithNotices(lint);
+			if (lint?.additionalContext?.startsWith("kit-flywheel-guard ASSERTION_LIKE_SUFFIX ")) collect(lint);
+			else if (lint?.additionalContext) ctx.ui?.notify(lint.additionalContext, "warning");
+			result = await checkTrackerMutations(event, trackerDeps, attempts);
+		}
 		if (result?.additionalContext) ctx.ui?.notify(result.additionalContext, "warning");
 		if (typeof event.toolCallId === "string" && attempts.length > 0) {
 			if (result?.block === true) {
