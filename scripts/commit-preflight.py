@@ -41,8 +41,9 @@ from typing import Callable, Optional
 from disk_admission import (admit_expected_bytes, admission_target, DiskAdmissionRefused, reclaim_export_decision,
                             tracked_tree_bytes)
 from kitlib_proc import safe_pid
-from preflight_remote import (build_export_archive, export_content_digest, judged_tree_digest,
-                              local_required_files, remote_export_tests, working_tree_matches_judged)
+from preflight_remote import (build_export_archive, enforce_preflight_route, export_content_digest,
+                              export_tests_remote, judged_tree_digest, local_required_files,
+                              preflight_selection_route, remote_export_tests, working_tree_matches_judged)
 from kitlib_run import exec_current, run
 import kitlib_tmp
 from kitlib_tmp import owned_tmp
@@ -55,7 +56,6 @@ from kitlib_tmp import owned_tmp
 # is what the scratch reaper needs to prove the owner dead and reuse it.
 _PROCESSING: set = set()
 _PROCESSING_LOCK = threading.Lock()
-
 
 def _report_stderr(text: str) -> None:
     try:
@@ -88,7 +88,6 @@ def _settle_owned(allocate: Callable[[], 'kitlib_tmp.OwnedTmp']) -> str:
     box.put(owned)
     return owned.path
 
-
 def _retire_owned() -> None:
     """Stop this process's child sessions, then retire every owned dir; never raises."""
     try:
@@ -110,7 +109,6 @@ def _retire_owned() -> None:
         with _PROCESSING_LOCK:
             _PROCESSING.discard(box)
     kitlib_tmp.cleanup_all_owned_tmp()
-
 
 def _on_terminating_signal(signum: int, frame) -> None:
     """SIGTERM/SIGINT/SIGHUP: retire every owned dir and re-raise with the default action.
@@ -594,6 +592,8 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     if author_selection and len(tests) > 80:
         print(f'REFUSED EXPORT_AFFECTED_TOO_WIDE: affected selection {len(tests)} files > 80; use GitHub on a throwaway branch instead', flush=True)
         return 20
+    if author_selection and enforce_preflight_route(tests, env, root, workers):
+        return 1
     if shutil.which('rch', path=env.get('PATH')) is None:
         print('REFUSED EXPORT_REMOTE_UNAVAILABLE: rch is not on PATH; '
               'no remote worker is free/available, and the Studio never runs --tests', flush=True)
@@ -601,7 +601,7 @@ def export_tests(tests: list, env: dict, root: Path, export_source: Path, worker
     remote_scratch = Path(_settle_owned(lambda: owned_tmp(
         'commit-preflight-export', root=str(parent), owner_repo=str(export_source))))
     archive, _test_env = build_export_archive(remote_scratch, root, env, tree, tests)
-    return remote_export_tests(tests, env, archive, workers, None, tree)
+    return export_tests_remote(tests, env, archive, workers, tree, author_selection)
 
 
 def fresh_gate_arguments(argv: list[str]) -> list[str]:

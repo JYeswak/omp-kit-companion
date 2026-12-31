@@ -1,0 +1,1 @@
+- `omp-kit preflight --tests affected` routes oversized selections through the exact staged tree on Contabo using retained timings against the 300-second budget; incomplete or wrong-tree remote evidence refuses instead of passing, and unstaged working-tree bytes never enter the route or transfer.
