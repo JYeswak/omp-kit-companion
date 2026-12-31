@@ -7,7 +7,8 @@ import type { ApprovalRecord } from "../../src/approval-binding.ts";
 import type { BeadFacts } from "../../src/approval-command.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
-import { acceptanceDigest } from "../../src/self-replay-receipt.ts";
+import { acceptanceDigest, doneBinding } from "../../src/self-replay-receipt.ts";
+import { beginVerifyAttempt, finalizeVerifyAttempt, resolveVerifyStateRoot, type VerifyReplayBoxEvidence } from "../../src/verify-ledger.ts";
 import { parseBoxes } from "../../src/verify.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { cliPath, repoRoot } from "./private-index-land.helpers.ts";
@@ -20,7 +21,7 @@ import { cliPath, repoRoot } from "./private-index-land.helpers.ts";
 
 jest.setTimeout(120_000);
 
-const { approvalFindings, changeIdentity, classifyChangePaths, readApproval, writeApproval } = approvalBinding;
+const { approvalFindings, approvalPath, changeIdentity, classifyChangePaths, closeGate, nonAuthorReplayRoute, readApproval, readApprovalForExport, writeApproval } = approvalBinding;
 const BEAD = "ompkit-fixture1";
 const BOXES = "- [ ] [a] [build] the parser keeps a value: `bun test tests/a.test.ts` -> rc 0\n- [ ] [b] [build] planted: the parser rejects a bad value: `bun test tests/b.test.ts` -> rc 1\n";
 
@@ -406,6 +407,104 @@ describe("AUTHORVERIFY1 review approve", () => {
 		expect(json.data.text).toBeUndefined();
 		expect(json.data.approved_classes).toEqual([]);
 	});
+
+describe("APPROVALPERCOMMIT1 one file per approved export", () => {
+	const trackerOf = (repo: string): string => join(repo, ".beads", "beads.db");
+
+	const evidenceFor = (acceptance: string): VerifyReplayBoxEvidence[] => parseBoxes(acceptance)
+		.filter(box => box.letter !== "v" && box.phase !== "live" && box.phase !== "after")
+		.map(box => ({ index: box.index, letter: box.letter, rc: 0, pass: true, output_sha256: "a".repeat(64) }));
+
+	async function boundPassReplay(env: Record<string, string>, repo: string, bead: string, sha: string): Promise<void> {
+		const stateRoot = resolveVerifyStateRoot(env);
+		if (stateRoot === null) throw new Error("boundPassReplay: no usable state root");
+		const tracker = trackerOf(repo);
+		const model = { status: "UNKNOWN" as const, reason: "fixture" };
+		const begun = await beginVerifyAttempt(stateRoot, {
+			tracker, bead, export_requested: sha, export_commit: sha, bead_created_at: null,
+			author: { status: "UNKNOWN" as const, reason: "fixture", operation_id: null, actor: null, incarnation: null, captured_at: null, intent_sha256: null, attribution: model },
+			verifier: { actor: "Verifier", attribution: model },
+		});
+		if (begun.status !== "RECORDED") throw new Error(`boundPassReplay begin: ${begun.reason}`);
+		const done = await finalizeVerifyAttempt(begun.attempt, {
+			result_code: "CLOSED", outcome: "PASS", reason: "fixture", replayed: true,
+			export_commit: sha, acceptance_sha256: acceptanceDigest(parseBoxes(BOXES)), boxes: evidenceFor(BOXES),
+		});
+		if (done.status !== "FINALIZED" && done.status !== "ALREADY_FINALIZED") throw new Error(`boundPassReplay finalize: ${"reason" in done ? done.reason : done.status}`);
+	}
+
+	const approve = (f: { repo: string; env: Record<string, string> }, sha: string, approveClasses: string[] | null) =>
+		recordApproval(
+			{ bead: BEAD, export: sha, project: f.repo, actor: "Reviewer", approveClasses },
+			{ env: f.env, readBead: beadOf("Author Seat") },
+		);
+
+	test("two approvals on one bead stay valid side by side", async () => {
+		const f = fixture();
+		expect((await approve(f, f.srcOnly, null)).ok).toBe(true);
+		expect((await approve(f, f.touchesTests, ["test"])).ok).toBe(true);
+		expect(readApprovalForExport(f.env, BEAD, f.srcOnly)?.export).toBe(f.srcOnly);
+		expect(readApprovalForExport(f.env, BEAD, f.touchesTests)?.export).toBe(f.touchesTests);
+		expect(readApproval(f.env, BEAD)?.export).toBe(f.touchesTests);
+		expect(closeGate({ bead: BEAD, assignee: "Author Seat", boxes: parseBoxes(BOXES), repo: f.repo, export: f.srcOnly, env: f.env })).toBeNull();
+		expect(closeGate({ bead: BEAD, assignee: "Author Seat", boxes: parseBoxes(BOXES), repo: f.repo, export: f.touchesTests, env: f.env })).toBeNull();
+	});
+
+	test("an approval for one export never counts for another", async () => {
+		const f = fixture();
+		expect((await approve(f, f.srcOnly, null)).ok).toBe(true);
+		const identity = changeIdentity(f.repo, f.touchesTests, f.env);
+		if (identity === null) throw new Error("no identity for the unapproved export");
+		const routed = readApproval(f.env, BEAD, f.touchesTests);
+		const findings = approvalFindings({ bead: BEAD, assignee: "Author Seat", actor: null, boxes: parseBoxes(BOXES), record: routed, identity });
+		expect(findings.map(finding => finding.code)).toContain("APPROVAL_BINDS_OTHER_DIFF");
+		unlinkSync(approvalPath(f.env, BEAD)!);
+		expect(readApproval(f.env, BEAD, f.touchesTests)).toBeNull();
+		const route = nonAuthorReplayRoute({
+			env: f.env, repo: f.repo, tracker: trackerOf(f.repo), bead: BEAD, assignee: "Author Seat",
+			boxes: parseBoxes(BOXES), done: doneBinding(`DONE ${trackerOf(f.repo)}@${f.touchesTests}`), trackerFlag: "", why: "fixture refusal",
+		});
+		expect(route.ok).toBe(false);
+	});
+
+	test("acceptance edits still refuse", async () => {
+		const f = fixture();
+		expect((await approve(f, f.srcOnly, null)).ok).toBe(true);
+		const edited = parseBoxes(`${BOXES}- [ ] [c] [build] the parser keeps another value: \`bun test tests/c.test.ts\` -> rc 0\n`);
+		const identity = changeIdentity(f.repo, f.srcOnly, f.env);
+		if (identity === null) throw new Error("no identity for the approved export");
+		const findings = approvalFindings({ bead: BEAD, assignee: "Author Seat", actor: null, boxes: edited, record: readApproval(f.env, BEAD, f.srcOnly), identity });
+		expect(findings.map(finding => finding.code)).toContain("ACCEPTANCE_CHANGED_SINCE_APPROVAL");
+		expect(readApproval(f.env, BEAD)?.export).toBe(f.srcOnly);
+	});
+
+	test("DONE names the older approved export", async () => {
+		const f = fixture();
+		expect((await approve(f, f.srcOnly, null)).ok).toBe(true);
+		expect((await approve(f, f.touchesTests, ["test"])).ok).toBe(true);
+		await boundPassReplay(f.env, f.repo, BEAD, f.srcOnly);
+		const route = nonAuthorReplayRoute({
+			env: f.env, repo: f.repo, tracker: trackerOf(f.repo), bead: BEAD, assignee: "Author Seat",
+			boxes: parseBoxes(BOXES), done: doneBinding(`DONE ${trackerOf(f.repo)}@${f.srcOnly}`), trackerFlag: "", why: "fixture refusal",
+		});
+		expect(route.ok).toBe(true);
+	});
+
+	test("DONE names an export with no approval", async () => {
+		const f = fixture();
+		writeFileSync(join(f.repo, "src", "three.ts"), "export const three = 3;\n");
+		git(f.repo, ["add", "-A"]);
+		git(f.repo, ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "third"]);
+		const third = git(f.repo, ["rev-parse", "HEAD"]).trim();
+		expect((await approve(f, f.srcOnly, null)).ok).toBe(true);
+		await boundPassReplay(f.env, f.repo, BEAD, f.srcOnly);
+		const route = nonAuthorReplayRoute({
+			env: f.env, repo: f.repo, tracker: trackerOf(f.repo), bead: BEAD, assignee: "Author Seat",
+			boxes: parseBoxes(BOXES), done: doneBinding(`DONE ${trackerOf(f.repo)}@${third}`), trackerFlag: "", why: "fixture refusal",
+		});
+		expect(route.ok).toBe(false);
+	});
+});
 
 	test("the CLI parser admits the `review approve <bead>` positional before the recorded-approval gate", () => {
 		const result = runFixture(["bun", cliPath, "review", "approve", BEAD, "--export", "bad", "--json"], {

@@ -1,0 +1,2 @@
+- Review approvals are now stored per ticket and full export under the approval state dir (`<state>/approval/<bead>.<sha>.json`) while the legacy per-ticket file keeps the latest: a second approval on one ticket no longer deletes the first, and both stay valid side by side.
+- Verify's close and the non-author replay route read the exact-export record first and fall back to the legacy latest, and a DONE line naming one full sha routes to that export's exact record; exact-or-identical-patch binding, acceptance digests, reviewer/class checks and legacy fallback are unchanged.

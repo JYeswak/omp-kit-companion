@@ -20,10 +20,16 @@ omp-kit review approve BEAD --export SHA [--project PATH] [--actor NAME] [--appr
   `authority`. Every class the export's changed paths detect must be listed (`GATE_APPROVAL_REQUIRED`
   otherwise); naming an undetected class is refused so the record never over-claims.
 
-The record (`<state>/approval/<bead>.json`) carries the export sha, its tree sha, the sha256 of
-`git diff-tree --root -p <export>` (the same bytes `land --approved-diff` names), the acceptance
-digest over the parsed boxes, the approved classes, the reviewer and the time. Text mode prints the
-`--approved-diff <patch_sha256>` value for the land step.
+Each approval lands twice: once under the per-export file (`<state>/approval/<bead>.<export-sha>.json`)
+and once under the legacy per-ticket file (`<state>/approval/<bead>.json`), which always holds the
+latest. Two approvals on one ticket stay valid side by side instead of the second deleting the first.
+Every record carries the export sha, its tree sha, the sha256 of `git diff-tree --root -p <export>`
+(the same bytes `land --approved-diff` names), the acceptance digest over the parsed boxes, the
+approved classes, the reviewer and the time. Text mode prints the `--approved-diff <patch_sha256>`
+value for the land step. Verify's close, the non-author replay route and any other approval reader
+take the exact-export record first and fall back to the legacy latest, so records written before the
+per-export file existed keep binding; a DONE line naming one full sha routes to that export's exact
+record, anything else reads the latest.
 
 ## What verify refuses at the close
 

@@ -89,6 +89,21 @@ export function approvalPath(env: Readonly<Record<string, string | undefined>>, 
 	return join(root, "approval", `${bead}.json`);
 }
 
+/**
+ * APPROVALPERCOMMIT1 (ompkit-x9msas.120): `<kit state>/approval/<bead>.<export-sha>.json`, one record per
+ * approved export so two approvals on one ticket stay valid side by side instead of overwriting each
+ * other at the single per-ticket file. Null when the state root or bead id is unusable, or when the
+ * export is not a full commit object name. The sha is lowercased for the file name; the record's own
+ * `export` field is still the source of truth and is matched case-insensitively on read.
+ */
+export function approvalExportPath(env: Readonly<Record<string, string | undefined>>, bead: string, exportSha: string): string | null {
+	const root = resolveVerifyStateRoot(env);
+	if (root === null || !BEAD_ID.test(bead)) return null;
+	const sha = exportSha.trim().toLowerCase();
+	if (!/^[0-9a-f]{40,64}$/.test(sha)) return null;
+	return join(root, "approval", `${bead}.${sha}.json`);
+}
+
 function isChangeClass(value: unknown): value is ChangeClass {
 	return typeof value === "string" && (CHANGE_CLASSES as readonly string[]).includes(value);
 }
@@ -112,17 +127,53 @@ export function approvalRecordValid(value: unknown, bead: string): value is Appr
 		&& typeof r.time === "string" && r.time !== "";
 }
 
-/** Atomically replace the bead's approval record; returns the path, or null when it cannot be placed. */
+/**
+ * Atomically replace the bead's approval record; returns the legacy path, or null when it cannot be placed.
+ * APPROVALPERCOMMIT1 (ompkit-x9msas.120): the record lands twice — once under the per-export file for its
+ * exact export, once under the legacy per-ticket file as the latest — so a second approval on the same
+ * ticket never deletes the first. Readers take the exact-export record first and fall back to the
+ * latest, so records written before the per-export file existed keep binding.
+ */
 export function writeApproval(env: Readonly<Record<string, string | undefined>>, record: ApprovalRecord): string | null {
 	const path = approvalPath(env, record.bead);
-	if (path === null) return null;
+	const exact = approvalExportPath(env, record.bead, record.export);
+	if (path === null || exact === null) return null;
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-	atomicReplaceBytes(path, Buffer.from(`${JSON.stringify(record, null, 2)}\n`), { mode: 0o600, durability: "none" });
+	const bytes = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+	atomicReplaceBytes(exact, bytes, { mode: 0o600, durability: "none" });
+	atomicReplaceBytes(path, bytes, { mode: 0o600, durability: "none" });
 	return path;
 }
 
-/** The bead's approval record, or null when absent, unreadable or not a schema-1 record for that bead. */
-export function readApproval(env: Readonly<Record<string, string | undefined>>, bead: string): ApprovalRecord | null {
+/**
+ * The approval record for one exact export, or null when absent, unreadable, not a schema-1 record
+ * for that bead, or naming a different export. The file name already scopes the read; the
+ * case-insensitive export match guards against a stale or hand-placed file under the same name.
+ */
+export function readApprovalForExport(env: Readonly<Record<string, string | undefined>>, bead: string, exportSha: string): ApprovalRecord | null {
+	const path = approvalExportPath(env, bead, exportSha);
+	if (path === null) return null;
+	try {
+		const doc: unknown = JSON.parse(readFileSync(path, "utf8"));
+		if (!approvalRecordValid(doc, bead)) return null;
+		return doc.export.toLowerCase() === exportSha.trim().toLowerCase() ? doc : null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * The bead's approval record, or null when absent, unreadable or not a schema-1 record for that bead.
+ * APPROVALPERCOMMIT1 (ompkit-x9msas.120): when a full export sha is given, the exact-export record is
+ * read first and the legacy latest file is the fallback; without one, the latest is read as before.
+ * The binding checks are unchanged, so an exact record for another export still refuses — a fallback
+ * hit never counts one export's approval for another.
+ */
+export function readApproval(env: Readonly<Record<string, string | undefined>>, bead: string, exportSha?: string | null): ApprovalRecord | null {
+	if (typeof exportSha === "string" && exportSha.trim() !== "") {
+		const exact = readApprovalForExport(env, bead, exportSha);
+		if (exact !== null) return exact;
+	}
 	const path = approvalPath(env, bead);
 	if (path === null) return null;
 	try {
@@ -366,7 +417,7 @@ export function closeGate(input: { bead: string; assignee: string | null; boxes:
 		if (!(error instanceof ApprovalIdentityError)) throw error;
 		return { code: "APPROVAL_BINDS_OTHER_DIFF", detail: error.message, remedy: error.remediation, fix: [] };
 	}
-	const record = readApproval(input.env, input.bead);
+	const record = readApproval(input.env, input.bead, input.export);
 	let recordPatchId: string | null | undefined;
 	if (record !== null && record.patch_id === undefined) {
 		// Old schema-1 record: recompute the reviewed commit's patch-id only when it is still
@@ -502,7 +553,12 @@ export type NonAuthorReplayRouteResult =
 
 /** The guard's refusal names both exits: the assignee --self-replay command, and this non-author route. */
 export function nonAuthorReplayRoute(input: NonAuthorReplayRouteInput): NonAuthorReplayRouteResult {
-	const record = readApproval(input.env, input.bead);
+	// APPROVALPERCOMMIT1 (ompkit-x9msas.120): a DONE line naming one full sha routes to that export's
+	// exact record (an older approved export stays admissible after a newer approval lands); anything
+	// else reads the latest, and both paths fall back to the legacy latest file when no exact record
+	// exists. The bound-replay checks below still refuse an export no record binds.
+	const full = input.done.shas.filter(sha => sha.length >= 40);
+	const record = readApproval(input.env, input.bead, full.length === 1 ? full[0]! : null);
 	const bound = boundReplayCheck({
 		env: input.env, repo: input.repo, tracker: input.tracker, bead: input.bead, assignee: input.assignee,
 		boxes: input.boxes, record, done: input.done,
