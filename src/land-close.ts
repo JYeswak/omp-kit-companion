@@ -7,6 +7,7 @@ import { digestBytes, dirHasKitMembers, parseCheckMembers } from "./hook-refresh
 import { trailerBeads, verifyBead } from "./verify.ts";
 import type { VerifyResult } from "./verify.ts";
 import { landCommand, PIPELINE_LAND_ENV } from "./land.ts";
+import { closePrForLanded } from "./landed-pr-close.ts";
 import { findBoundAttempts, recoverLandJournal, resumePublishedLand } from "./land-published-receipt.ts";
 import { findCandidateReceipt, findPublishedReceipt, findTransportIntent, LAND_PUBLICATION_REF, readJournal, remoteTipHolds } from "./land-published-receipt.ts";
 import type { LandServicePlatform } from "./land.ts";
@@ -760,8 +761,12 @@ export async function landCommandWithClose(invoked: ParsedCommand, native?: Land
 	}
 	if (process.env[PIPELINE_LAND_ENV] === "1") return { ...result, data: withRefresh };
 	const close = await (deps.close ?? closeAfterLand)({ repo: repoRoot, publishedSha: published, actor: process.env.AGENT_NAME ?? "unknown", env: process.env, json: invoked.json });
+	const queue = data.exact_parent_queue; const receipt = data.exact_parent_receipt;
+	const candidates = [queue && typeof queue === "object" && "root_candidate" in queue ? (queue as Record<string, unknown>).root_candidate : undefined, receipt && typeof receipt === "object" && "old_sha" in receipt ? (receipt as Record<string, unknown>).old_sha : undefined, data.candidate_sha, data.commit, published];
+	let prClose: ReturnType<typeof closePrForLanded> = null;
+	for (const value of candidates) if (typeof value === "string" && value !== "") { prClose = closePrForLanded(repoRoot, value, published); if (prClose !== null) break; }
 	const text = typeof data.text === "string" && close.attempted ? `${data.text} ${close.detail}` : undefined;
-	return { ...result, data: { ...withRefresh, close, ...(text === undefined ? {} : { text }) } };
+	return { ...result, data: { ...withRefresh, close, ...(prClose === null ? {} : { pr_close: prClose }), ...(text === undefined ? {} : { text }) } };
 }
 
 /**
