@@ -742,7 +742,7 @@ export const MAX_PATH_EXTENSIONS = 4;
  */
 export const PROTECTED_EXTENSION_PATTERNS: readonly string[] = [
 	"scripts/fresh-gate.sh", "scripts/commit-preflight.*", "scripts/check-commit-*", "scripts/check-staged-*",
-	"scripts/affected-tests.ts", "scripts/release-*", "scripts/bead_lint.py", "scripts/kitlib_ratchet*", "scripts/kitlib-ratchet*",
+	"scripts/affected-tests.ts", "src/affected-tests.ts", "scripts/release-*", "scripts/bead_lint.py", "scripts/kitlib_ratchet*", "scripts/kitlib-ratchet*",
 	".githooks/**", "src/land.ts", "src/verify.ts", "config/high-risk-paths.toml",
 	"extensions/kit-flywheel-guard.ts", "extensions/dcg-tool-bridge.ts", "src/fleet-guard/**",
 	// JUDGING_FILES closure (scripts/suite-metrics.py) plus the archived gate-only manifest.

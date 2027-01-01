@@ -565,7 +565,7 @@ if [ "$contract_selected" = 1 ] && [ -n "$contract_run" ]; then
 		if printf '%s\n' "$changed" | grep -Fqx "tests/cli/$checker_test"; then
 			contract_mandatory="$contract_mandatory $checker_test"
 		elif { [ "$checker_test" = pre-push-gate.test.sh ] || [ "$checker_test" = full-suite-verdict-incomplete.test.sh ]; } \
-			&& printf '%s\n' "$changed" | grep -Eq '^scripts/(pre-push-gate\.sh|fresh-gate\.sh|full-suite-verdict\.sh|full-suite-verdict-store\.py|suite-metrics\.py|affected-tests\.ts)$'; then
+			&& printf '%s\n' "$changed" | grep -Eq '^(scripts/(pre-push-gate\.sh|fresh-gate\.sh|full-suite-verdict\.sh|full-suite-verdict-store\.py|suite-metrics\.py|affected-tests\.ts)|src/affected-tests\.ts)$'; then
 			contract_mandatory="$contract_mandatory $checker_test"
 		else
 			contract_optional="$contract_optional $checker_test"

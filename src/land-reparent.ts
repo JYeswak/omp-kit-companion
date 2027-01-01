@@ -497,8 +497,9 @@ async function retestSelectedCandidate(repo: string, base: string, candidate: st
 		return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: `changed paths unreadable: ${previewText(changedRun.err.trim() || `git exited ${String(changedRun.code)}`, 300)}` };
 	const changed = changedRun.out.split("\n").map((line) => line.trim()).filter((line) => line !== "");
 	if (changed.length === 0) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: "no changed paths; full gate required" };
-	const selectorInBase = gitSync(repo, ["cat-file", "-e", `${base}:scripts/affected-tests.ts`]).code === 0;
-	const selectorInCandidate = gitSync(repo, ["cat-file", "-e", `${candidate}:scripts/affected-tests.ts`]).code === 0;
+	const selectorPaths = ["scripts/affected-tests.ts", "src/affected-tests.ts"];
+	const selectorInBase = selectorPaths.some((path) => gitSync(repo, ["cat-file", "-e", `${base}:${path}`]).code === 0);
+	const selectorInCandidate = selectorPaths.some((path) => gitSync(repo, ["cat-file", "-e", `${candidate}:${path}`]).code === 0);
 	if (!selectorInBase && !selectorInCandidate) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: "no affected-tests selector in either tree; full gate required" };
 	const baseTree = await exportRetestTree(repo, base, remaining);
 	if (baseTree === null) return retestUnrun([], `base ${base.slice(0, 12)} could not be exported for the re-test`);
@@ -510,9 +511,9 @@ async function retestSelectedCandidate(repo: string, base: string, candidate: st
 	let localTree: RetestTree | null = null;
 	let selected: string[] = [];
 	try {
-		const baseSelector = join(baseTree.cwd, "scripts", "affected-tests.ts");
-		const candidateSelector = join(candidateTree.cwd, "scripts", "affected-tests.ts");
-		const selector = existsSync(baseSelector) ? baseSelector : existsSync(candidateSelector) ? candidateSelector : null;
+		const baseSelector = [join(baseTree.cwd, "scripts", "affected-tests.ts"), join(baseTree.cwd, "src", "affected-tests.ts")].find((path) => existsSync(path)) ?? null;
+		const candidateSelector = [join(candidateTree.cwd, "scripts", "affected-tests.ts"), join(candidateTree.cwd, "src", "affected-tests.ts")].find((path) => existsSync(path)) ?? null;
+		const selector = baseSelector ?? candidateSelector;
 		if (selector === null) return { status: "UNRUN", selected: [], ran: 0, failed: 0, rc: null, detail: "no affected-tests selector in the tree; full gate required" };
 		const selectorRun = await kitlibRun(["bun", "run", "--no-env-file", "--config=/dev/null", selector,
 			"--root", candidateTree.cwd, ...changed.flatMap((path) => ["--changed-file", path])], {

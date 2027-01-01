@@ -11,8 +11,8 @@ const root = resolve(import.meta.dir, "../..");
 const scratchRoot = root.includes("/fresh-gate.") ? resolve(root, "..") : resolve(root, "var/agent-tmp");
 // AFFECTEDCALLERS1 (ompkit-th9gj): the module under test comes through AFFECTED_TESTS so the planted
 // box runs these tests against the parent selector and fails on its assertion, not on import.
-const selector = process.env.AFFECTED_TESTS ?? join(root, "scripts/affected-tests.ts");
-const { declaredScanGlobs } = await import(process.env.AFFECTED_TESTS ?? "../../scripts/affected-tests.ts");
+const selector = process.env.AFFECTED_TESTS ?? join(root, "src/affected-tests.ts");
+const { declaredScanGlobs } = await import(process.env.AFFECTED_TESTS ?? "../../src/affected-tests.ts");
 const decoder = new TextDecoder();
 
 const owned: OwnedTmp[] = [];
@@ -705,7 +705,7 @@ test("TREESCAN1 pinned: a declared scan test runs and is never deferred at 2 wor
 // missing guard refuses the route instead of reporting complete coverage. Only this fixture reads
 // AFFECTED_TEST_SELECTOR so the planted box can run the parent planner.
 test("CLIGUARDPIN1 stock-runner guard is pinned past the budget on registry changes only", () => {
-	const planner = process.env.AFFECTED_TEST_SELECTOR ?? join(root, "scripts/affected-tests.ts");
+	const planner = process.env.AFFECTED_TEST_SELECTOR ?? join(root, "src/affected-tests.ts");
 	const guard = "tests/cli/tool-gating.test.ts";
 	const heavy = ["tests/cli/pin-heavy-a.test.ts", "tests/cli/pin-heavy-b.test.ts", "tests/cli/pin-heavy-c.test.ts"];
 	const files: Record<string, string> = {

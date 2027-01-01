@@ -181,7 +181,7 @@ export function candidatePrepushVerdict(output: string, candidate: string, rc: n
 }
 
 async function exactCandidatePrepushGate(repo: string, candidate: string, base: string): Promise<CliResult | null> {
-	for (const path of ["scripts/fresh-gate.sh", "scripts/build-manifest.sh", "scripts/ttsr-harness.ts", "scripts/affected-tests.ts", "scripts/check-staged-module-size.sh", "scripts/module-size-check.ts"]) {
+	for (const path of ["scripts/fresh-gate.sh", "scripts/build-manifest.sh", "scripts/ttsr-harness.ts", "scripts/affected-tests.ts", "src/affected-tests.ts", "scripts/check-staged-module-size.sh", "scripts/module-size-check.ts"]) {
 		if (gitOut(repo, ["cat-file", "-e", `${candidate}:${path}`]).rc !== 0) return null; // Keep the manual-hook route when the module is incomplete.
 	}
 	const headBefore = gitOut(repo, ["rev-parse", "HEAD"]);

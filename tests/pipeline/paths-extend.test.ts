@@ -77,6 +77,26 @@ test("extension reject: a reviewer REWORK of the extension reworks with reason, 
 	expect(empty.rework).toBe("no-findings fallback");
 });
 
+test("affected-tests selector protects both script and src paths", () => {
+	const toml = readFileSync(fileURLToPath(new URL("../../config/high-risk-paths.toml", import.meta.url)), "utf8");
+	const { gates, authority } = highRiskPatterns(toml);
+	for (const path of ["scripts/affected-tests.ts", "src/affected-tests.ts"]) {
+		expect(mod.PROTECTED_EXTENSION_PATTERNS).toContain(path);
+		expect([...gates, ...authority]).toContain(path);
+		let code: string | null = null;
+		try {
+			mod.resolveExtensionRequest([path], mod.parseExtensionPaths([`EXTEND: ${path}`]));
+		} catch (error) {
+			code = refusalCode(error);
+		}
+		expect(code).toBe("CANDIDATE_ESCAPES_PATHS");
+	}
+	const prepush = readFileSync(fileURLToPath(new URL("../../scripts/pre-push-gate.sh", import.meta.url)), "utf8");
+	expect(prepush).toContain("src/affected-tests\\.ts");
+	for (const file of ["src/land.ts", "src/land-reparent.ts", "src/pr.ts"])
+		expect(readFileSync(fileURLToPath(new URL(`../../${file}`, import.meta.url)), "utf8")).toContain("src/affected-tests.ts");
+});
+
 test("extension protected: gate and release-control paths still escape", () => {
 	// The committed high-risk list is exactly what no extension may cover.
 	const toml = readFileSync(fileURLToPath(new URL("../../config/high-risk-paths.toml", import.meta.url)), "utf8");

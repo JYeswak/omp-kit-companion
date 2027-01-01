@@ -45,7 +45,7 @@ function open(work: string) {
 	return prOpenCommand({ command: undefined as never, flags, json: true, robot: false } as never);
 }
 
-async function withRepo(mode: string, candidateLines: number, run: (fixture: Fixture) => Promise<void>): Promise<void> {
+async function withRepo(mode: string, candidateLines: number, run: (fixture: Fixture) => Promise<void>, omit: readonly string[] = []): Promise<void> {
 	const scratch = ownedTmp("candidate-prepush", { bead: "ompkit-lvx48z.8" });
 	const saved = ENV_KEYS.map((key) => [key, process.env[key]] as const);
 	try {
@@ -58,7 +58,9 @@ async function withRepo(mode: string, candidateLines: number, run: (fixture: Fix
 		mkdirSync(bin, { recursive: true });
 		writeFileSync(join(work, ".beads", "beads.db"), "");
 		writeFileSync(join(work, "src", "over.ts"), linesOf(800));
-		for (const modulePath of ["build-manifest.sh", "ttsr-harness.ts", "affected-tests.ts", "check-staged-module-size.sh", "module-size-check.ts"]) writeFileSync(join(work, "scripts", modulePath), "");
+		for (const modulePath of ["build-manifest.sh", "ttsr-harness.ts", "affected-tests.ts", "check-staged-module-size.sh", "module-size-check.ts"])
+			if (!omit.includes(`scripts/${modulePath}`)) writeFileSync(join(work, "scripts", modulePath), "");
+		if (!omit.includes("src/affected-tests.ts")) writeFileSync(join(work, "src", "affected-tests.ts"), "");
 		writeFileSync(join(work, "scripts", "fresh-gate.sh"), [
 			"#!/bin/sh",
 			"commit=",
@@ -195,6 +197,15 @@ test("conveyor candidate_prepush P_U25", async () => {
 		expect(wipRefs(bare)).toBe("");
 		expect(existsSync(ghLog)).toBe(false);
 	});
+}, fixtureDeadlineS(90) * 1000);
+
+test("conveyor candidate_prepush requires src/affected-tests.ts for the exact gate", async () => {
+	await withRepo("overcap", 801, async ({ work, bare, hookLog }) => {
+		const result = await open(work);
+		expect(result.code).toBe(0);
+		expect(wipRefs(bare)).toContain("refs/heads/wip/");
+		expect(readFileSync(hookLog, "utf8")).toContain("hook");
+	}, ["src/affected-tests.ts"]);
 }, fixtureDeadlineS(90) * 1000);
 
 test("conveyor candidate_prepush P_U28", async () => {

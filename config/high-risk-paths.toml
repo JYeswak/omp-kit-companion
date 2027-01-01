@@ -18,6 +18,7 @@ gates = [
   "scripts/check-commit-*",
   "scripts/check-staged-*",
   "scripts/affected-tests.ts",
+  "src/affected-tests.ts",
   "scripts/release-*",
   "scripts/bead_lint.py",
   "scripts/kitlib_ratchet*",

@@ -8,7 +8,7 @@
  * the new builder label).
  */
 import { existsSync } from "node:fs";
-import { selectAffected } from "../scripts/affected-tests.ts";
+import { selectAffected } from "./affected-tests.ts";
 import { declaredCovers } from "./admit-derive.ts";
 import type { Env, PipelineLedger } from "./bead-pipeline.ts";
 

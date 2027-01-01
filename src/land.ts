@@ -3041,14 +3041,14 @@ async function exportParentGate(repo: string, base: string, deadlineAt?: number)
 function landGateVerdictKey(repo: string, candidate: string, base: string): GateVerdictKey | null {
 	const tree = git(repo, ["rev-parse", "--verify", `${candidate}^{tree}`]);
 	const changed = git(repo, ["diff", "--name-only", base, candidate]);
-	const affected = git(repo, ["rev-parse", "--verify", `${base}:scripts/affected-tests.ts`]);
+	const affected = git(repo, ["rev-parse", "--verify", `${base}:scripts/affected-tests.ts`]); const affectedSrc = git(repo, ["rev-parse", "--verify", `${base}:src/affected-tests.ts`]);
 	const manifest = git(repo, ["rev-parse", "--verify", `${candidate}:scripts/gate-ci-only.tsv`]);
 	const closure = ["scripts/fresh-gate.sh", "scripts/suite-metrics.py", "scripts/test-budget.ts",
 		"scripts/full-suite-verdict-store.py"].map((path) => {
 		const read = git(repo, ["rev-parse", "--verify", `${base}:${path}`]);
 		return read.code === 0 ? { path, sha: read.out.trim() } : null;
 	});
-	if (tree.code !== 0 || changed.code !== 0 || affected.code !== 0 || manifest.code !== 0
+	if (tree.code !== 0 || changed.code !== 0 || (affected.code !== 0 && affectedSrc.code !== 0) || manifest.code !== 0
 		|| closure.some((entry) => entry === null)) return null;
 	return {
 		schema: VERDICT_SCHEMA,
@@ -3058,7 +3058,7 @@ function landGateVerdictKey(repo: string, candidate: string, base: string): Gate
 		judge: judgeDigest(closure as { path: string; sha: string }[]),
 		selection: selectionDigest({
 			changed: changed.out.split("\n").map((line) => line.trim()).filter((line) => line.length > 0),
-			affectedTests: affected.out.trim(),
+			affectedTests: [affected, affectedSrc].filter((read) => read.code === 0).map((read) => read.out.trim()).join(":"),
 			gateCiOnly: manifest.out.trim(),
 		}),
 		runtime: runtimeDigest({
