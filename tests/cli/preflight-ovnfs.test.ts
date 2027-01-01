@@ -187,11 +187,20 @@ async function ownerFixture(name: string) {
 test("EXPORTOWNER1 producer", { timeout: fixtureDeadlineS(90) * 1000 }, async () => {
 	const { checkout, source, withOvnfs, withoutOvnfs } = await ownerFixture("export-owner-producer");
 
+	// The fixture supplies its own admitted case reading, so a below-floor host still reaches remote dispatch.
 	const resolved = await runPreflight(checkout, withoutRch(withOvnfs), ownerProbeArgs);
 	expect(resolved.rc, resolved.text).toBe(1);
 	expect(resolved.text).toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
 	expect(resolved.text).not.toContain(`PASS export-test:${ownerProbePath}`);
 	expect(resolved.text).not.toContain("== export-test:");
+	expect(readdirSync(join(source, "var", "agent-tmp"))).toEqual([]);
+
+	// A low case reading still refuses at admission before any export is created.
+	const low = await runPreflight(checkout, withoutRch({ ...withOvnfs, OMP_KIT_TEST_DISK_FREE_BYTES: "1024" }), ownerProbeArgs);
+	expect(low.rc, low.text).toBe(1);
+	expect(low.text).toContain("DISK_ADMISSION_REFUSED");
+	expect(low.text).not.toContain("REFUSED EXPORT_REMOTE_UNAVAILABLE");
+	expect(low.text).not.toContain(`PASS export-test:${ownerProbePath}`);
 	expect(readdirSync(join(source, "var", "agent-tmp"))).toEqual([]);
 
 	const unresolved = await runPreflight(checkout, withoutOvnfs, ownerProbeArgs);

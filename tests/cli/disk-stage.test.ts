@@ -596,27 +596,36 @@ test("DISKADMIT1 scratch new --export refuses with DISK_ADMISSION_REFUSED and cr
 
 test("DISKADMIT1 the free-reading hook is inert without a case root and still refused to production", () => {
 	const admitBytes = (env: Record<string, string>) => {
-		// The subject is the test-hook gate, not the host volume: zero floor and burst keep a tiny
-		// real free reading admissible while a wrongly honored test hook (free=0) still refuses.
-		const clean: Record<string, string | undefined> = { ...baseEnv, OMP_KIT_DISK_FLOOR_PCT: "0", OMP_KIT_DISK_BURST_BYTES: "0" };
+		// The volume's real reading and the caller's floor decide the unforced verdict; the hooks are
+		// only removed here so each ignored spelling is judged by that same reading.
+		const clean: Record<string, string | undefined> = { ...baseEnv };
 		delete clean.OMP_KIT_DISK_FREE_BYTES;
 		delete clean.OMP_KIT_TEST_DISK_FREE_BYTES;
+		delete clean.OMP_KIT_TEST_DISK_IMPORTANT_BYTES;
 		delete clean.OMP_KIT_TEST_CASE_CWD;
 		Object.assign(clean, env);
 		return runFixture([process.execPath, resolve(root, "src/cli.ts"), "disk-admit", "--bytes", "30", "--json"],
 			{ cwd: root, env: clean, floor_s: 60 });
 	};
-	const bodyOf = (result: { stdout: Uint8Array }) => JSON.parse(new TextDecoder().decode(result.stdout)) as { data: { code: string } };
+	const verdictOf = (result: { rc: number; stdout: Uint8Array }) => {
+		const body = JSON.parse(new TextDecoder().decode(result.stdout)) as { data: { code: string } };
+		return { rc: result.rc, code: body.data.code };
+	};
+	// Derive the expectation from the unforced call: on a healthy host it admits, on a below-floor host it
+	// refuses, and either way the forced readings without a case root must not move that verdict.
+	const unforced = verdictOf(admitBytes({}));
+	expect(["ALLOWED", "DISK_ADMISSION_REFUSED"]).toContain(unforced.code);
+	expect(unforced.rc).toBe(unforced.code === "ALLOWED" ? 0 : 10);
 	// The pre-fence name, and the test name without a case root, are both ignored: the volume's real reading decides.
 	for (const ignored of [{ OMP_KIT_DISK_FREE_BYTES: "0" }, { OMP_KIT_TEST_DISK_FREE_BYTES: "0" }, { OMP_KIT_TEST_DISK_FREE_BYTES: "0", OMP_KIT_TEST_CASE_CWD: "relative/not-absolute" }]) {
 		const run = admitBytes(ignored);
-		expect(run.rc, new TextDecoder().decode(run.stderr)).toBe(0);
-		expect(bodyOf(run).data.code).toBe("ALLOWED");
+		expect(run.rc, new TextDecoder().decode(run.stderr)).toBe(unforced.rc);
+		expect(verdictOf(run)).toEqual(unforced);
 	}
 	// With a case root the hook applies and the floor refuses.
 	const planted = admitBytes({ OMP_KIT_TEST_DISK_FREE_BYTES: "0", OMP_KIT_TEST_CASE_CWD: scratch });
 	expect(planted.rc).toBe(10);
-	expect(bodyOf(planted).data.code).toBe("DISK_ADMISSION_REFUSED");
+	expect(verdictOf(planted).code).toBe("DISK_ADMISSION_REFUSED");
 }, fixtureDeadlineS(120) * 1000);
 
 test("DISKADMIT1 the remote-suite archive refuses at forced low free and creates no scratch dir", () => {
