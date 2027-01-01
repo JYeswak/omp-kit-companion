@@ -1,0 +1,1 @@
+- Verification skips the Rust gate replay when the landed export's `rust/Cargo.toml` is an empty workspace (`members = []`, no root package, no nested crate manifests), so TypeScript-only commits no longer fail with `RUST_GATE_RED`; non-empty workspaces still run G1/G2/G8 through rch and fail closed on red.
