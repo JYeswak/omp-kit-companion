@@ -383,7 +383,7 @@ test("F04: status-only prefixes cannot hide assertion-looking output suffixes", 
 		expect(result.code, suffix).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 		expect(result.replays, suffix).toEqual([]);
 		expect(result.log, suffix).toContain("not followed by");
-		expect(result.acts, suffix).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+		expect(result.acts, suffix).toEqual([["br", "update", "kit-1", "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", "Peer"], ["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
 	}
 	expect(expectedOf("`sh scripts/json.sh` -> exit 0; planted: JSON evidence lives elsewhere")).toBe("exit 0");
 	expect(expectedOf("`sh scripts/json.sh` -> exit 0; then the status is described")).toBe("exit 0");
@@ -401,7 +401,7 @@ test.each(["status: NOT PUBLISHED", "state: waiting for review", "Bindings: rc=0
 		const result = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 		expect(result.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 		expect(result.replays).toEqual([]);
-		expect(result.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+		expect(result.acts).toEqual([["br", "update", "kit-1", "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", "Peer"], ["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
 	},
 );
 
@@ -523,7 +523,7 @@ test("planted: a box naming no command is ACCEPTANCE_NOT_REPLAYABLE and the bead
 	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[a] names no command");
-	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", "Peer"], ["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
 	expect(br.state().status).toBe("open");
 });
 
@@ -625,8 +625,8 @@ test("planted: an unsupported tag is named and fails closed, never silently drop
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[1] unsupported phase [zzz]");
 	expect(res.log).toContain("[2] unsupported phase [build a]");
-	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
-	expect(br.acts()).toEqual(["update kit-1 --status open --add-label needs-intake --actor Peer"]);
+	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", "Peer"], ["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+	expect(br.acts()).toEqual(["update kit-1 --status rework --transition-comment verify: acceptance not replayable; returning to intake --actor Peer", "update kit-1 --status open --add-label needs-intake --actor Peer"]);
 });
 
 test("planted: a commandless phase-only box is named and fails closed", async () => {
@@ -645,7 +645,7 @@ test("planted: a refusal names the indexed box and leaves the tracker's bead and
 	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[1] names no command");
-	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", "Peer"], ["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
 	expect(br.state().acceptance_criteria).toBe(ac);
 	expect(bead.acceptance_criteria).toBe(ac);
 });
