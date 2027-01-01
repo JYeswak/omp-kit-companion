@@ -26,6 +26,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { privateLock, PrivateLockError, resolveLock } from "./kitlib/lock.ts";
+import { probePrivateSharedLock } from "./kitlib/lock.ts";
 import { safePid } from "./kitlib/proc.ts";
 import { runSync } from "./kitlib/run.ts";
 import { previewText } from "../extensions/secret-output-guard.ts";
@@ -352,19 +353,15 @@ export async function underFleetLandLock<T>(
 		const message = error instanceof Error ? error.message : String(error);
 		return refuse(LAND_LOCK_SCOPE_UNRESOLVED, `Cannot resolve the land slot: ${previewText(message, 300)}`, "Check that the repository's git config has a readable `[remote \"origin\"]` push address (url or pushurl) for the land push target; nothing was published.");
 	}
-	// Old (0.2.226) lands serialize on the machine-wide lock, not the per-slot lock: probe it without
-	// keeping it (never writing a holder), so a new land never publishes under an old land. A push still
-	// requires the direct successor of the tip, so the released probe cannot let two lands publish twice.
-	try {
-		const legacy = await privateLock({ namespace: LAND_FLEET_LOCK_NAMESPACE, name: LAND_FLEET_LOCK_NAME }, { deadline_s: 0 });
-		legacy.release();
-	} catch (error) {
-		if (error instanceof PrivateLockError && error.code === "DEADLINE") {
-			const holder = readFleetLandHolder(undefined);
-			const waitedS = Math.round(Number(error.evidence.waited_s) ?? 0);
-			const base = landBusyRefusal(holder, waitedS);
-			return refuse(base.refusal.code, `land: another land holds the old machine-wide lock: ${base.refusal.message}`, base.refusal.remediation);
-		}
+	// Old (0.2.226) lands serialize on the machine-wide lock, not the per-slot lock: probe it with a
+	// shared nonblocking flock (never writing a holder), so a new land never publishes under an old
+	// land while concurrent new lands probing the same legacy lock coexist instead of refusing each
+	// other. A push still requires the direct successor of the tip, so the probe cannot let two lands
+	// publish twice.
+	if (!probePrivateSharedLock({ namespace: LAND_FLEET_LOCK_NAMESPACE, name: LAND_FLEET_LOCK_NAME })) {
+		const holder = readFleetLandHolder(undefined) ?? {};
+		const base = landBusyRefusal(holder, 0);
+		return refuse(base.refusal.code, `land: another land holds the old machine-wide lock: ${base.refusal.message}`, base.refusal.remediation);
 	}
 	const preHolder = readFleetLandHolder(undefined, resolvedScope);
 	let lock: FleetLandLockOutcome;
