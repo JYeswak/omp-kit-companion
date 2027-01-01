@@ -37,7 +37,9 @@ export function canonicalCheckoutDivergence(repo: string, base: string): Checkou
 	return { ahead, behind, dirty_paths };
 }
 
-/** GATEPREORDER1: refuse a candidate whose canonical catch-up merge conflicts before the expensive fresh gate. */
+/** GATEPREORDER1: refuse a candidate whose canonical catch-up merge conflicts before the expensive fresh gate.
+ * Conflicts already present between canonical local main and the candidate BASE are advisory (reported by
+ * canonicalCatchUpAdvisory after publication); only conflicts the candidate itself ADDS refuse here. */
 export function canonicalCatchUpPrecheck(
 	repo: string, candidate: string, base: string,
 	input: { owner: string; paths: string[]; check: unknown; phases: unknown },
@@ -46,11 +48,17 @@ export function canonicalCatchUpPrecheck(
 	try {
 		const pre = preflightCatchUp(repo, candidate);
 		if (pre.conflicts.length === 0) return null;
+		let baseConflicts: string[] = [];
+		try { baseConflicts = candidate === base ? pre.conflicts : preflightCatchUp(repo, base).conflicts; } catch { baseConflicts = []; }
+		const inherited = new Set(baseConflicts);
+		const added = pre.conflicts.filter((path) => !inherited.has(path));
+		if (added.length === 0) return null;
 		const elapsedMs = performance.now() - started;
 		const divergence = canonicalCheckoutDivergence(repo, base);
-		const named = pre.conflicts.slice(0, 8).join(", ");
-		const more = pre.conflicts.length > 8 ? ` (+${String(pre.conflicts.length - 8)} more)` : "";
+		const named = added.slice(0, 8).join(", ");
+		const more = added.length > 8 ? ` (+${String(added.length - 8)} more)` : "";
 		const dirty = divergence.dirty_paths.length === 0 ? "" : `, ${String(divergence.dirty_paths.length)} dirty path(s)`;
+		const inheritedNote = inherited.size === 0 ? "" : `; ${String(inherited.size)} existing base conflict(s) are advisory`;
 		return {
 			code: 1,
 			data: {
@@ -62,7 +70,7 @@ export function canonicalCatchUpPrecheck(
 			},
 			errors: [{
 				code: "LAND_CANONICAL_MERGE_CONFLICT",
-				message: `The canonical checkout cannot merge ${candidate.slice(0, 12)} without conflicts at: ${named}${more}; canonical main is ${String(divergence.ahead)} ahead and ${String(divergence.behind)} behind origin/main ${base.slice(0, 12)}${dirty}; the fresh gate did not run and nothing was published`,
+				message: `The canonical checkout cannot merge ${candidate.slice(0, 12)} without conflicts at: ${named}${more}${inheritedNote}; canonical main is ${String(divergence.ahead)} ahead and ${String(divergence.behind)} behind origin/main ${base.slice(0, 12)}${dirty}; the fresh gate did not run and nothing was published`,
 				remediation: `Resolve exactly those paths in the canonical checkout (align local main with origin/main, then merge) or land from the canonical checkout; nothing was published and the fresh gate was skipped.`,
 			}],
 			verification: "PERFORMED",
