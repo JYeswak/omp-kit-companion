@@ -3,7 +3,7 @@
 // detail that names the same cause. The tracker is a shell stub on
 // PIPELINE_BR, so no real bead or tracker write is touched.
 import { afterAll, expect, test } from "bun:test";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acceptanceTrackerDetail, landAcceptanceRefusal, runnableBoxCount } from "../../src/bead-acceptance-intake.ts";
 import { runSync } from "../../src/kitlib/run.ts";
@@ -63,6 +63,46 @@ test("BEADACCEPTINTAKE1 control proceeds when the bead carries one runnable cont
 		restore();
 	}
 }, fixtureDeadlineS(10) * 1000);
+
+test("BEADACCEPTINTAKE1 static box existence refuses a missing test file at land admission", () => {
+	const root = ownedTmp("bead-acceptance-land-box").path;
+	const repo = join(root, "repo");
+	mkdirSync(join(repo, "tests", "cli"), { recursive: true });
+	writeFileSync(join(repo, "tests", "cli", "existing.test.ts"), 'import { test } from "bun:test";\ntest("land control", () => {});\n');
+	const env = {
+		...process.env,
+		HOME: root,
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+		GIT_CEILING_DIRECTORIES: root,
+	};
+	const git = (args: string[]): string => {
+		const result = runSync(["git", "-C", repo, ...args], { deadline_s: fixtureDeadlineS(30), max_output_bytes: 1 << 20, env });
+		if (result.rc !== 0) throw new Error(`git ${args.join(" ")} -> ${String(result.rc)}: ${new TextDecoder().decode(result.stderr)}`);
+		return new TextDecoder().decode(result.stdout);
+	};
+	git(["init", "-q", "-b", "main"]);
+	git(["config", "user.email", "fixture@example.test"]);
+	git(["config", "user.name", "Fixture"]);
+	git(["add", "-A"]);
+	git(["commit", "-q", "-m", `Bead: ${BEAD} candidate [test]`]);
+	const candidate = git(["rev-parse", "HEAD"]).trim();
+	const acceptance = `- [ ] [a] [build] planted: missing test file and empty filter are refused: \`bun test ./tests/cli/ghost.test.ts -t ''\` -> rc 0\n`;
+	const tracker = stubTracker(acceptance);
+	const restore = tracker.use();
+	try {
+		const refusal = landAcceptanceRefusal(repo, BEAD, `fix(land): missing test box\n\nBead: ${BEAD}\n`, candidate);
+		expect(refusal).not.toBeNull();
+		expect(refusal?.code).toBe("BOX_EXISTENCE_REFUSED");
+		expect(refusal?.message).toContain(BEAD);
+		expect(refusal?.message).toContain("box [a]");
+		expect(refusal?.message).toContain("tests/cli/ghost.test.ts");
+		expect(refusal?.message).toContain("tests/cli/existing.test.ts");
+		expect(refusal?.message).toContain("empty -t filter");
+	} finally {
+		restore();
+	}
+}, fixtureDeadlineS(20) * 1000);
 
 test("BEADACCEPTINTAKE1 message names omp-kit verify --record and the tracker move reports the missing acceptance", () => {
 	const empty = stubTracker("");

@@ -353,6 +353,7 @@
     "tests/cli/board-wake-replay.test.ts": 28,
     "tests/cli/board-wake.test.ts": 1406,
     "tests/cli/bounded-fixture-input.test.ts": 117,
+    "tests/cli/box-existence.test.ts": 204,
     "tests/cli/box-lint-admission.test.ts": 321,
     "tests/cli/box-lint-bundle.test.ts": 55,
     "tests/cli/box-record.test.ts": 997,

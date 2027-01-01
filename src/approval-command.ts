@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { acceptanceDigest } from "./self-replay-receipt.ts";
+import { candidateBoxExistenceRefusal } from "./box-existence.ts";
 import { parseBoxes } from "./verify.ts";
 import { approvalCommand, ApprovalIdentityError, CHANGE_CLASSES, changeIdentity, writeApproval } from "./approval-binding.ts";
 import type { ApprovalRecord, ChangeClass, ChangeIdentity } from "./approval-binding.ts";
@@ -170,6 +171,10 @@ export async function recordApproval(request: ApprovalRequest, deps: ApprovalDep
 	if (overClaimed.length > 0) {
 		return { ok: false, error: { code: "GATE_APPROVAL_REQUIRED", message: `export ${identity.commit} is detected as ${detected.length === 0 ? "no class" : `[${detected.join(", ")}]`}, so --approve-classes cannot name ${classList(overClaimed)}; the record never over-claims`,
 			remediation: `re-run \`${approvalCommand(bead, identity.commit)}${detected.length === 0 ? "" : ` --approve-classes ${detected.join(",")}`}\` covering exactly what the commit changes` } };
+	}
+	const boxRefusal = candidateBoxExistenceRefusal(project, bead, facts.acceptance, identity.commit);
+	if (boxRefusal !== null) {
+		return { ok: false, error: { code: boxRefusal.code, message: boxRefusal.message, remediation: boxRefusal.remediation } };
 	}
 	const record: ApprovalRecord = {
 		schema: 1, bead, export: identity.commit, tree: identity.tree, patch_sha256: identity.patch_sha256,
