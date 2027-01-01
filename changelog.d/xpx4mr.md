@@ -1,0 +1,1 @@
+- The doc-drift check now extracts the two tracked `scripts/` inputs the command registry imports (`scripts/kitlib-manifest-pack.txt` and `scripts/readme-check.ts`), so a push that changes the registry no longer fails with `DOC_DRIFT_SURFACE_UNREADABLE`; any other unknown import still fails closed.
