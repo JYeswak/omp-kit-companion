@@ -3867,7 +3867,7 @@ async function publishExactParentAttempt(
 	let result: CliResult | null = null;
 	let data: Record<string, unknown> = {};
 	let published = false;
-	let reconcile: { state: string | null; applied: boolean; new_head: string | null; reason: string | null } | null = null;
+	let reconcile: { state: string | null; applied: boolean; new_head: string | null; reason: string | null; conflicts?: ConvergeResult["conflicts"]; worktree_written?: number; worktree_untouched?: string[] } | null = null;
 	let release: ExactParentCheckoutRelease = { removed: false, reason: "the release did not run", snapshot: null };
 	try {
 		// Check inherited Git locks before the checkout's first write.
@@ -3906,7 +3906,7 @@ async function publishExactParentAttempt(
 					try {
 						// Catch up to the proved SHA, not a mutable tracking ref; never fetch or wait here.
 						const caught = await convergePublishedTip({ repo, sha: candidate, lockWaitMs: 0 });
-						reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason };
+						reconcile = { state: caught.state, applied: caught.applied, new_head: caught.new_head ?? null, reason: caught.reason, ...(caught.conflicts.length ? { conflicts: caught.conflicts } : {}), ...(caught.worktree_written !== undefined ? { worktree_written: caught.worktree_written } : {}), ...(caught.worktree_untouched?.length ? { worktree_untouched: caught.worktree_untouched } : {}) };
 					} catch (error) {
 						reconcile = { state: null, applied: false, new_head: null, reason: error instanceof Error ? error.message : String(error) };
 					}
