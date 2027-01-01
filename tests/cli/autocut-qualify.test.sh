@@ -29,10 +29,14 @@ git -C "$repo" config user.name t
 mkdir -p "$repo/scripts"
 cat > "$repo/scripts/full-suite-verdict-store.py" <<'PY'
 import os, sys
-assert sys.argv[1] == "require-pass" and sys.argv[sys.argv.index("--role") + 1] == "main"
+assert sys.argv[1] in ("require-pass", "qualification-state") and sys.argv[sys.argv.index("--role") + 1] == "main"
 tree = sys.argv[sys.argv.index("--tree") + 1]
 if tree == os.environ.get("FAIL_TREE", ""):
-    print("FAIL 1")
+    print("FAIL" if sys.argv[1] == "qualification-state" else "FAIL 1")
+    sys.exit(1)
+if sys.argv[1] == "qualification-state" and tree == os.environ.get("UNAVAILABLE_TREE", ""):
+    print("UNAVAILABLE")
+    print("VERDICT_STORE_REASON: corrupt exact record", file=sys.stderr)
     sys.exit(1)
 listed = open(os.environ["PASS_TREES"]).read().split() if os.path.exists(os.environ.get("PASS_TREES", "")) else []
 print("PASS" if tree in listed else "MISS")
@@ -69,16 +73,28 @@ printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"
 export AUTOCUT_RELEASES_JSON="$TMP/releases.json"
 field() { printf '%s\n' "$1" | jq -Rr 'fromjson? | select(.action and .action != "ADVANCE_OK" and .action != "ADVANCE_FAILED") | .'"$2" | tail -n 1; }
 
-# The parent script never reads the local verdict store, so it reaches hosted CI; answer
-# missing to keep the planted run offline and deterministic.
+# AUTOCUTENTRY1: hosted exact CI is checked before verdict lookup; answer green for the exact
+# queried main-push sha so the planted run stays offline and deterministic.
 mkdir -p "$TMP/ci-bin"
 cat > "$TMP/ci-bin/gh" <<'SH'
 #!/bin/sh
-printf '[]\n'
+sha=
+prev=
+for arg in "$@"; do
+	[ "$prev" = "--commit" ] && sha=$arg
+	prev=$arg
+done
+printf '[{"databaseId":2,"headSha":"%s","headBranch":"main","event":"push","status":"completed","conclusion":"success"}]\n' "$sha"
 SH
 chmod +x "$TMP/ci-bin/gh"
 PATH="$TMP/ci-bin:$PATH"
 export PATH
+
+# One snapshot prefilter reads the verdict store directory; a stored family member makes the
+# candidate PRESENT so the candidate-owned typed lookup runs.
+export FULL_SUITE_VERDICT_CACHE_DIR="$TMP/verdict-cache"
+mkdir -p "$FULL_SUITE_VERDICT_CACHE_DIR"
+: > "$FULL_SUITE_VERDICT_CACHE_DIR/$(git -C "$repo" rev-parse "$c1^{tree}").main.fixture.json"
 
 : > "$TMP/qualify-calls"
 cat > "$TMP/qualify-stub.sh" <<'SH'
@@ -125,6 +141,14 @@ if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(calls)" = 1 ]; t
 # 5. A FAIL verdict is not a qualification request: WAIT, and the starter stays uncalled.
 out=$(FAIL_TREE=$(git -C "$repo" rev-parse "$c1^{tree}") sh "$AUTOCUT" run --repo "$repo" 2>&1); rc=$?
 if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(calls)" = 1 ]; then ok; else bad "FAIL must wait without starting qualification: rc=$rc $out"; fi
+# 6. Typed UNAVAILABLE (corrupt stored family) keeps a typed WAIT and dispatches nothing.
+corrupt_tree=$(git -C "$repo" rev-parse "$c1^{tree}")
+printf '{not json\n' > "$FULL_SUITE_VERDICT_CACHE_DIR/$corrupt_tree.main.fixture.json"
+out=$(UNAVAILABLE_TREE="$corrupt_tree" sh "$AUTOCUT" run --repo "$repo" 2>&1); rc=$?
+if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(calls)" = 1 ] \
+	&& printf '%s' "$out" | grep -q 'verdict UNAVAILABLE' \
+	&& printf '%s' "$out" | grep -q 'no qualification intent dispatched'; then ok; else bad "UNAVAILABLE must wait typed without qualification: rc=$rc $out"; fi
+printf '{"verdict":"FAIL"}\n' > "$FULL_SUITE_VERDICT_CACHE_DIR/$corrupt_tree.main.fixture.json"
 
 printf 'autocut-qualify: %s pass %s fail\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
