@@ -84,6 +84,7 @@ async function publishQualification(qualificationSuite: string) {
 		".github/workflows/release-train.yml", ".github/workflows/release.yml",
 		"README.md",
 		"scripts/ac_phase.py", "scripts/agent-trailer-hook.sh", "scripts/bead_lint.py",
+		"scripts/check-bead-replayable.py",
 		"scripts/br-create-guard.py", "scripts/br_create_guard_core.py", "scripts/br-shim.sh",
 		"scripts/br-update-lint.py", "scripts/check-pushed-beads.sh",
 		"scripts/check-staged-br-init.sh", "scripts/close-guard.sh", "scripts/commit-msg-bead.sh",
