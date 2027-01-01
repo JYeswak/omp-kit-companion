@@ -31,55 +31,35 @@ CREATE TABLE IF NOT EXISTS requests (
 );
 CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;
 """
-def log(message: str) -> None:
-    print(f"release-verdict: {message}", flush=True)
-def successful(result: RunResult) -> bool:
-    return result.rc == 0 and not result.timed_out and not result.killed and not result.truncated
+def log(message: str) -> None: print(f"release-verdict: {message}", flush=True)
+def successful(result: RunResult) -> bool: return result.rc == 0 and not result.timed_out and not result.killed and not result.truncated
 def git(root: Path, *args: str, deadline: int = 30) -> str:
     result = run(["git", "-C", str(root), *args], deadline_s=deadline, max_output_bytes=8 << 20)
     if not successful(result):
         sys.stderr.buffer.write(result.stderr)
         raise RuntimeError(f"git {args[0]} failed (rc={result.rc}, timeout={result.timed_out})")
     return result.stdout.decode().strip()
-def producer(*args: str) -> list[str]:
-    return ["sh", str(Path(__file__).resolve().with_name("release-verdict.sh")), *args]
-def state_dir(root: Path) -> Path:
-    return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "release-qualification"
+def producer(*args: str) -> list[str]: return ["sh", str(Path(__file__).resolve().with_name("release-verdict.sh")), *args]
+def state_dir(root: Path) -> Path: return Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "omp-kit" / "release-qualification"
 def scratch_dir(root: Path) -> Path:
-    scratch = state_dir(root) / "tmp"
-    scratch.mkdir(parents=True, exist_ok=True, mode=0o700)
-    return scratch
+    scratch = state_dir(root) / "tmp"; scratch.mkdir(parents=True, exist_ok=True, mode=0o700); return scratch
 def producer_env(root: Path) -> dict[str, str]:
-    env = dict(os.environ)
-    env.pop("TMP", None)
-    env.pop("TEMP", None)
-    env["TMPDIR"] = str(scratch_dir(root))
-    env.pop("RELEASE_VERDICT_ROOT", None)
-    env.pop("RELEASE_VERDICT_COPY", None)
-    env["RELEASE_VERDICT_REPO"] = str(root)
-    return env
+    env = {key: value for key, value in os.environ.items() if key not in ("TMP", "TEMP", "RELEASE_VERDICT_ROOT", "RELEASE_VERDICT_COPY")}
+    env["TMPDIR"] = str(scratch_dir(root)); env["RELEASE_VERDICT_REPO"] = str(root); return env
 def readback(root: Path, sha: str) -> dict | None:
-    result = run(producer("--commit", sha, "--no-fetch", "--readback"),
-                 cwd=root, env=producer_env(root), deadline_s=30)
+    result = run(producer("--commit", sha, "--no-fetch", "--readback"), cwd=root, env=producer_env(root), deadline_s=30)
     if successful(result) and result.stdout.strip():
         try:
             evidence = json.loads(result.stdout.splitlines()[-1])
-            if evidence is None or (isinstance(evidence, dict) and evidence.get("result") in ("PASS", "FAIL")):
-                return evidence
-        except ValueError:
-            pass
-    sys.stderr.buffer.write(result.stderr)
-    log(f"readback unavailable for {sha} (rc={result.rc}, timeout={result.timed_out})")
-    return None
+            if evidence is None or (isinstance(evidence, dict) and evidence.get("result") in ("PASS", "FAIL")): return evidence
+        except ValueError: pass
+    sys.stderr.buffer.write(result.stderr); log(f"readback unavailable for {sha} (rc={result.rc}, timeout={result.timed_out})"); return None
 def trailer(root: Path, sha: str, key: str, pattern: re.Pattern[str]) -> str | None:
-    value = git(root, "show", "-s", f"--format=%(trailers:key={key},valueonly,unfold)", sha)
-    return value if pattern.fullmatch(value) else None
+    value = git(root, "show", "-s", f"--format=%(trailers:key={key},valueonly,unfold)", sha); return value if pattern.fullmatch(value) else None
 BOARD_POST_LIMIT = 600  # Fleet rule J-2026-12-02-37: Kit refuses longer Board posts.
 STORE_NOTE = "in the release-verdict store"
-def board_sanitize(value: str | None) -> str:
-    return "".join(c if c.isprintable() and c not in "@[]`" else "?" for c in (value or "unknown"))
-def board_text(value: str | None, limit: int) -> str:
-    return board_sanitize(value)[:limit]
+def board_sanitize(value: str | None) -> str: return "".join(c if c.isprintable() and c not in "@[]`" else "?" for c in (value or "unknown"))
+def board_text(value: str | None, limit: int) -> str: return board_sanitize(value)[:limit]
 AUTOCUT_ACTIONS = frozenset({"FAILED", "REFUSED", "WAIT", "STALLED", "PUBLISHED"})
 def page_reason(v: object, n: int) -> str: return board_sanitize(" ".join(str(v or "").split()))[:max(1, n)]
 def page_read(path: Path, limit: int = 4 << 20) -> list[dict]:
@@ -87,9 +67,7 @@ def page_read(path: Path, limit: int = 4 << 20) -> list[dict]:
     except OSError: return []
     rows = []
     for line in raw.splitlines():
-        try:
-            row = json.loads(line)
-            if isinstance(row, dict): rows.append(row)
+        try: row = json.loads(line); rows.append(row) if isinstance(row, dict) else None
         except ValueError: pass
     return rows
 def page_overdue(rows: list[dict], now: float) -> bool:
@@ -104,8 +82,7 @@ def page_overdue(rows: list[dict], now: float) -> bool:
     return now - (sel if sel is not None else (first if first is not None else now)) > 86400
 def page_write(path: Path, doc: dict) -> None:
     try:
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        text = json.dumps(doc, sort_keys=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700); text = json.dumps(doc, sort_keys=True)
         if len(text.encode("utf-8")) > 4096: text = json.dumps({"status": doc.get("status"), "truncated": True}, sort_keys=True)
         tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
         with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as h: h.write(text + "\n")
@@ -116,8 +93,7 @@ def page_identity(env: dict[str, str]) -> tuple[str | None, str | None]:
     m = re.fullmatch(r"local:user:josh\+([a-z][a-z0-9-]{0,31})", raw)
     chief = raw if m and m.group(1) == "peachleopard" else None
     if not raw:
-        name = env.get("OMP_KIT_CHIEF_PROFILE") or env.get("AUTOCUT_CHIEF_PROFILE") or "peachleopard"
-        chief = "local:user:josh+" + name.lower() if PROFILE.fullmatch(name) and name.lower() == "peachleopard" else None
+        name = env.get("OMP_KIT_CHIEF_PROFILE") or env.get("AUTOCUT_CHIEF_PROFILE") or "peachleopard"; chief = "local:user:josh+" + name.lower() if PROFILE.fullmatch(name) and name.lower() == "peachleopard" else None
     profile = env.get("OMP_KIT_AUTOCUT_PROFILE") or env.get("BOARD_PROFILE") or env.get("AGENT_NAME") or "omp-kit-autocut"
     return chief, profile if isinstance(profile, str) and PROFILE.fullmatch(profile) else None
 def page_dispatch(root: Path, log_path: Path, row: dict, env: dict[str, str]) -> None:
@@ -304,16 +280,24 @@ def published(root: Path, expected: str | None) -> list[tuple[str, str]]:
             return []
         time.sleep(min(2, max(0, until - time.monotonic())))
 def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
-            expected: str | None, base: str | None, owner: str | None) -> None:
+            expected: str | None, base: str | None, owner: str | None, exact: bool = False) -> None:
     with db:
         db.execute("BEGIN IMMEDIATE")
         saved = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
         indices = {sha: i for i, (sha, _) in enumerate(rows)}
+        if exact:
+            if expected is None or expected not in indices: raise RuntimeError(f"exact qualification requires {expected} on hosted first-parent main")
+            try: pending = db.execute("SELECT sha FROM requests WHERE done=0 AND sha != ? LIMIT 1", (expected,)).fetchone()
+            except sqlite3.Error: raise RuntimeError("pending qualification requests are unreadable; exact qualification refused") from None
+            if pending is not None: raise RuntimeError(f"another qualification request {pending[0]} is still open; exact qualification refused")
+            db.execute("INSERT OR IGNORE INTO requests(sha, created) VALUES (?, ?)", (expected, int(time.time())))
+            if owner is not None: db.execute("UPDATE requests SET owner=COALESCE(owner, ?) WHERE sha=?", (owner, expected))
+            db.execute("INSERT OR REPLACE INTO frontier(id, sha) VALUES (1, ?)", (expected,))
+            return
         if saved is not None and saved[0] not in indices:
             rows = first_parent(root)
             indices = {sha: i for i, (sha, _) in enumerate(rows)}
-            if saved[0] not in indices:
-                raise RuntimeError(f"hosted main no longer includes frontier {saved[0]}")
+            if saved[0] not in indices: raise RuntimeError(f"hosted main no longer includes frontier {saved[0]}")
             if expected is not None and expected not in indices:
                 raise RuntimeError(f"{expected} is no longer on hosted first-parent main")
         if saved is None:
@@ -574,25 +558,29 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         return
             time.sleep(1)
     log("worker deadline reached; unresolved requests remain durable")
-def detach() -> None:
+def commit_exact(state, root, rows, expected, base, owner) -> bool:
+    with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db: db.executescript(SCHEMA); enqueue(db, root, rows, expected, base, owner, exact=True)
+    return True
+def detach(commit=None) -> None:
     read_fd, write_fd = os.pipe()
     pid = os.fork()
     if pid:
         os.close(write_fd)
         try:
-            os.read(read_fd, 1)
+            ok = os.read(read_fd, 1) == b"1"
         finally:
             os.close(read_fd)
-        os._exit(0)
-    os.close(read_fd)
+        os._exit(0 if ok else 1)
+    os.close(read_fd); ok = False
     try:
         os.setsid()
         sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
         import pysafe  # noqa: E402  (sibling module; released and checkout layouts both keep it beside this file)
         pysafe.reaper_child_reset()
+        ok = commit() if commit is not None else True
     finally:
         try:
-            os.write(write_fd, b"1")
+            os.write(write_fd, b"1" if ok else b"0")
         finally:
             os.close(write_fd)
 def record_timestamp(value: object) -> float | None:
@@ -760,7 +748,12 @@ def main(argv: list[str]) -> int:
     quiet = int(os.environ.get("OMP_KIT_RELEASE_VERDICT_QUIET_S", str(QUIET_S)))
     if not 0 <= quiet <= 86400:
         raise SystemExit("release-verdict: quiet interval must be 0..86400 seconds")
-    detach()
+    exact = os.environ.get("OMP_KIT_RELEASE_VERDICT_EXACT") == "1"
+    exact_tree = os.environ.get("OMP_KIT_RELEASE_VERDICT_EXACT_TREE") or None
+    if exact and (expected is None or not OID.fullmatch(expected)):
+        raise SystemExit("release-verdict: exact qualification requires an exact commit")
+    if not exact:
+        detach()
     priority = os.getpriority(os.PRIO_PROCESS, 0)
     if priority < 10:
         os.nice(10 - priority)
@@ -775,9 +768,15 @@ def main(argv: list[str]) -> int:
         log(f"reconciliation skipped: no hosted first-parent main rows to qualify"
             + (f" for {expected}" if expected else ""))
         return 1
+    if exact and exact_tree and git(root, "rev-parse", f"{expected}^{{tree}}") != exact_tree:
+        log(f"{expected} does not match admitted exact tree {exact_tree}; exact qualification refused")
+        return 1
+    if exact:
+        detach(lambda: commit_exact(state, root, rows, expected, base, owner))
     with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db:
         db.executescript(SCHEMA)
-        enqueue(db, root, rows, expected, base, owner)
+        if not exact:
+            enqueue(db, root, rows, expected, base, owner, exact=False)
         try:
             lock = private_lock({"namespace": "release-qualification", "name": "worker"},
                                 state_dir=str(state), deadline_s=0)

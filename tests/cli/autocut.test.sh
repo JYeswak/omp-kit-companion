@@ -22,6 +22,7 @@ git -C "$repo" config user.email t@example.invalid
 export GIT_CEILING_DIRECTORIES="$TMP"
 git -C "$repo" config user.name t
 mkdir -p "$repo/scripts"
+# shellcheck disable=SC2016 # literal fixture stub expands $PASS_SHAS when the candidate runs it
 printf 'printf "suite started\\n" >"$PASS_SHAS.suite"\nexit 4\n' > "$repo/scripts/release-verdict.sh"
 printf '# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n\n- Base.\n' > "$repo/CHANGELOG.md"
 mkdir -p "$repo/src" "$repo/changelog.d"
@@ -48,7 +49,7 @@ c3=$(commit 0.1.1 "work three")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
 tree() { git -C "$repo" rev-parse "$1^{tree}"; }
-export PASS_SHAS="$TMP/pass-shas" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
+export PASS_SHAS="$TMP/pass-shas" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true OMP_KIT_AUTOCUT_DEV=1
 releases() { # PUBLISHED_AT for v0.1.0
 	printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"%s"}]]\n' "$1" > "$TMP/releases.json"
 }
