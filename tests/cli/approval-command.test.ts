@@ -43,6 +43,8 @@ function fixture(sourceAlongsideTests?: string): { repo: string; env: Record<str
 	git(repo, ["config", "user.email", "fixture@example.test"]);
 	git(repo, ["config", "user.name", "Fixture"]);
 	writeFileSync(join(repo, "src", "one.ts"), "export const one = 1;\n");
+	writeFileSync(join(repo, "tests", "a.test.ts"), 'import { test } from "bun:test";\ntest("a", () => {});\n');
+	writeFileSync(join(repo, "tests", "b.test.ts"), 'import { test } from "bun:test";\ntest("b", () => {});\n');
 	git(repo, ["add", "-A"]);
 	git(repo, ["-c", "core.hooksPath=/dev/null", "commit", "-q", "-m", "base"]);
 	writeFileSync(join(repo, "src", "two.ts"), "export const two = 2;\n");
@@ -121,6 +123,8 @@ describe("MAINMOVES approval carry", () => {
 		git(repo, ["config", "user.email", "fixture@example.test"]);
 		git(repo, ["config", "user.name", "Fixture"]);
 		writeFileSync(join(repo, "src", "app.ts"), Array.from({ length: 12 }, (_, i) => `export const line${i} = ${i};`).join("\n") + "\n");
+		writeFileSync(join(repo, "tests", "a.test.ts"), 'import { test } from "bun:test";\ntest("a", () => {});\n');
+		writeFileSync(join(repo, "tests", "b.test.ts"), 'import { test } from "bun:test";\ntest("b", () => {});\n');
 		git(repo, ["add", "-A"]);
 		git(repo, ["commit", "-q", "-m", "base [test]"]);
 		const base = git(repo, ["rev-parse", "HEAD"]).trim();
@@ -322,6 +326,24 @@ describe("AUTHORVERIFY1 review approve", () => {
 		expect(outcome.error.code).toBe("GATE_APPROVAL_REQUIRED");
 		expect(outcome.error.message).toContain("test");
 		expect(outcome.error.message).toContain("--approve-classes names [no classes]");
+		expect(readApproval(f.env, BEAD)).toBeNull();
+	});
+
+	test("BOXEXISTS1 planted: missing test file and empty filter refused at review approve", async () => {
+		const f = fixture();
+		const bad = "- [ ] [a] [build] planted: missing test file and empty filter are refused: `bun test tests/cli/ghost.test.ts -t ''` -> rc 0\n";
+		const outcome = await recordApproval(
+			{ bead: BEAD, export: f.touchesTests, project: f.repo, actor: "Reviewer", approveClasses: ["test"] },
+			{ env: f.env, readBead: async () => ({ assignee: "Author Seat", acceptance: bad }) },
+		);
+		expect(outcome.ok).toBe(false);
+		if (outcome.ok) return;
+		expect(outcome.error.code).toBe("BOX_EXISTENCE_REFUSED");
+		expect(outcome.error.message).toContain(BEAD);
+		expect(outcome.error.message).toContain("box [a]");
+		expect(outcome.error.message).toContain("tests/cli/ghost.test.ts");
+		expect(outcome.error.message).toContain("tests/two.test.ts");
+		expect(outcome.error.message).toContain("empty -t filter");
 		expect(readApproval(f.env, BEAD)).toBeNull();
 	});
 
