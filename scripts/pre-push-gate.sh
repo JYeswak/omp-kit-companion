@@ -356,7 +356,7 @@ fi
 gate_body() {
 gate_t0=$(date +%s)
 archive="$archive_root/tree"
-git -C "$ROOT" archive "$local_sha" | tar -xf - -C "$archive"
+mkdir -p "$archive/var/agent-tmp" && : >"$archive/var/agent-tmp/.export-stamp" && git -C "$ROOT" archive "$local_sha" -- . ':(exclude)var' | tar -xf - -C "$archive" || exit 1
 set -- --archive-dir "$archive"
 if [ -n "${base_ref:-}" ]; then
 	changed=$(git -C "$ROOT" diff --no-renames --name-only "$base_ref" "$local_sha")
@@ -398,7 +398,7 @@ gate_scripts="$archive"
 if [ -n "${base_ref:-}" ]; then
 	base_archive="$base_root/tree"
 	trusted_base=${trusted_ref:-$base_ref}
-	git -C "$ROOT" archive "$trusted_base" | tar -xf - -C "$base_archive" || { printf 'pre-push-gate: cannot extract base archive\n' >&2; exit 1; }
+	if ! { mkdir -p "$base_archive/var/agent-tmp" && : >"$base_archive/var/agent-tmp/.export-stamp" && git -C "$ROOT" archive "$trusted_base" -- . ':(exclude)var' | tar -xf - -C "$base_archive"; }; then printf 'pre-push-gate: cannot extract base archive\n' >&2; exit 1; fi
 	gate_scripts="$base_archive"
 fi
  # PUSHIDENTITY1: resolve the pushing seat first from the base archive; refuse an unidentified push before judging.
@@ -504,7 +504,6 @@ else
 fi
 # Base owns policy and the bounded bootstrap; its required contracts must remain present.
 # Candidate PASS is mandatory, so GATE2's extra base execution cannot change admission.
-mkdir -p "$gate_scripts/var/agent-tmp"
 checker_contracts() {
 	contract_root=$1
 	contract_role=$2
@@ -597,20 +596,14 @@ fi
 # are reported in list order; any red refuses the push after all have finished. The ones that pass
 # are handed to fresh-gate, which does not run them again in the focused stage.
 contract_pids=""
-mkdir -p "$archive_root/contracts"
-# The contracts resolve var/agent-tmp under their own tree and expect it to exist; run one after
-# another, an earlier contract always created it first. In parallel, create it before any starts.
-mkdir -p "$contract_root/var/agent-tmp"
+mkdir -p "$archive_root/contracts" "$archive_root/contract-tmp"
+# Trusted judge contracts run in their own stamped tree with scratch outside the archive.
 for checker_test in $contract_run; do
 	(
 		# gate_body runs under set -e: capture the status in an AND-OR list, or a red contract ends
 		# this subshell before its code is written and reads back as 1.
 		contract_child_rc=0
-		TMPDIR="$gate_scripts/var/agent-tmp" python3 "$gate_scripts/scripts/suite-metrics.py" run \
-			--record "$archive_root/contracts/$contract_role-$checker_test.json" \
-			--path "tests/cli/$checker_test" --runner sh --tree "$local_sha" \
-			--cwd "$contract_root" --deadline "${FULL_SUITE_TIMEOUT_SECS:-1800}" -- sh "$contract_root/tests/cli/$checker_test" \
-			>"$archive_root/contracts/$checker_test.out" 2>&1 || contract_child_rc=$?
+		TMPDIR="$archive_root/contract-tmp" python3 -c 'import runpy, sys; sys.argv = sys.argv[1:]; runpy.run_path(sys.argv[0], run_name="__main__")' "$gate_scripts/scripts/suite-metrics.py" run --record "$archive_root/contracts/$contract_role-$checker_test.json" --path "tests/cli/$checker_test" --runner sh --tree "$local_sha" --cwd "$contract_root" --deadline "${FULL_SUITE_TIMEOUT_SECS:-1800}" -- sh "$contract_root/tests/cli/$checker_test" >"$archive_root/contracts/$checker_test.out" 2>&1 || contract_child_rc=$?
 		printf '%s\n' "$contract_child_rc" >"$archive_root/contracts/$checker_test.rc"
 	) &
 	contract_pids="$contract_pids $!"
@@ -719,7 +712,8 @@ fi
 # data before the candidate can judge itself. Unchanged judging code needs no
 # duplicate run. RUNFROMTREE1 still requires the candidate runner/contracts;
 # only its focused report may qualify its main-role full-suite verdict.
-checker_contracts "$archive" candidate
+candidate_contract_root="$archive"; if [ "$gate_scripts" != "$archive" ]; then candidate_contract_root="$archive_root/contract-tree"; if ! { mkdir -p "$candidate_contract_root/var/agent-tmp" && : >"$candidate_contract_root/var/agent-tmp/.export-stamp" && git -C "$ROOT" archive "$local_sha" -- . ':(exclude)var' | tar -xf - -C "$candidate_contract_root"; }; then printf 'pre-push-gate: cannot stage contract tree\n' >&2; exit 1; fi; fi
+checker_contracts "$candidate_contract_root" candidate
 ledger_git=$(git -C "$ROOT" rev-parse --absolute-git-dir) || { printf 'pre-push-gate: cannot resolve git dir for fresh-gate ledger\n' >&2; exit 1; }
 # NODOUBLEPASS1 (ompkit-bp50d): the focused gate reports what it ran GREEN on this tree; the verdict
 # below runs only the complement. The report lives beside the archive, inside this gate's owned dir.
@@ -735,10 +729,11 @@ focus_budget=$((${PRE_PUSH_BUDGET_SECS:-55} - gate_elapsed - 15))
 printf 'push budget: %ss used before the focused stage; focused budget %ss\n' "$gate_elapsed" "${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}"; export FRESH_GATE_FAST_ONLY=1
 if [ -n "${base_ref:-}" ] && [ "$base_gate_changed" = 1 ]; then
 	printf '== fresh-gate role=base\n'
+	base_judge_tree="$archive_root/base-judge-tree"; if ! { mkdir -p "$base_judge_tree/var/agent-tmp" && : >"$base_judge_tree/var/agent-tmp/.export-stamp" && git -C "$ROOT" archive "$local_sha" -- . ':(exclude)var' | tar -xf - -C "$base_judge_tree"; }; then printf 'pre-push-gate: cannot stage base judge tree\n' >&2; exit 1; fi
 	FRESH_GATE_TEST_BUDGET_SECS="${FRESH_GATE_TEST_BUDGET_SECS:-$focus_budget}" \
 	FRESH_GATE_REPO="$ROOT" FRESH_GATE_LEDGER="$ledger_git/omp-kit/fresh-gate-runs.jsonl" \
 	FRESH_GATE_PASSED_OUT="$archive_root/base-focused-passed.txt" FRESH_GATE_PASSED_IN="$archive_root/contracts-passed.txt" \
-		sh "$gate_scripts/scripts/fresh-gate.sh" "$@"
+		sh "$gate_scripts/scripts/fresh-gate.sh" "$@" --archive-dir "$base_judge_tree"
 	# GATESPEED1 (ompkit-774u.71): when the candidate's judging files hash to the base's judge (a change
 	# under src/ or tests/ only), both passes run the same runner on the same tree, so the base pass's
 	# focused GREEN is the candidate pass's answer; the full-suite cache reuses on the same three keys.
