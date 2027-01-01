@@ -436,7 +436,7 @@ test("PRREOPEN1: a pull request found by its short branch is updated, never crea
 
 /** Commit `.omp/pr-ci.json` on the fixture's main and publish it to its origin, so origin/main carries it.
  * The candidate branch is untouched: the declaration must be read from the trusted base, not from HEAD. */
-function declareOnMain(work: string, body: string, workflowFiles: string[] = []): void {
+function declareOnMain(work: string, body: string, workflowFiles: string[] = [], jobName = "contract"): void {
 	// Branch from the trusted base every time, so a second declaration fast-forwards its origin; drop the
 	// candidate's own copy first, since a tracked file on the base may not be overwritten by an untracked one.
 	try { rmSync(join(work, ".omp", "pr-ci.json"), { force: true }); } catch { /* absent is the normal case */ }
@@ -444,9 +444,9 @@ function declareOnMain(work: string, body: string, workflowFiles: string[] = [])
 	git(work, ["checkout", "-q", "-B", "declaration-tmp", "origin/main"]);
 	mkdirSync(join(work, ".omp"), { recursive: true });
 	writeFileSync(join(work, ".omp", "pr-ci.json"), body);
-	// A declaration is only satisfiable when the trunk really carries that workflow file.
+	// A declaration is only satisfiable when the trunk really carries that workflow file; it names a real job matching the PR check rows.
 	mkdirSync(join(work, ".github", "workflows"), { recursive: true });
-	for (const file of workflowFiles) writeFileSync(join(work, ".github", "workflows", file), "name: placeholder\non: pull_request\n");
+	for (const file of workflowFiles) writeFileSync(join(work, ".github", "workflows", file), `name: placeholder\non: pull_request\njobs:\n  ${jobName}:\n    name: ${jobName}\n    runs-on: ubuntu-latest\n`);
 	git(work, ["add", ".omp/pr-ci.json", ".github/workflows"]);
 	git(work, ["-c","user.email=fixture@example.invalid","-c","user.name=Fixture","commit","-q", "-m","declare the pr ci workflows [test]"]);
 	git(work, ["push", "-q", "origin", "HEAD:main"]);
@@ -480,7 +480,7 @@ test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a ca
 	// No declaration: the fleet default still reads ci.yml, so nothing changes for existing repositories.
 	expect(prCiForCommit(work, sha).state, "no declaration on main: the fleet default gates").toBe("green");
 	// clutterfreespaces.ios' shape: the only workflow is cfs-worker-deploy-checks, declared on main.
-	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"]);
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks"] }), ["cfs-worker-deploy-checks.yml"], "deploy");
 	const carrying = candidateCarrying(work, "carrying");
 	const carryingHead = () => JSON.stringify([{ number: 7, url: "https://example.invalid/pr/7", headRefOid: carrying }]);
 	const carryingView = () => JSON.stringify({ headRefOid: carrying, baseRefName: "main", url: "https://example.invalid/pr/7" });
@@ -508,13 +508,13 @@ test("PRWORKFLOWID1: the gate workflow is declared on the trusted base, and a ca
 	writeFileSync(join(work, ".omp", "pr-ci.json"), JSON.stringify({ workflows: ["anything-goes"] }));
 	expect(prCiForCommit(work, sha).state, "a candidate's own declaration is ignored").toBe("pending");
 	// A declaration naming a workflow the trunk does not carry reads pending with the name, never green.
-	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks", "not-in-the-tree"] }), ["cfs-worker-deploy-checks.yml"]);
+	declareOnMain(work, JSON.stringify({ workflows: ["cfs-worker-deploy-checks", "not-in-the-tree"] }), ["cfs-worker-deploy-checks.yml"], "deploy");
 	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
 	const unknownWorkflow = prCiForCommit(work, sha);
 	expect(unknownWorkflow.state).toBe("pending");
 	expect(unknownWorkflow.detail).toContain("not-in-the-tree");
 	// A malformed declaration on main is unavailable, never a silent fallback to a different gate.
-	declareOnMain(work, "{\"workflows\": \"cfs-worker-deploy-checks\"}", ["cfs-worker-deploy-checks.yml"]);
+	declareOnMain(work, "{\"workflows\": \"cfs-worker-deploy-checks\"}", ["cfs-worker-deploy-checks.yml"], "deploy");
 	gh.set({ search: withHead(), view: view(), checks: rows(["cfs-worker-deploy-checks.yml"]) });
 	const malformed = prCiForCommit(work, sha);
 	expect(malformed.state).toBe("unavailable");
