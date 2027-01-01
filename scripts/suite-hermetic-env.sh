@@ -97,13 +97,49 @@ if "\n" in options.suite or "\r" in options.suite:
 
 # PYCACHE1 (ompkit-fp72.120.16.249): fixtures give python3 fresh HOMEs, and Apple's python3 keeps bytecode under
 # $HOME, so every fixture python3 recompiled and rewrote its imports (18.5 s of one 23.2 s create guard under
-# load). Both environment modes share one bytecode cache per archive, inside its gitignored var/; bytecode is
-# keyed on source path and mtime, so one archive's cache never serves another's sources.
-pycache = archive / "var" / "pycache"
+# load). Each suite owns its bytecode cache inside its owned scratch, keyed on source path and mtime.
+# EXPORTVAR1 (ompkit-t6c6z): the trusted runner validates incoming archive bytes once before any
+# worker starts and exports OMP_KIT_ARCHIVE_VALIDATED for this exact archive; subsequent helpers
+# accept the shared archive scratch area. Without that runner binding, validate the producer shape:
+# var/agent-tmp real dir + regular .export-stamp only, refusing copied pycache and any other var/ path.
+runner_validated = False
+validated_archive = os.environ.get("OMP_KIT_ARCHIVE_VALIDATED")
+if validated_archive:
+    try:
+        runner_validated = Path(validated_archive).resolve(strict=True) == archive
+    except OSError:
+        runner_validated = False
+if not runner_validated:
+    var_dir = archive / "var"
+    if var_dir.is_symlink() or (var_dir.exists() and not var_dir.is_dir()):
+        refuse("archive var/ is not a real directory")
+    if var_dir.exists():
+        try:
+            entries = sorted(var_dir.iterdir())
+        except OSError as error:
+            refuse("cannot inspect archive var directory: " + str(error))
+        for entry in entries:
+            if entry.name != "agent-tmp":
+                refuse("archive var/ holds a path the gate did not create: " + entry.relative_to(archive).as_posix())
+        agent_tmp = var_dir / "agent-tmp"
+        if agent_tmp.is_symlink() or not agent_tmp.is_dir():
+            refuse("archive var/agent-tmp is not the producer scratch directory")
+        stamp = agent_tmp / ".export-stamp"
+        if stamp.is_symlink() or not stamp.is_file():
+            refuse("archive var/agent-tmp has no producer export stamp")
+        try:
+            extra = sorted(entry for entry in agent_tmp.iterdir() if entry.name != ".export-stamp")
+        except OSError as error:
+            refuse("cannot inspect archive var/agent-tmp: " + str(error))
+        if extra:
+            refuse("archive var/agent-tmp holds a path the gate did not create: " + extra[0].relative_to(archive).as_posix())
+pycache = scratch / "pycache"
+if pycache.is_symlink():
+    refuse("suite bytecode cache is a symlink")
 try:
     pycache.mkdir(parents=True, exist_ok=True)
 except OSError as error:
-    refuse("cannot create the archive bytecode cache: " + str(error))
+    refuse("cannot create the suite bytecode cache: " + str(error))
 
 
 def mark_exec() -> None:

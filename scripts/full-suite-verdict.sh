@@ -341,15 +341,14 @@ cleanup_archive() {
 	if [ "$OWN_ARCHIVE" = 1 ]; then kitlib_tmp_cleanup "$ARCHIVE_DIR" 2>/dev/null || :; fi
 	return 0
 }
-if [ "$OWN_ARCHIVE" = 1 ] && ! git -C "$ROOT" archive "$COMMIT" | tar -xf - -C "$ARCHIVE_DIR"; then
+if [ "$OWN_ARCHIVE" = 1 ] && ! { mkdir -p "$ARCHIVE_DIR/var/agent-tmp" && : >"$ARCHIVE_DIR/var/agent-tmp/.export-stamp" && git -C "$ROOT" archive "$COMMIT" -- . ':(exclude)var' | tar -xf - -C "$ARCHIVE_DIR"; }; then
 	cleanup_archive
 	fail "cannot export candidate $COMMIT"
 	exit 1
 fi
-if [ ! -d "$ARCHIVE_DIR/tests" ]; then
-	cleanup_archive
-	fail "candidate archive has no tests/ tree"
-	exit 1
+if [ "${OMP_KIT_ARCHIVE_VALIDATED:-}" = "$ARCHIVE_DIR" ]; then export_var_residue=; else export_var_residue=$(find "$ARCHIVE_DIR/var" -mindepth 1 ! -path "$ARCHIVE_DIR/var/agent-tmp" ! -path "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" -print 2>/dev/null | head -n 1); { [ -z "$export_var_residue" ] && { [ ! -e "$ARCHIVE_DIR/var" ] || { [ -d "$ARCHIVE_DIR/var" ] && [ ! -L "$ARCHIVE_DIR/var" ] && [ -d "$ARCHIVE_DIR/var/agent-tmp" ] && [ ! -L "$ARCHIVE_DIR/var/agent-tmp" ] && [ -f "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" ] && [ ! -L "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" ]; }; }; } || export_var_residue=${export_var_residue:-$ARCHIVE_DIR/var}; fi; export OMP_KIT_ARCHIVE_VALIDATED="$ARCHIVE_DIR"
+if [ ! -d "$ARCHIVE_DIR/tests" ] || [ -n "$export_var_residue" ]; then
+	cleanup_archive; fail "candidate archive is missing tests/ or carries pre-existing var/: ${export_var_residue:-$ARCHIVE_DIR/tests}"; exit 1
 fi
 # JUDGEIDENT1: a main-role verdict qualifies the tree it judges with that tree's own judge. The judging closure is the
 # scripts this run executes (SCRIPT_DIR) and ships to every shard; launched from another checkout (the canonical working
@@ -812,8 +811,8 @@ run_suite() {
 		# the fresh-gate process's save-only disk observer. Keep nested heavy calls on statfs; their physical
 		# 10 GiB floor still refuses when the suite cannot fit.
 		export OMP_KIT_DISK_OBSERVER=statfs
-		export KITLIB_TMP_ROOT="$ARCHIVE_DIR/var/agent-tmp"
-		mkdir -p "$KITLIB_TMP_ROOT"
+		suite_tmp_root=$(CDPATH='' cd -- "$ARCHIVE_DIR/.." && pwd -P) || exit 1
+		export KITLIB_TMP_ROOT="$suite_tmp_root"
 		. "$ARCHIVE_DIR/scripts/kitlib-tmp.sh"
 		# The full suite is a sibling of the pre-push harness; its inherited TMPDIR may
 		# be the harness's plain bucket. Give every suite a private owned temp root.
