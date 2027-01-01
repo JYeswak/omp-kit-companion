@@ -1,0 +1,175 @@
+#!/bin/sh
+# export-var.test.sh -- EXPORTVAR1 (ompkit-t6c6z): the gate's exported tree never carries the
+# checkout's gitignored var/ (bytecode caches, verdict caches, fixtures). The real pre-push archive
+# producer excludes root var/ and stamps only its own var/agent-tmp; fresh-gate refuses a supplied
+# archive whose var/ predates the export, and suite-hermetic-env refuses it before any suite.
+# FRESH_GATE_SCRIPT and PRE_PUSH_GATE_SCRIPT swap in parent copies for the planted negatives.
+set -u
+REPO=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd -P)
+GATE=${FRESH_GATE_SCRIPT:-$REPO/scripts/fresh-gate.sh}
+PRE_PUSH=${PRE_PUSH_GATE_SCRIPT:-$REPO/scripts/pre-push-gate.sh}
+case "$GATE" in /*) ;; *) GATE=$(pwd -P)/$GATE ;; esac
+case "$PRE_PUSH" in /*) ;; *) PRE_PUSH=$(pwd -P)/$PRE_PUSH ;; esac
+REPO_TMP="$REPO/var/agent-tmp"
+mkdir -p "$REPO_TMP" || exit 1
+# shellcheck source=scripts/kitlib-tmp.sh
+. "$REPO/scripts/kitlib-tmp.sh"
+KITLIB_TMP_ROOT=${KITLIB_TMP_ROOT:-$REPO_TMP} kitlib_tmp TMP export-var-test || exit 1
+
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR BEADS_DB
+export GIT_CEILING_DIRECTORIES="$TMP"
+export GIT_CONFIG_NOSYSTEM=1
+export GIT_CONFIG_GLOBAL=/dev/null
+
+pass=0
+fail=0
+ok() { if [ "$1" = 0 ]; then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL %s\n' "$2"; fi; }
+
+# Fixture checkout: non-empty gitignored var/pycache, with one force-added path so a stock archive
+# carries checkout var/ bytes (the parent producer does; the fixed producer excludes them).
+repo="$TMP/repo"
+mkdir -p "$repo/scripts" "$repo/var/pycache" "$repo/var/fixtures"
+printf 'var/\n' > "$repo/.gitignore"
+printf 'keep\n' > "$repo/scripts/keep.sh"
+printf 'carried\n' > "$repo/var/pycache/checkout.pyc"
+printf 'untracked\n' > "$repo/var/pycache/untracked.pyc"
+printf 'fixture\n' > "$repo/var/fixtures/state.json"
+git init -q -b main "$repo" || {
+	printf 'export-var: git init failed\n' >&2
+	exit 1
+}
+git -C "$repo" config user.email export-var@example.invalid
+git -C "$repo" config user.name export-var-test
+git -C "$repo" add .gitignore scripts/keep.sh
+git -C "$repo" add -f var/pycache/checkout.pyc
+GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z \
+	git -C "$repo" commit -qm "fixture with non-empty gitignored var/pycache" || {
+	printf 'export-var: fixture commit failed\n' >&2
+	exit 1
+}
+commit=$(git -C "$repo" rev-parse HEAD)
+
+# Run the real archive-production block cut out of the pre-push gate, so the fixture exercises the
+# mounted path that builds the tree fresh-gate receives with --archive-dir.
+snippet="$TMP/pre-push-archive.sh"
+awk '
+	/^[[:space:]]*archive="\$archive_root\/tree"[[:space:]]*$/ { on = 1 }
+	on && /^[[:space:]]*set -- --archive-dir "\$archive"[[:space:]]*$/ { exit }
+	on { print }
+' "$PRE_PUSH" > "$snippet"
+grep -qF "git -C \"\$ROOT\" archive" "$snippet" || {
+	printf 'export-var: pre-push archive block not found in %s\n' "$PRE_PUSH" >&2
+	exit 1
+}
+pre_root="$TMP/pre-root"
+mkdir -p "$pre_root/tree"
+archive_root="$pre_root" ROOT="$repo" local_sha="$commit" \
+	sh "$snippet" >"$TMP/pre.out" 2>"$TMP/pre.err"
+pre_rc=$?
+archive="$pre_root/tree"
+if [ "$pre_rc" != 0 ]; then
+	fail=$((fail + 1))
+	printf 'FAIL pre-push archive build rc=%s: %s\n' "$pre_rc" "$(cat "$TMP/pre.err")"
+else
+	ok 0 "pre-push archive block ran"
+	extra=$(find "$archive/var" -mindepth 1 \
+		! -path "$archive/var/agent-tmp" ! -path "$archive/var/agent-tmp/*" -print 2>/dev/null)
+	[ -z "$extra" ]
+	ok $? "control: pre-push export has no var/ path other than var/agent-tmp (found: $extra)"
+	[ -d "$archive/var/agent-tmp" ]
+	ok $? "control: pre-push export declares var/agent-tmp"
+	[ -f "$archive/var/agent-tmp/.export-stamp" ]
+	ok $? "control: pre-push export writes its export stamp under var/agent-tmp"
+	[ ! -e "$archive/var/pycache/checkout.pyc" ]
+	ok $? "control: force-added checkout var/pycache is excluded from the export"
+	[ -f "$archive/scripts/keep.sh" ]
+	ok $? "control: commit content is exported"
+	[ -f "$repo/var/pycache/untracked.pyc" ]
+	ok $? "control: checkout var/pycache is left untouched in the checkout"
+
+	# The clean pre-push export is accepted by suite-hermetic and not refused by fresh-gate.
+	clean_arch="$TMP/hermetic-clean-archive"
+	cp -R "$archive" "$clean_arch"
+	mkdir -p "$TMP/hermetic-clean"
+	sh "$REPO/scripts/suite-hermetic-env.sh" --archive "$clean_arch" \
+		--scratch "$TMP/hermetic-clean" --suite export-var-test -- /bin/sh -c : \
+		>"$TMP/hermetic-clean.out" 2>"$TMP/hermetic-clean.err"
+	clean_hermetic_rc=$?
+	[ "$clean_hermetic_rc" = 0 ]
+	ok $? "control: suite-hermetic accepts the clean pre-push export (rc=$clean_hermetic_rc)"
+	clean_copy="$TMP/clean-copy"
+	cp -R "$archive" "$clean_copy"
+	FRESH_GATE_REPO="$repo" FRESH_GATE_LEDGER="" \
+		sh "$GATE" --archive-dir "$clean_copy" >"$TMP/clean-gate.out" 2>"$TMP/clean-gate.err"
+	if grep -q "export carries var/" "$TMP/clean-gate.err"; then false; else true; fi
+	ok $? "control: fresh-gate --archive-dir does not refuse the clean pre-push export"
+
+	# Clean two-worker initialization: concurrent suite-hermetic workers sharing one fresh archive
+	# must both initialize the cache, not race each other into an unmarked-pycache refusal.
+	two_arch="$TMP/two-worker-archive"
+	cp -R "$archive" "$two_arch"
+	mkdir -p "$TMP/two-w1" "$TMP/two-w2"
+	sh "$REPO/scripts/suite-hermetic-env.sh" --archive "$two_arch" --scratch "$TMP/two-w1" \
+		--suite export-var-test -- /bin/sh -c : >"$TMP/two-w1.out" 2>"$TMP/two-w1.err" &
+	two_w1=$!
+	sh "$REPO/scripts/suite-hermetic-env.sh" --archive "$two_arch" --scratch "$TMP/two-w2" \
+		--suite export-var-test -- /bin/sh -c : >"$TMP/two-w2.out" 2>"$TMP/two-w2.err" &
+	two_w2=$!
+	wait "$two_w1"; two_w1_rc=$?
+	wait "$two_w2"; two_w2_rc=$?
+	[ "$two_w1_rc" = 0 ] && [ "$two_w2_rc" = 0 ]
+	ok $? "control: two concurrent suite-hermetic workers initialize one clean archive (rc=$two_w1_rc/$two_w2_rc)"
+	[ -f "$two_arch/var/pycache/.suite-hermetic-owned" ]
+	ok $? "control: two-worker initialization leaves the suite ownership marker"
+
+	# Real untracked carrier: copy the checkout's untracked var/pycache into a supplied archive with
+	# fresh mtimes (>= the archive root). Fresh-gate and suite-hermetic must refuse it without any
+	# root-mtime fallback.
+	supplied="$TMP/supplied-copy"
+	cp -R "$archive" "$supplied"
+	cp -R "$repo/var/pycache" "$supplied/var/pycache"
+	[ -f "$supplied/var/pycache/untracked.pyc" ]
+	ok $? "setup: checkout untracked pycache copied into a supplied archive"
+	FRESH_GATE_REPO="$repo" FRESH_GATE_LEDGER="" \
+		sh "$GATE" --archive-dir "$supplied" >"$TMP/supplied-gate.out" 2>"$TMP/supplied-gate.err"
+	supplied_gate_rc=$?
+	[ "$supplied_gate_rc" != 0 ] && grep -q "export carries var/ that the gate did not create" "$TMP/supplied-gate.err" && ! grep -q "archive is missing the gate scripts" "$TMP/supplied-gate.err"
+	ok $? "fresh-gate --archive-dir refuses a supplied archive with copied checkout pycache (rc=$supplied_gate_rc)"
+	mkdir -p "$TMP/hermetic-supplied"
+	sh "$REPO/scripts/suite-hermetic-env.sh" --archive "$supplied" \
+		--scratch "$TMP/hermetic-supplied" --suite export-var-test -- /bin/sh -c : \
+		>"$TMP/hermetic-supplied.out" 2>"$TMP/hermetic-supplied.err"
+	supplied_hermetic_rc=$?
+	[ "$supplied_hermetic_rc" = 125 ] && grep -q "suite-hermetic ownership marker" "$TMP/hermetic-supplied.err"
+	ok $? "suite-hermetic refuses a supplied archive with copied checkout pycache (rc=$supplied_hermetic_rc)"
+
+	# A raw archive carrying checkout var/pycache is refused by fresh-gate before gate scripts run.
+	bad="$TMP/bad-archive"
+	mkdir -p "$bad"
+	git -C "$repo" archive "$commit" | tar -xf - -C "$bad"
+	FRESH_GATE_REPO="$repo" FRESH_GATE_LEDGER="" \
+		sh "$GATE" --archive-dir "$bad" >"$TMP/bad-gate.out" 2>"$TMP/bad-gate.err"
+	bad_rc=$?
+	[ "$bad_rc" != 0 ] && grep -q "export carries var/ that the gate did not create" "$TMP/bad-gate.err" && ! grep -q "archive is missing the gate scripts" "$TMP/bad-gate.err"
+	ok $? "fresh-gate --archive-dir refuses a supplied archive carrying var/ (rc=$bad_rc)"
+	grep -q "var/pycache" "$TMP/bad-gate.err"
+	ok $? "fresh-gate refusal names the carried var/ path"
+
+	# suite-hermetic-env refuses a carried var/ path in an export without its ownership marker.
+	carried="$TMP/carried-export"
+	cp -R "$archive" "$carried"
+	mkdir -p "$carried/var/pycache" "$TMP/hermetic-scratch"
+	printf 'carried\n' > "$carried/var/pycache/carried.pyc"
+	touch -t 200001010000 "$carried/var/pycache/carried.pyc"
+	sh "$REPO/scripts/suite-hermetic-env.sh" --archive "$carried" \
+		--scratch "$TMP/hermetic-scratch" --suite export-var-test -- /bin/sh -c : \
+		>"$TMP/hermetic.out" 2>"$TMP/hermetic.err"
+	hermetic_rc=$?
+	[ "$hermetic_rc" = 125 ]
+	ok $? "suite-hermetic refuses an archive whose var/ has no ownership marker (rc=$hermetic_rc)"
+	grep -q "suite-hermetic ownership marker" "$TMP/hermetic.err"
+	ok $? "suite-hermetic refusal names the carried var/ path"
+fi
+
+printf 'export-var: %s passed, %s failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]

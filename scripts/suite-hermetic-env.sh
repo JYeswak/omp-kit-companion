@@ -99,11 +99,59 @@ if "\n" in options.suite or "\r" in options.suite:
 # $HOME, so every fixture python3 recompiled and rewrote its imports (18.5 s of one 23.2 s create guard under
 # load). Both environment modes share one bytecode cache per archive, inside its gitignored var/; bytecode is
 # keyed on source path and mtime, so one archive's cache never serves another's sources.
-pycache = archive / "var" / "pycache"
-try:
-    pycache.mkdir(parents=True, exist_ok=True)
-except OSError as error:
-    refuse("cannot create the archive bytecode cache: " + str(error))
+# EXPORTVAR1 (ompkit-t6c6z): an archive carries only the gate's declared var/agent-tmp scratch.
+# var/pycache is suite-hermetic's own bytecode cache and is accepted only once this boundary has
+# created its ownership marker. A supplied archive with copied checkout pycache or any other var/
+# path is refused before a suite runs; no mutable root-mtime fallback is trusted.
+var_dir = archive / "var"
+if var_dir.is_symlink():
+    refuse("archive var directory is a symlink")
+pycache = var_dir / "pycache"
+if pycache.is_symlink():
+    refuse("archive bytecode cache is a symlink")
+if var_dir.exists():
+    try:
+        entries = sorted(var_dir.iterdir())
+    except OSError as error:
+        refuse("cannot inspect archive var directory: " + str(error))
+    for entry in entries:
+        if entry.name == "agent-tmp":
+            continue
+        if entry.name == "pycache" and entry.is_dir() and not entry.is_symlink():
+            continue
+        refuse("archive var/ holds a path the gate did not create: " + entry.relative_to(archive).as_posix())
+marker = pycache / ".suite-hermetic-owned"
+def marker_valid() -> bool:
+    return marker.is_file() and not marker.is_symlink()
+if not marker_valid():
+    if pycache.exists():
+        if pycache.is_symlink() or not pycache.is_dir():
+            refuse("archive bytecode cache is not a directory")
+    else:
+        try:
+            pycache.mkdir(parents=True, exist_ok=True)
+        except OSError as error:
+            refuse("cannot create the archive bytecode cache: " + str(error))
+    try:
+        leftovers = [entry for entry in pycache.iterdir() if entry.name != marker.name]
+    except OSError as error:
+        refuse("cannot inspect the archive bytecode cache: " + str(error))
+    if leftovers and not marker_valid():
+        refuse("archive var/pycache has no suite-hermetic ownership marker (checkout scratch travelled into the export)")
+    if not marker_valid():
+        try:
+            fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        except OSError as error:
+            refuse("cannot mark the archive bytecode cache: " + str(error))
+        else:
+            try:
+                os.write(fd, b"suite-hermetic cache\n")
+            finally:
+                os.close(fd)
+    if not marker_valid():
+        refuse("cannot mark the archive bytecode cache")
 
 
 def mark_exec() -> None:
