@@ -119,7 +119,7 @@ function runOvnfs(context: BrokerContext, argv: readonly string[], cwd: string):
 	return run(argv, { cwd, deadline_s: 15, max_output_bytes: 1 << 20 });
 }
 
-type ListedRow = { name: string; source: string | null };
+type ListedRow = { name: string; id: string | null; source: string | null };
 function listedRows(context: BrokerContext, source: string): ListedRow[] | null {
 	const result = runOvnfs(context, [context.ovnfsBin, "ls", "--json"], source);
 	if (result.timed_out || result.killed || result.truncated || result.rc !== 0) return __testing.lsFailureAsEmpty ? [] : null;
@@ -134,7 +134,7 @@ function listedRows(context: BrokerContext, source: string): ListedRow[] | null 
 			const row = entry as Record<string, unknown>;
 			if (typeof row.name !== "string" || !isValidOwnerStampName(row.name)) continue;
 			if ("source" in row && typeof row.source !== "string") return null;
-			rows.push({ name: row.name, source: typeof row.source === "string" ? row.source : null });
+			rows.push({ name: row.name, id: typeof row.id === "string" && row.id !== "" ? row.id : null, source: typeof row.source === "string" ? row.source : null });
 		}
 		return rows;
 	} catch {
@@ -207,12 +207,22 @@ export async function createOwnerCheckout(context: BrokerContext, input: BrokerC
 			return ownerRefusal("CHECKOUT_CREATE_FAILED", `ovnfs new failed (rc ${created.rc ?? "none"}${stderr ? `: ${stderr}` : ""})`,
 				"Repair ovnfs and the source directory, then retry; no stamp was recorded.", 1, { name, argv: createArgs });
 		}
+		const afterRows = listedRows(context, source);
+		const nativeId = afterRows?.find((row) => row.name === name)?.id ?? null;
+		if (nativeId === null) {
+			const removed = runOvnfs(context, [context.ovnfsBin, "rm", name], source);
+			const rolledBack = !removed.timed_out && !removed.killed && !removed.truncated && removed.rc === 0;
+			return ownerRefusal(rolledBack ? "CHECKOUT_STAMP_FAILED" : "CHECKOUT_RECONCILE_REQUIRED",
+				`created checkout ${name} has no native checkout instance id${rolledBack ? "; removed" : "; rollback removal failed"}`,
+				rolledBack ? `The created checkout was removed; repair the ovnfs listing and retry.` : `Remove ${name} with the pinned ovnfs binary (${context.ovnfsBin} rm ${name}) and retry; no stamp was recorded.`,
+				1, { name, instance });
+		}
 		const pid = context.pid ?? process.pid;
 		const processStart = context.processStart ?? incarnationSync(pid)?.start ?? "";
-		const stamp = buildOwnerStamp({
+		const stamp = { ...buildOwnerStamp({
 			instance, name, source, base: rev, seat: seat.seat, session: context.session ?? null,
 			pid, process_start: processStart, bead, purpose, nowMs, leaseMs: lease.ms,
-		});
+		}), ovnfs_instance: nativeId };
 		const receiptBase = {
 			schema_version: 1 as const, receipt: checkoutReceiptId(instance, stamp.created_at), instance, name,
 			seat: seat.seat, bead, purpose, at: isoAt(nowMs),

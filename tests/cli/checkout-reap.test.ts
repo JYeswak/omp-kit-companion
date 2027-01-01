@@ -53,7 +53,7 @@ function sourceRepo(root: string): string {
 
 // What an ovnfs daemon restart leaves behind: `touched` an hour old on a checkout nobody has written in weeks.
 function dirtyRow(name: string, source: string, session: string | null, extra: Partial<Row> = {}): Row {
-	return { name, path: join("/checkouts", name), source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
+	return { name, id: `native-${name}`, path: join("/checkouts", name), source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
 		touched: new Date(NOW - 3_600_000).toISOString(), session, ...extra };
 }
 
@@ -67,7 +67,7 @@ test("CHECKOUTREAP2 dirty orphan: no live owner is archived with a verified patc
 	const removed: string[] = [];
 	const result = reap.applyCheckoutReap({ now: NOW, idleDays: 7, archiveRoot: join(root, "archive"), tmpRoot: root, freeBytes: () => null,
 		list: () => ({ rows }), diff: () => CHANGED, lastWriteMs: () => NOW - 8 * DAY, ownerState: (row) => owners[row.name] ?? "unknown",
-		patchText: () => VALID_PATCH, rm: (name) => { removed.push(name); return true; } });
+		patchText: () => VALID_PATCH, rm: (name) => { removed.push(name); return true; }, readback: () => "absent" });
 	expect([...result.reaped].sort()).toEqual(["dead-session", "no-session"]);
 	expect([...removed].sort()).toEqual(["dead-session", "no-session"]);
 	expect(result.kept).toEqual([{ name: "live-session", reason: "owner-live" }]);
@@ -118,7 +118,7 @@ test("CHECKOUTREAD1 clean sessionless rows obey both the inventory and removal-t
 			seen.add(row.name);
 			return row.name === "arriving-reader" && again ? "live" : "none";
 		},
-		rm(name) { removed.push(name); return true; },
+		rm(name) { removed.push(name); return true; }, readback: () => "absent",
 	});
 	expect(removed).toEqual(["clear"]);
 	expect(result.kept).toEqual(expect.arrayContaining([
@@ -201,7 +201,7 @@ test("CHECKOUTREAP2 unverifiable patch: a patch that fails git apply --check is 
 		const removed: string[] = [];
 		const result = reap.applyCheckoutReap({ now: NOW, idleDays: 7, archiveRoot: join(root, `archive-${patch.length}`), tmpRoot: root, freeBytes: () => null,
 			list: () => ({ rows: [dirtyRow("orphan", source, null)] }), diff: () => CHANGED, lastWriteMs: () => NOW - 8 * DAY,
-			ownerState: () => "none", patchText: () => patch, rm: (name) => { removed.push(name); return true; } });
+			ownerState: () => "none", patchText: () => patch, rm: (name) => { removed.push(name); return true; }, readback: () => "absent" });
 		return { reaped: result.reaped, kept: result.kept, removed };
 	};
 	const bad = run(UNAPPLIABLE_PATCH);
@@ -241,7 +241,7 @@ function committed(repo: string, message: string): string {
 	return git(repo, "rev-parse", "HEAD");
 }
 function realRow(name: string, path: string, source: string): Row {
-	return { name, path, source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
+	return { name, id: `native-${name}`, path, source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
 		touched: new Date(NOW - 8 * DAY).toISOString(), session: null };
 }
 
@@ -389,7 +389,7 @@ test("preserve-then-reap control", () => {
 	const keptAp = reap.applyCheckoutReap({ now: NOW + 6000, idleDays: 7, archiveRoot: join(root, "archive-reap"), tmpRoot: root,
 		freeBytes: () => DAY_MS, list: () => ({ rows: [realRow("control-reap", co6, source)] }), diff: () => CHANGED,
 		lastWriteMs: () => NOW - 8 * DAY, ownerState: () => "none", baseCommit: () => baseOid, authoritativeTip: baseOid,
-		rm: (name) => { removed.push(name); return true; } });
+		rm: (name) => { removed.push(name); return true; }, readback: () => "absent" });
 	expect(keptAp.reaped).toEqual(["control-reap"]);
 	expect(removed).toEqual(["control-reap"]);
 	expect(keptAp.archives.length).toBe(1);

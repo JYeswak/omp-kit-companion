@@ -200,8 +200,8 @@ export function ownerCheckoutCapDecision(args: {
 }
 
 function removeOvnfsCheckout(row: OvnfsCheckoutRow): boolean {
-	if (row.touched === null) return false;
-	const run = runSync(["ovnfs", "rm", row.name, "--if-touched", row.touched],
+	if (row.touched === null || typeof row.id !== "string" || row.id === "") return false;
+	const run = runSync(["ovnfs", "rm", row.name, "--if-id", row.id, "--if-touched", row.touched],
 		{ cwd: row.source, deadline_s: 60, max_output_bytes: 1 << 20 });
 	return run.rc === 0 && !run.timed_out && !run.killed;
 }
