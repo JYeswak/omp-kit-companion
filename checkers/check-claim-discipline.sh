@@ -61,22 +61,19 @@ resolve() {
 run_awk() {
   mode=$1 claims=$2 readme=$3 root=$4 nonempty=$5
   awk -v mode="$mode" -v readme="$readme" -v root="$root" -v nonempty="$nonempty" -F '\t' '
-function slurp(path,   line, text, n) {
-  text = ""
-  n = 0
+# TSV patterns stay on one record; no match can span a proof-file newline.
+function contains(path, needle,   line, hit) {
+  hit = 0
   while ((getline line < path) > 0) {
-    text = (n++ ? text "\n" : "") line
+    if (index(line, needle) > 0) { hit = 1; break }
   }
   close(path)
-  return text
+  return hit
 }
 function nonempty_file(path,   line, r) {
   r = (getline line < path)
   close(path)
   return r > 0
-}
-BEGIN {
-  if (mode == "check" && readme != "") body = slurp(readme)
 }
 { if (sub(/\r$/, "")) $0 = $0 }
 $0 ~ /^#/ || $0 ~ /^[[:space:]]*$/ { next }
@@ -90,7 +87,7 @@ $1 == "label" { next }
   if (label == "") next
   if (enforce != "yes") { skipped++; next }
   enforced++
-  if (pattern != "" && index(body, pattern) == 0) {
+  if (pattern != "" && !contains(readme, pattern)) {
     printf "FAIL  %s: enforce=yes but readme_pattern was not found in %s: %s\n", label, readme, pattern
     fail++
     next
@@ -107,7 +104,7 @@ $1 == "label" { next }
     fail++
     next
   }
-  if (needle != "" && index(slurp(p), needle) == 0) {
+  if (needle != "" && !contains(p, needle)) {
     printf "FAIL  %s: proof %s lacks expected text: %s\n", label, p, needle
     fail++
     next

@@ -1,0 +1,1 @@
+- Claim discipline now matches each claim's literal against proof records as it streams them instead of rebuilding the whole proof text for every claim row; the 1.19 MB evidence scan keeps every verdict within the 14 s local workload budget.

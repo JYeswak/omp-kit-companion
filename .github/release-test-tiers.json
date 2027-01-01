@@ -286,6 +286,7 @@
     "src/session-health.test.ts": 478,
     "src/slice-verify.test.ts": 5728,
     "src/token-scan.test.ts": 250,
+    "tests/claim-checker-stream.test.ts": 6910,
     "tests/cli/absolute-imports.test.ts": 1052,
     "tests/cli/activation-apply.test.ts": 785,
     "tests/cli/activation-optout.test.ts": 2079,
