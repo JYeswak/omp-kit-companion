@@ -458,6 +458,7 @@
     "tests/cli/disk-stage-pidident.test.ts": 1,
     "tests/cli/disk-stage.test.ts": 7200,
     "tests/cli/dispatch-check.test.sh": 1378,
+    "tests/cli/doc-drift-check.test.ts": 314,
     "tests/cli/doc-drift.test.sh": 906,
     "tests/cli/doc-status.test.sh": 1074,
     "tests/cli/docs.test.ts": 95787,

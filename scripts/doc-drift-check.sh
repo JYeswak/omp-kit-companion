@@ -25,7 +25,7 @@
 # Usage: doc-drift-check.sh BASE HEAD [REPO]
 set -u
 
-REGISTRY_ROOTS="src extensions skills package.json tsconfig.json bunfig.toml"
+REGISTRY_ROOTS="src extensions skills package.json tsconfig.json bunfig.toml scripts/kitlib-manifest-pack.txt scripts/readme-check.ts"
 
 fail() {
 	printf 'doc-drift: %s\n' "$1" >&2
