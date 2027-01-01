@@ -33,7 +33,7 @@ git -C "$repo" tag v0.1.0
 git -C "$repo" remote add origin "$origin"
 git -C "$repo" push -q origin main --tags 2>/dev/null
 git -C "$repo" fetch -q origin
-export AUTOCUT_NO_FETCH=1 TMPDIR="$TMP"
+export AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" OMP_KIT_AUTOCUT_DEV=1
 export AUTOCUT_RELEASES_JSON="$TMP/releases.json"
 export AUTOCUT_PRS_JSON="$TMP/prs.json"
 printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z"}]]\n' > "$TMP/releases.json"
