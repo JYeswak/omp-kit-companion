@@ -13,7 +13,7 @@
 # the change is committed (shared mode, where HEAD is already the parent) exports
 # PLANT_PARENT=<parent sha>.
 #
-# Four distinct outcomes, so a vacuous pass is impossible:
+# Outcomes, so a vacuous pass is impossible:
 #   1. the parent ref does not resolve (shallow clone, no history) or its tree
 #      cannot be read: exit 3 with PLANT_HISTORY_UNREADABLE on stderr. CMD never runs.
 #   2. FILE exists at the parent: its content is written beside FILE as
@@ -21,6 +21,11 @@
 #      as a file asset, not a module), CMD runs with ENVVAR=$PWD/dir/stem.plant-parent.ext
 #      (absolute: a dynamic import() resolves a relative value against the importing
 #      test file), the copy is removed, and CMD's exit status is returned.
+#      When the parent's blob is byte-identical to the working-tree FILE, the
+#      planted copy cannot fail for the guarded reason, so CMD never runs and
+#      the helper refuses with PLANT_IDENTICAL on stderr, naming the commit to
+#      pass as PLANT_PARENT instead: exit 2 for the default HEAD~1 ref, exit 3
+#      when PLANT_PARENT was given explicitly.
 #   3. FILE is absent at the parent (a new module): CMD runs with
 #      ENVVAR=$PWD/dir/stem.plant-absent.ext, a path that does not exist, and CMD's
 #      exit status is returned (the test fails because the module does not exist).
@@ -33,7 +38,7 @@
 #      follows relative import specifiers up to 200 files; a test that names
 #      ENVVAR only through a runtime-built path, or names it but still falls
 #      back to the live module, stays undetected.
-# Exit 2 is a usage error. The copy is removed on exit, SIGINT, SIGTERM and SIGHUP;
+# Exit 2 is also a usage error. The copy is removed on exit, SIGINT, SIGTERM and SIGHUP;
 # on a signal CMD is sent SIGTERM first and the status is 128+signal.
 
 set -u
@@ -73,7 +78,13 @@ while :; do
 	esac
 done
 
-ref=${PLANT_PARENT:-HEAD~1}
+explicit_parent=0
+if [ -n "${PLANT_PARENT:-}" ]; then
+	ref=$PLANT_PARENT
+	explicit_parent=1
+else
+	ref=HEAD~1
+fi
 unreadable() {
 	printf 'PLANT_HISTORY_UNREADABLE: %s\n' "$1" >&2
 	exit 3
@@ -185,6 +196,14 @@ if [ "$(git cat-file -t "$psha:./$FILE" 2>/dev/null)" = blob ]; then
 	COPY=$copy
 	git cat-file blob "$psha:./$FILE" >"$COPY" 2>/dev/null ||
 		unreadable "blob of $FILE at $psha could not be read"
+	if cmp -s -- "$COPY" "$FILE" 2>/dev/null; then
+		if [ "$explicit_parent" = 1 ]; then
+			printf 'PLANT_IDENTICAL: %s at %s is byte-identical to the working-tree %s, so the planted copy cannot fail for the guarded reason; pass PLANT_PARENT=<the commit the change replaced> instead of %s\n' "$FILE" "$psha" "$FILE" "$ref" >&2
+			exit 3
+		fi
+		printf 'PLANT_IDENTICAL: %s at HEAD~1 (%s) is byte-identical to the working-tree %s, so the planted copy cannot fail for the guarded reason; pass PLANT_PARENT=<the commit the change replaced> (not HEAD~1) to name the tree the change replaces\n' "$FILE" "$psha" "$FILE" >&2
+		exit 2
+	fi
 	target=$copy
 else
 	# not a blob at the parent: absent (a new module) or an unreadable tree?
