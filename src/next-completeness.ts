@@ -37,6 +37,35 @@ export const readyList = (limit: number, source = "br ready") => (text: string):
 		throw Error(`partial native ready response: legacy array hit ${limit} rows; bounded continuation required before concluding readiness`);
 	return parsed.rows;
 };
+/** Proof for a legacy continuation read: complete only when the follow-up
+ *  asked for a finite limit and delivered fewer, or (unlimited) delivered more
+ *  than the capped first page; error or a still-capped count stays partial. */
+export function readyContinuationProof(requested: number, delivered: number | null, error: string | null, firstLimit: number): { complete: boolean; reason: string } {
+	if (error !== null || delivered === null) return { complete: false, reason: `read error: ${error ?? "no row count"}` };
+	if (requested > 0) return delivered < requested
+		? { complete: true, reason: `delivered ${delivered} < requested ${requested}` }
+		: { complete: false, reason: `delivered ${delivered}, still at requested limit ${requested}` };
+	return delivered > firstLimit
+		? { complete: true, reason: `unlimited continuation grew to ${delivered}, beyond first page ${firstLimit}` }
+		: { complete: false, reason: `unlimited continuation stayed at ${delivered} rows, not beyond first page ${firstLimit}` };
+}
+export async function readyWithContinuation(
+	read: (args: string[], parse: (text: string) => Row[]) => Promise<Observation>,
+	args: string[],
+	limit: number,
+): Promise<Observation> {
+	const first = await read([...args, "--limit", String(limit)], readyList(limit));
+	if (first.status === "KNOWN" || !(first.reason ?? "").includes(`legacy array hit ${limit} rows`)) return first;
+	const continued = await read([...args, "--limit", "0"], (text) => {
+		const parsed = nativeReadyRows(text, "br ready");
+		const proof = readyContinuationProof(0, parsed.rows.length, null, limit);
+		if (!proof.complete) throw Error(`partial native ready response: continuation ${proof.reason}`);
+		return parsed.rows;
+	});
+	return continued.status === "KNOWN"
+		? { ...continued, source: `${continued.source} (bounded continuation after legacy capped page)` }
+		: { ...continued, reason: `partial native ready response: continuation read failed: ${continued.reason}` };
+}
 
 const actionSchema = { type: "object", required: ["station", "why", "commands", "completion", "required_facts", "live_box"], properties: {
 	station: { enum: [...STATIONS, "sweep"] },

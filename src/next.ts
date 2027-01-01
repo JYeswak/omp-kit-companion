@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { run } from "./kitlib/run.ts";
-import { incompleteProducers, nativeReadyRows, readyList, type AdapterName, type Observation } from "./next-completeness.ts";
+import { incompleteProducers, nativeReadyRows, readyContinuationProof, readyList, readyWithContinuation, type AdapterName, type Observation } from "./next-completeness.ts";
 export { NEXT_DATA_SCHEMA, NEXT_UNAVAILABLE_DATA_SCHEMA, NEXT_RESULT_DATA_SCHEMA } from "./next-completeness.ts";
 export type { AdapterName, Observation } from "./next-completeness.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
@@ -188,8 +188,8 @@ export function realNextAdapters(): Adapters {
 		issues: scopedIssues,
 		ready: async c => {
 			const labels = await planScopeLabels(c.repo);
-			return br(["ready", "--brief", ...labels.flatMap(label => ["--label-any", label]),
-				"--limit", String(MAX_SCOPED_IDS)], readyList(MAX_SCOPED_IDS))(c);
+			const args = ["ready", "--brief", ...labels.flatMap(label => ["--label-any", label])];
+			return readyWithContinuation((a, parse) => br(a, parse)(c), args, MAX_SCOPED_IDS);
 		},
 		cycles: br(["dep", "cycles", "--blocking-only"]),
 		blocked: async c => {
@@ -435,14 +435,31 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 	const producerArgs = [brPath, "ready", "--unassigned",
 		...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
 		"--exclude-label", "rework", "--limit", String(MAX_SCOPED_IDS), "--sort", "hybrid", "--db", db, ...brFlags];
-	const source = shell(producerArgs);
+	const withLimit = (args: string[], limit: number): string[] => {
+		const next = [...args];
+		const at = next.indexOf("--limit");
+		if (at >= 0) next[at + 1] = String(limit);
+		else next.push("--limit", String(limit));
+		return next;
+	};
+	let source = shell(producerArgs);
 	let inventory: Row[];
-	let pageFull = false;
 	try {
 		const text = await readCommand(io, repo, producerArgs);
 		const parsed = nativeReadyRows(text, source);
 		inventory = parsed.rows;
-		pageFull = parsed.legacyArray && inventory.length >= MAX_SCOPED_IDS;
+		if (parsed.legacyArray && inventory.length >= MAX_SCOPED_IDS) {
+			const contArgs = withLimit(producerArgs, 0);
+			const contSource = shell(contArgs);
+			let contText: string;
+			try { contText = await readCommand(io, repo, contArgs); }
+			catch (error) { throw new FactUnavailable("ready", contSource, `inventory incomplete: continuation read failed: ${String(error)}`); }
+			const contParsed = nativeReadyRows(contText, contSource);
+			const proof = readyContinuationProof(0, contParsed.rows.length, null, MAX_SCOPED_IDS);
+			if (!proof.complete) throw new FactUnavailable("ready", contSource, `inventory incomplete: continuation ${proof.reason}; bounded continuation required before concluding no eligible work`);
+			inventory = contParsed.rows;
+			source = contSource;
+		}
 	} catch (error) {
 		if (error instanceof FactUnavailable) throw error;
 		throw new FactUnavailable("ready", source, `ready producer unavailable: ${String(error)}`);
@@ -469,7 +486,6 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 		if (error instanceof FactUnavailable) throw error;
 		throw new FactUnavailable("ready", sampleSource, `ready audit unavailable: ${String(error)}`);
 	}
-	if (pageFull) throw new FactUnavailable("ready", source, `inventory incomplete: producer page full at ${MAX_SCOPED_IDS} rows; bounded continuation required before concluding no eligible work`);
 	if (!inventory.length) return { row: null, skipped, witness: null, source, empty: skipped.length === 0, rejected: 0 };
 	if (!claimable.length) return { row: null, skipped, witness: null, source, empty: false, rejected: 0 };
 	let ranked = [...claimable].sort((a, b) => Number(a.priority ?? 4) - Number(b.priority ?? 4) || a.id.localeCompare(b.id, "en"));
@@ -500,10 +516,22 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 			const freshArgs = [brPath, "ready", "--unassigned",
 				...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
 				"--exclude-label", "rework", "--limit", String(MAX_FRESH_READY), "--sort", "hybrid", "--db", db, ...brFlags];
-			const freshParsed = nativeReadyRows(await readCommand(io, repo, freshArgs), shell(freshArgs));
-			const freshHasWinner = freshParsed.rows.some(item => item.id === row.id);
-			if (!freshHasWinner && freshParsed.legacyArray && freshParsed.rows.length >= MAX_FRESH_READY)
-				throw new FactUnavailable("ready", shell(freshArgs), `partial fresh ready response: legacy array hit ${MAX_FRESH_READY} rows without the selected winner`);
+			let freshSource = shell(freshArgs);
+			const freshParsed = nativeReadyRows(await readCommand(io, repo, freshArgs), freshSource);
+			let freshRows = freshParsed.rows;
+			let freshHasWinner = freshRows.some(item => item.id === row.id);
+			if (!freshHasWinner && freshParsed.legacyArray && freshRows.length >= MAX_FRESH_READY) {
+				const contArgs = withLimit(freshArgs, 0);
+				freshSource = shell(contArgs);
+				let contText: string;
+				try { contText = await readCommand(io, repo, contArgs); }
+				catch (error) { throw new FactUnavailable("ready", freshSource, `partial fresh ready response: continuation read failed: ${String(error)}`); }
+				const contParsed = nativeReadyRows(contText, freshSource);
+				const proof = readyContinuationProof(0, contParsed.rows.length, null, MAX_FRESH_READY);
+				if (!proof.complete) throw new FactUnavailable("ready", freshSource, `partial fresh ready response: continuation ${proof.reason}`);
+				freshRows = contParsed.rows;
+				freshHasWinner = freshRows.some(item => item.id === row.id);
+			}
 			if (!freshHasWinner) { rejected++; continue; }
 			return { row: current, skipped, witness: shell([brPath, "update", row.id, "--claim",
 				"--actor", seat, "--if-unchanged", updatedAt, "--db", db, ...brFlags]), source, empty: false, rejected };
