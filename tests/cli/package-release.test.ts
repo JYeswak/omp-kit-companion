@@ -11,7 +11,7 @@ import { judgeKitPostcheck } from "../../src/kit-update.ts";
 import { releaseAcceptsTestVerdict } from "../../src/test-verdict.ts";
 import { classifyLadder, fullTestVerdict } from "../../src/full-test-runner.ts";
 import type { FullTestReport } from "../../src/full-test-runner.ts";
-import { packageSourceRevision, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded, PACKAGE_FILES, PACKAGED_RUNTIME_SOURCES, checkPackagedScriptModuleImports } from "../../scripts/package-release.ts";
+import { packageSourceRevision as packageSourceRevisionRaw, packageSecretOutputGuard, checkPackagedExtensionLoads, checkPackagedScriptDependencies, flywheelProofFiles, releaseExcluded, PACKAGE_FILES, PACKAGED_RUNTIME_SOURCES, checkPackagedScriptModuleImports } from "../../scripts/package-release.ts";
 import { GATE_DEADLINE_MS, TIMING_SAMPLE_COUNT } from "../../scripts/regex-budget.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { handleToolCall as sourceHandleToolCall } from "../../extensions/fleet-guard.ts";
@@ -21,9 +21,10 @@ import { run as runBounded } from "../../src/kitlib/run.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { startGithubApiProcess } from "./github-api-fixture.ts";
 import { repo, caseCwd, nativeCacheEnv, output, stubFirstPath, authorityPath, platform, key, indexPath,
- asset, bytes, index, sourceRevision, sourceGit, sourceTree, installArgs, installCandidate, run, candidateEnv,
+ asset, bytes, index, sourceRevision, sourceGit, sourceTree, installArgs, installCandidate, run, candidateEnv, gitExecutable, stableSearchPath, withStableGitPath,
 } from "./package-release-fixture.ts";
 import type { Candidate } from "./package-release-fixture.ts";
+const packageSourceRevision = (...args: Parameters<typeof packageSourceRevisionRaw>) => withStableGitPath(() => packageSourceRevisionRaw(...args));
 test("native release refuses a drifted or duplicate policy import before staging", () => {
 	const source = readFileSync(join(repo, "extensions", "secret-output-guard.ts"));
 	const original = '"../src/secret-output-policy.v1.json"';
@@ -586,8 +587,7 @@ test("SourceStamp uses the physical source checkout and refuses dirty, missing, 
 	expect(await packageSourceRevision(join(output, "does-not-exist"), packageBytes)).toBe(null);
 	expect(await packageSourceRevision(join(output, "does-not-exist"), packageBytes, revision)).toBe(null);
 });
-
-const refFormatHelp = runFixture(["git", "init", "-h"], { cwd: output });
+const refFormatHelp = runFixture([gitExecutable, "init", "-h"], { cwd: output, env: { ...process.env, PATH: stableSearchPath } });
 const supportsRefFormat = [refFormatHelp.stdout, refFormatHelp.stderr]
 	.some(bytes => new TextDecoder().decode(bytes).includes("--ref-format"));
 test.skipIf(!supportsRefFormat)("SourceStamp honors native Git HEAD in clean files and reftable checkouts", async () => {
