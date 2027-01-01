@@ -71,6 +71,8 @@ class ReleaseAdmission(unittest.TestCase):
                     return "\n".join(argv[4:])
                 if argv[:2] == ["git", "show"] and argv[2].endswith("scripts/release-signing.json"):
                     return '{"schema_version":1,"darwin_signing":"adhoc"}\n'
+                if argv[:2] == ["git", "show"] and argv[2].endswith(".github/workflows/ci.yml"):
+                    return "on: push\njobs:\n  build-candidates:\n    runs-on: ubuntu-latest\n"
                 raise AssertionError(argv)
 
             def api(repo: str, endpoint: str, *, paginate: bool = False) -> list[dict[str, Any]]:

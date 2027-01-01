@@ -100,21 +100,6 @@
       "rules": ["/private/var/folders/", "/var/folders/", "/tmp/"]
     },
     {
-      "id": "tool-logs",
-      "owner": "the tool that writes it (per-path owner map; unlisted tool = owning pod)",
-      "lifecycle": "daily tool logs rotated by the owning tool; a log here that is never truncated is the owning tool's defect",
-      "budget_bytes": 2147483648,
-      "volume_budget_bytes": 1073741824,
-      "rules": ["${HOME}/Library/Application Support/*/logs/", "${HOME}/Library/Logs/"]
-    },
-    {
-      "id": "tool-state",
-      "owner": "owning tool",
-      "lifecycle": "tool state at home root; owned and pruned by the owning tool",
-      "budget_bytes": 268435456,
-      "rules": ["${HOME}/.ee/", "${HOME}/.localbench/", "${HOME}/.codex/logs_2.sqlite", "${HOME}/.local/share/"]
-    },
-    {
       "id": "home-other",
       "owner": "unowned (home)",
       "lifecycle": "reported; a growing path here with no declaration is a finding",
