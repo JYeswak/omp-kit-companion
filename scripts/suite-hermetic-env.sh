@@ -99,7 +99,38 @@ if "\n" in options.suite or "\r" in options.suite:
 # $HOME, so every fixture python3 recompiled and rewrote its imports (18.5 s of one 23.2 s create guard under
 # load). Both environment modes share one bytecode cache per archive, inside its gitignored var/; bytecode is
 # keyed on source path and mtime, so one archive's cache never serves another's sources.
-pycache = archive / "var" / "pycache"
+# EXPORTVAR1 (ompkit-t6c6z): the export carries only the gate's own scratch dirs. A path under var/ older
+# than the export stamp is checkout scratch that travelled with the archive; refuse before running rather
+# than failing only inside this export.
+var_dir = archive / "var"
+if var_dir.is_symlink():
+    refuse("archive var directory is a symlink")
+export_stamp = var_dir / "agent-tmp" / ".export-stamp"
+if export_stamp.is_file() and not export_stamp.is_symlink():
+    try:
+        stamp_mtime = export_stamp.stat().st_mtime
+    except OSError as error:
+        refuse("cannot read the archive export stamp: " + str(error))
+    carried = []
+    for directory, dirs, files in os.walk(var_dir):
+        here = Path(directory)
+        if here == var_dir:
+            dirs[:] = [name for name in dirs if name != "agent-tmp"]
+        for name in list(dirs) + files:
+            entry = here / name
+            try:
+                if entry.is_symlink():
+                    carried.append(entry)
+                elif entry.stat().st_mtime < stamp_mtime:
+                    carried.append(entry)
+            except OSError as error:
+                refuse("cannot inspect archive var entry: " + str(error))
+    if carried:
+        relative = sorted(carried)[0].relative_to(archive).as_posix()
+        refuse("archive var/ predates its export: " + relative + " (checkout scratch travelled into the export)")
+pycache = var_dir / "pycache"
+if pycache.is_symlink():
+    refuse("archive bytecode cache is a symlink")
 try:
     pycache.mkdir(parents=True, exist_ok=True)
 except OSError as error:
