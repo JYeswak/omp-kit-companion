@@ -54,7 +54,7 @@ for name in autocut.sh kitlib-tmp.sh pysafe.py release-preflight.sh release-note
 	ln -s "$REPO/scripts/$name" "$TMP/driver/scripts/$name"
 done
 mv "$TMP/driver/scripts/release-preflight.sh" "$TMP/driver/scripts/real-release-preflight.sh"
-export PREFLIGHT_BOUND_TMP="$TMP"
+export PREFLIGHT_BOUND_TMP="$TMP" OMP_KIT_AUTOCUT_DEV=1
 cat > "$TMP/driver/scripts/release-preflight.sh" <<'WRAPPER_EOF'
 #!/bin/sh
 set -u
