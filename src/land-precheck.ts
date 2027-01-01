@@ -1,17 +1,21 @@
 import type { CliResult } from "./cli.ts";
-import { preflightCatchUp } from "./converge.ts";
+import { preflightCatchUp, type CatchUpPreflight } from "./converge.ts";
 import { runSync as kitlibRunSync } from "./kitlib/run.ts";
 
-export type CanonicalCatchUp = { state: string; conflicts: string[] };
+export type CanonicalCatchUp = { state: string; conflicts: string[]; untouched?: string[] };
 export type CheckoutDivergence = { ahead: number; behind: number; dirty_paths: string[] };
+
+/** LANDIDENT1: report conflicts and shared paths whose bytes already match the candidate untouched. */
+function catchUpReport(pre: CatchUpPreflight): CanonicalCatchUp {
+	return { state: pre.state, conflicts: pre.conflicts, ...(pre.untouched?.length ? { untouched: pre.untouched } : {}) };
+}
 
 /** PUBLISHADV1: compute the canonical checkout's catch-up state and conflicting paths, or null when unreadable. */
 export function canonicalCatchUpAdvisory(repo: string, candidate: string, pushRepo: string): CanonicalCatchUp | null {
 	try {
 		if (git(repo, ["cat-file", "-e", `${candidate}^{commit}`]).code !== 0)
 			git(repo, ["fetch", "--no-tags", "-q", pushRepo, candidate]);
-		const pre = preflightCatchUp(repo, candidate);
-		return { state: pre.state, conflicts: pre.conflicts };
+		return catchUpReport(preflightCatchUp(repo, candidate));
 	} catch {
 		return null;
 	}
@@ -64,7 +68,7 @@ export function canonicalCatchUpPrecheck(
 			data: {
 				overall: "REFUSED", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner: input.owner, paths: input.paths, base,
 				check: input.check, phases: input.phases,
-				canonical_catch_up: { state: pre.state, conflicts: pre.conflicts },
+				canonical_catch_up: catchUpReport(pre),
 				checkout_divergence: divergence,
 				precheck_elapsed_ms: elapsedMs,
 			},

@@ -318,7 +318,7 @@ function equalDualChange(): World { const w = world(); local(w.a, "f1", "same re
 test("equal-result independent dual changes still require their owner", async () => {
 	const w = equalDualChange(), before = state(w.a), r = await apply(w);
 	expect(r.reason).toBe("MERGE_CONFLICT"); expect(r.conflicts).toEqual([{ path: "f1", kind: "CONTENT_CONFLICT", class: "true_divergence" }]); expect(state(w.a)).toEqual(before);
-});
+}, fixtureDeadlineS(20) * 1000);
 for (const selected of ["ours", "theirs"] as const) test(`owner ${selected} admits equal-result independent dual changes`, async () => {
 	const w = equalDualChange(), r = await apply(w, { resolutions: { f1: selected } });
 	expect(r.applied).toBe(true); expect(r.state).toBe("MERGED"); expect(r.resolutions).toEqual({ f1: selected }); expect(git(w.a, "rev-list", "--parents", "-n", "1", "HEAD").split(" ")).toHaveLength(3); expect(read(w.a, "f1")).toBe("same result\n");

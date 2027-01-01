@@ -1,14 +1,30 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import type { Stats } from "node:fs";
 import type { CliResult, ParsedCommand } from "./cli.ts";
+import { ZERO, Refused, errno, environment, ancestor, equal, diffSides, containedParents, recheckParents, worktreeSides, sideAt, worktreeMatchingPaths, pathHistory, type Side, type ConvergeConflict } from "./converge-identity.ts";
+export { preflightCatchUp, type CatchUpPreflight, type ConvergeConflict } from "./converge-identity.ts";
 import { run as kitlibRun, runSync } from "./kitlib/run.ts";
 import { incarnationSync, probeIncarnationSync } from "./kitlib/proc.ts";
 import { confirmMutation } from "./output.ts";
 import { copiedLockProofValid, type ConvergeCopyProof } from "./converge-copyproof.ts";
 import { BOOT_ID, judgeStaleRefLock, readBootId, refStoreShape } from "./converge-lockfacts.ts";
+function git(repo: string, args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv) {
+	const p = spawnSync("git", ["-C", repo, ...args], { cwd: repo, env: environment(extra), input, maxBuffer: 64 * 1024 * 1024 });
+	if (p.error) throw new Error(`git ${args.join(" ")}: ${p.error.message}`, { cause: p.error });
+	return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0), err: (p.stderr ?? Buffer.alloc(0)).toString("utf8").trim() };
+}
+function out(repo: string, args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv): string {
+	const p = git(repo, args, input, extra);
+	if (p.code !== 0) throw new Error(`git ${args.join(" ")}: ${p.err}`);
+	return p.out.toString("utf8").trim();
+}
+function checkedBytes(repo: string, args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv): Buffer {
+	const p = git(repo, args, input, extra);
+	if (p.code !== 0) throw new Error(`git ${args.join(" ")}: ${p.err}`);
+	return p.out;
+}
 
 /** Native converge implementation; the .138 owner gate covers every independently both-changed path, temp indexes are real-index transactions, never publication candidates. */
 export type ConvergeOptions = {
@@ -24,7 +40,6 @@ export type ConvergeOptions = {
 	/** CONVERGEWAIT1: how long to poll a live peer's converge lock before CONVERGE_BUSY; absent or 0 refuses at once; land waits. */
 	lockWaitMs?: number; verifiedCopy?: ConvergeCopyProof; // only a caller that verified the dead canonical owner and its copy may take it over
 };
-export type ConvergeConflict = { path: string; kind: string; detail?: string; class?: "true_divergence"; hint?: "theirs_behind" | "ours_behind" };
 export type ConvergeResult = {
 	repo: string;
 	state: "AHEAD" | "FAST_FORWARD" | "MERGED" | "REFUSED" | null;
@@ -41,6 +56,7 @@ export type ConvergeResult = {
 	resolutions?: Readonly<Record<string, "ours" | "theirs">>;
 	new_head?: string;
 	worktree_written?: number;
+	worktree_untouched?: string[];
 	index_updated?: number;
 	races?: string[];
 	restore_skipped?: string[];
@@ -50,63 +66,17 @@ export type ConvergeResult = {
 	/** Captured push output (stdout/stderr) when a bounded push did not finish: the caller persists the pre-push hook log. */
 	push_output?: { out: string; err: string };
 };
-type Side = readonly [mode: string, oid: string] | null;
-type DiskSide = Side | readonly ["dir", null];
 type Entry = readonly [mode: string, oid: string, stage: string];
 type Entries = Map<string, Entry[]>;
 /** CONVERGEDIRTY1: `owner` marks a caller-resolved path whose worktree bytes matched neither side; only it skips the pre-write race recheck. */
 type Change = { path: string; old: Side; new: Side; seen: Entry[]; index: "update" | "keep"; worktree: "write" | "keep"; owner?: "ours" | "theirs" };
-type Plan = { remote: "origin"; old: string; up: string; state: "AHEAD" | "FAST_FORWARD" | "MERGED"; tree: string | null; changes: Change[]; filemode: boolean; resolutions: Record<string, "ours" | "theirs"> };
+type Plan = { remote: "origin"; old: string; up: string; state: "AHEAD" | "FAST_FORWARD" | "MERGED"; tree: string | null; changes: Change[]; filemode: boolean; resolutions: Record<string, "ours" | "theirs">; untouched: string[] };
 type IndexRecord = { path: string; seen: Entry[]; side: Side };
-const ZERO = "0".repeat(40);
-class Refused extends Error {
-	constructor(readonly reason: string, readonly conflicts: ConvergeConflict[] = []) { super(reason); }
-}
 class RefMoved extends Error {
 	constructor(readonly restore_skipped: string[] = []) { super("refs/heads/main moved"); }
 }
-function errno(error: unknown, code: string): boolean { return error instanceof Error && "code" in error && error.code === code; }
-function environment(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
-	const env: NodeJS.ProcessEnv = {};
-	for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_")) env[key] = value;
-	return { ...env, GIT_TERMINAL_PROMPT: "0", ...extra };
-}
-function git(repo: string, args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv) {
-	const p = spawnSync("git", ["-C", repo, ...args], { cwd: repo, env: environment(extra), input, maxBuffer: 64 * 1024 * 1024 });
-	if (p.error) throw new Error(`git ${args.join(" ")}: ${p.error.message}`, { cause: p.error });
-	return { code: p.status ?? 1, out: p.stdout ?? Buffer.alloc(0), err: (p.stderr ?? Buffer.alloc(0)).toString("utf8").trim() };
-}
-function out(repo: string, args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv): string {
-	const p = git(repo, args, input, extra);
-	if (p.code !== 0) throw new Error(`git ${args.join(" ")}: ${p.err}`);
-	return p.out.toString("utf8").trim();
-}
-function checkedBytes(repo: string, args: string[], input?: string | Buffer, extra?: NodeJS.ProcessEnv): Buffer {
-	const p = git(repo, args, input, extra);
-	if (p.code !== 0) throw new Error(`git ${args.join(" ")}: ${p.err}`);
-	return p.out;
-}
-function ancestor(repo: string, a: string, b: string): boolean { return git(repo, ["merge-base", "--is-ancestor", a, b]).code === 0; }
-function side(mode: string, oid: string): Side { return mode === "000000" || oid === ZERO ? null : [mode, oid]; }
-function equal(a: DiskSide, b: DiskSide, filemode = true): boolean {
-	if (a === null || b === null) return a === b;
-	return a[1] === b[1] && (a[0] === b[0] || (!filemode && (a[0] === "100644" || a[0] === "100755") && (b[0] === "100644" || b[0] === "100755")));
-}
 function entriesEqual(a: Entry[], b: Entry[]): boolean {
 	return a.length === b.length && a.every((entry, i) => entry.every((value, j) => value === b[i]?.[j]));
-}
-function diffSides(repo: string, old: string, target: string): { path: string; old: Side; new: Side }[] {
-	const tokens = checkedBytes(repo, ["diff-tree", "-r", "-z", "--no-renames", old, target]).toString("utf8").split("\0");
-	const changes: { path: string; old: Side; new: Side }[] = [];
-	for (let i = 0; i < tokens.length - 1;) {
-		const meta = tokens[i++] ?? "";
-		if (!meta.startsWith(":")) continue;
-		const [om, nm, oo, no] = meta.slice(1).split(" ");
-		const path = tokens[i++];
-		if (!om || !nm || !oo || !no || path === undefined) throw new Error("Invalid git diff-tree record");
-		changes.push({ path, old: side(om, oo), new: side(nm, no) });
-	}
-	return changes;
 }
 function indexEntries(repo: string, paths: string[], extra?: NodeJS.ProcessEnv): Entries {
 	const entries: Entries = new Map();
@@ -122,66 +92,6 @@ function indexEntries(repo: string, paths: string[], extra?: NodeJS.ProcessEnv):
 		}
 	}
 	return entries;
-}
-type ParentSnapshot = { path: string; dev: number; ino: number };
-function containedParents(repo: string, path: string, create = false): ParentSnapshot[] {
-	const components = path.split("/");
-	if (!path || components.some(c => !c || c === "." || c === "..")) throw new Refused("UNSAFE_PARENT", [{ path, kind: "UNSAFE_PARENT" }]);
-	const parents: ParentSnapshot[] = [];
-	let current = repo;
-	for (const component of components.slice(0, -1)) {
-		current = join(current, component);
-		let st: Stats;
-		try { st = lstatSync(current); }
-		catch (error) {
-			if (!errno(error, "ENOENT")) throw error;
-			if (!create) break;
-			try { mkdirSync(current); } catch (created) { if (!errno(created, "EEXIST")) throw created; }
-			st = lstatSync(current);
-		}
-		if (!st.isDirectory() || st.isSymbolicLink()) throw new Refused("UNSAFE_PARENT", [{ path, kind: "UNSAFE_PARENT", detail: current }]);
-		parents.push({ path: current, dev: st.dev, ino: st.ino });
-	}
-	return parents;
-}
-function recheckParents(repo: string, path: string, expected: ParentSnapshot[]): void {
-	const now = containedParents(repo, path);
-	if (now.length !== expected.length || now.some((p, i) => p.dev !== expected[i]?.dev || p.ino !== expected[i]?.ino)) throw new Refused("UNSAFE_PARENT", [{ path, kind: "UNSAFE_PARENT", detail: "Parent directory changed during the write" }]);
-}
-function worktreeSides(repo: string, paths: string[], filemode: boolean): Map<string, DiskSide> {
-	const sides = new Map<string, DiskSide>();
-	for (const path of paths) {
-		containedParents(repo, path);
-		const full = join(repo, path);
-		let st: Stats;
-		try { st = lstatSync(full); } catch (error) { if (errno(error, "ENOENT")) { sides.set(path, null); continue; } throw error; }
-		if (st.isSymbolicLink()) sides.set(path, ["120000", out(repo, ["hash-object", "--stdin"], readlinkSync(full, { encoding: "buffer" }))]);
-		else if (st.isDirectory()) sides.set(path, ["dir", null]);
-		else sides.set(path, [filemode && (st.mode & 0o100) !== 0 ? "100755" : "100644", out(repo, ["hash-object", "--", path])]);
-	}
-	return sides;
-}
-function sideAt(repo: string, rev: string, path: string): Side {
-	const p = git(repo, ["ls-tree", "-z", rev, "--", `:(literal)${path}`]);
-	if (p.code !== 0) throw new Error(`git ls-tree: ${p.err}`);
-	const rec = p.out.toString("utf8").split("\0")[0];
-	if (!rec) return null;
-	const [mode, , oid] = rec.split("\t")[0]?.split(" ") ?? [];
-	if (!mode || !oid) throw new Error("Invalid git ls-tree record");
-	return [mode, oid];
-}
-function pathHistory(repo: string, rev: string, exclude: string, start: Side, path: string): Side[] | null {
-	const text = out(repo, ["-c", "core.quotePath=false", "log", "--full-history", "--topo-order", "--reverse", "--no-renames", "--raw", "--no-abbrev", "--format=%x01%P", rev, `^${exclude}`, "--", `:(literal)${path}`]);
-	const seq: Side[] = []; let prev = start;
-	for (const commit of text.split("\x01").slice(1)) {
-		const lines = commit.split("\n"), raws = lines.slice(1).filter(line => line.startsWith(":"));
-		if ((lines[0]?.trim().split(" ").filter(Boolean).length ?? 0) > 1 || raws.length !== 1) return null;
-		const raw = raws[0] ?? "", tab = raw.indexOf("\t");
-		const [om, nm, oo, no] = raw.slice(1, tab).split(" ");
-		if (tab < 0 || !om || !nm || !oo || !no || raw.slice(tab + 1) !== path || !equal(side(om, oo), prev)) return null;
-		prev = side(nm, no); seq.push(prev);
-	}
-	return seq;
 }
 function strictPrefix(a: Side[] | null, b: Side[] | null): boolean { return a !== null && b !== null && a.length < b.length && a.every((s, i) => equal(s, b[i] ?? null)); }
 function indexBody(records: { path: string; side: Side }[]): Buffer {
@@ -229,8 +139,11 @@ function planBetween(repo: string, old: string, up: string, resolutions: Readonl
 	// still carries a dirty overlap whenever origin changed a path the worktree holds dirty, so the unused
 	// decision belongs after the worktree pass for every state that inspects the worktree.
 	if (ahead && Object.keys(resolutions).length) throw new Refused("RESOLUTION_UNUSED", Object.keys(resolutions).sort().map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
-	const plan: Plan = { remote: "origin", old, up, tree: null, changes: [], state: ahead ? "AHEAD" : behind ? "FAST_FORWARD" : "MERGED", filemode: true, resolutions: {} };
+	const plan: Plan = { remote: "origin", old, up, tree: null, changes: [], state: ahead ? "AHEAD" : behind ? "FAST_FORWARD" : "MERGED", filemode: true, resolutions: {}, untouched: [] };
 	if (ahead) return plan;
+	const filemode = git(repo, ["config", "--bool", "core.filemode"]).out.toString().trim() !== "false";
+	plan.filemode = filemode;
+	const untouched = new Set<string>();
 	let target = up;
 	if (!behind) {
 		const p = git(repo, ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", old, up]);
@@ -238,19 +151,33 @@ function planBetween(repo: string, old: string, up: string, resolutions: Readonl
 		const fields = p.out.toString("utf8").split("\0"), tree = fields[0]?.trim();
 		if (!tree) throw new Error("git merge-tree did not return a tree");
 		const conflicted = new Set<string>(p.code === 1 ? fields.slice(1).filter(Boolean) : []);
+		const changedPaths = new Set<string>();
 		// Git can merge disjoint hunks, but recurring/compatible bytes do not establish owner intent.
 		// Compare whole-path sides against every merge base, not merely merge-tree's conflict list.
 		for (const base of out(repo, ["merge-base", "--all", old, up]).split("\n").filter(Boolean)) {
 			const ours = new Map(diffSides(repo, base, old).map(c => [c.path, c.new]));
+			for (const path of ours.keys()) changedPaths.add(path);
 			for (const theirs of diffSides(repo, base, up)) {
+				changedPaths.add(theirs.path);
 				if (ours.has(theirs.path)) conflicted.add(theirs.path);
 			}
 		}
-		const resolved = resolveConflicts(repo, old, up, tree, [...conflicted].sort(), resolutions);
-		plan.tree = resolved.tree; plan.resolutions = resolved.labels; target = resolved.tree;
+		// merge-tree names its own type-conflict backup side (path~branch); keep only real changed paths.
+		const conflictPaths = [...conflicted].filter(path => changedPaths.has(path)).sort();
+		// LANDIDENT1: shared uncommitted bytes already identical to the candidate adopt the candidate side
+		// without writing the shared file; equal-result commit sides still require an explicit owner.
+		const implicit: Record<string, "theirs"> = {};
+		for (const path of worktreeMatchingPaths(repo, conflictPaths, up, filemode)) {
+			if (!Object.hasOwn(resolutions, path)) { implicit[path] = "theirs"; untouched.add(path); }
+		}
+		const decisions: Record<string, "ours" | "theirs"> = { ...resolutions };
+		for (const [path, side] of Object.entries(implicit)) if (!Object.hasOwn(decisions, path)) decisions[path] = side;
+		const resolved = resolveConflicts(repo, old, up, tree, conflictPaths, decisions);
+		const labels: Record<string, "ours" | "theirs"> = {};
+		for (const [path, side] of Object.entries(resolved.labels)) if (Object.hasOwn(resolutions, path)) labels[path] = side;
+		plan.tree = resolved.tree; plan.resolutions = labels; target = resolved.tree;
 	}
 	const changes = diffSides(repo, old, target), paths = changes.map(c => c.path);
-	plan.filemode = git(repo, ["config", "--bool", "core.filemode"]).out.toString().trim() !== "false";
 	const index = indexEntries(repo, paths), disk = worktreeSides(repo, paths, plan.filemode), conflicts: ConvergeConflict[] = [];
 	for (const c of changes) {
 		const { path } = c;
@@ -264,33 +191,16 @@ function planBetween(repo: string, old: string, up: string, resolutions: Readonl
 		const owner = Object.hasOwn(resolutions, path) ? resolutions[path] : undefined;
 		if (wt?.[0] === "dir") conflicts.push({ path, kind: "TYPE_MISMATCH" });
 		else if (equal(wt, c.old, plan.filemode)) plan.changes.push({ ...c, seen, index: indexAction, worktree: "write" });
-		else if (equal(wt, c.new, plan.filemode)) plan.changes.push({ ...c, seen, index: indexAction, worktree: "keep" });
+		else if (equal(wt, c.new, plan.filemode)) { plan.changes.push({ ...c, seen, index: indexAction, worktree: "keep" }); untouched.add(path); }
 		else if (owner === "theirs") { plan.changes.push({ ...c, seen, index: indexAction, worktree: "write", owner }); plan.resolutions[path] = owner; }
-		else if (owner === "ours") { plan.changes.push({ ...c, seen, index: indexAction, worktree: "keep", owner }); plan.resolutions[path] = owner; }
+		else if (owner === "ours") { plan.changes.push({ ...c, seen, index: indexAction, worktree: "keep", owner }); plan.resolutions[path] = owner; untouched.add(path); }
 		else conflicts.push({ path, kind: "DIRTY_OVERLAP" });
 	}
 	if (conflicts.length) throw new Refused("OVERLAP", conflicts);
 	const unused = Object.keys(resolutions).filter(path => !Object.hasOwn(plan.resolutions, path)).sort();
 	if (unused.length) throw new Refused("RESOLUTION_UNUSED", unused.map(path => ({ path, kind: "RESOLUTION_UNUSED" })));
+	plan.untouched = [...untouched].sort();
 	return plan;
-}
-/** PUBLISHGATE1: whether local main would merge `target` without a content conflict, read-only, using planConverge's merge-tree whole-path rule. */
-export interface CatchUpPreflight { state: "AHEAD" | "FAST_FORWARD" | "MERGED"; conflicts: string[] }
-
-export function preflightCatchUp(repo: string, target: string): CatchUpPreflight {
-	const old = out(repo, ["rev-parse", "--verify", "refs/heads/main^{commit}"]);
-	const up = out(repo, ["rev-parse", "--verify", `${target}^{commit}`]);
-	if (ancestor(repo, up, old)) return { state: "AHEAD", conflicts: [] };
-	if (ancestor(repo, old, up)) return { state: "FAST_FORWARD", conflicts: [] };
-	const p = git(repo, ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", old, up]);
-	if (p.code !== 0 && p.code !== 1) throw new Error(`git merge-tree: ${p.err}`);
-	const fields = p.out.toString("utf8").split("\0");
-	const conflicted = new Set<string>(p.code === 1 ? fields.slice(1).filter(Boolean) : []);
-	for (const base of out(repo, ["merge-base", "--all", old, up]).split("\n").filter(Boolean)) {
-		const ours = new Map(diffSides(repo, base, old).map(c => [c.path, c.new]));
-		for (const theirs of diffSides(repo, base, up)) if (ours.has(theirs.path)) conflicted.add(theirs.path);
-	}
-	return { state: "MERGED", conflicts: [...conflicted].sort() };
 }
 
 function sleep(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
@@ -659,8 +569,15 @@ export async function convergePublishedTip(options: { repo: string; sha: string;
 		const target = out(repo, ["rev-parse", "--verify", `${requested}^{commit}`]);
 		if (old === target) { Object.assign(result, { state: "MERGED", applied: false }); return done(); }
 		// Local main may hold its own commits; the catch-up merges the hosted commit from local objects only.
-		const plan = planBetween(repo, old, target, {});
-		Object.assign(result, { state: plan.state, old: plan.old, up: plan.up, paths: plan.changes.length, resolutions: plan.resolutions });
+		let plan: Plan;
+		try {
+			plan = planBetween(repo, old, target, {});
+			Object.assign(result, { state: plan.state, old: plan.old, up: plan.up, paths: plan.changes.length, resolutions: plan.resolutions, ...(plan.untouched.length ? { worktree_untouched: plan.untouched } : {}) });
+		} catch (error) {
+			if (!(error instanceof Refused)) throw error;
+			recordRefusal(result, error);
+			return done();
+		}
 		try {
 			Object.assign(result, applyConverge(repo, plan), { applied: true });
 		} catch (error) {
@@ -693,7 +610,7 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 		}
 		for (let attempt = 0; attempt < 3; attempt++) {
 			const plan = planConverge(repo, options.fetch !== false || attempt > 0, options.resolutions ?? {});
-			Object.assign(result, { state: plan.state, old: plan.old, up: plan.up, paths: plan.changes.length, resolutions: plan.resolutions });
+			Object.assign(result, { state: plan.state, old: plan.old, up: plan.up, paths: plan.changes.length, resolutions: plan.resolutions, ...(plan.untouched.length ? { worktree_untouched: plan.untouched } : {}) });
 			if (!apply) return done();
 			try { Object.assign(result, applyConverge(repo, plan), { applied: true }); }
 			catch (error) { if (!(error instanceof RefMoved)) throw error; if (error.restore_skipped.length) (result.restore_skipped ??= []).push(...error.restore_skipped); continue; }

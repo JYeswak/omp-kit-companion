@@ -5,7 +5,9 @@ import { fixtureDiskObservation } from "./fixture-process.ts";
 import { command, fixture, git, registerPushCheck, remoteHead, repoRoot, scratch } from "./private-index-land.helpers.ts";
 
 /** LANDSIBLING1 (ompkit-1ra0d.218.2): a fake ovnfs that models `new --name N --rev R` as a full copy of the calling
- * repository (hooks, config and refs included, as the real checkout carries them) detached at R, and `rm N`. */
+ * repository (hooks, config and refs included, as the real checkout carries them) detached at R, and `rm N`.
+ * LANDIDENT1: real `new --rev` starts tracked files at R and leaves the source's uncommitted bytes behind, so the
+ * copy discards its own dirty tracked bytes (never the source's) before detaching. */
 function writeExactParentOvnfs(fakeBin: string): void {
 	const script = [
 		"#!/bin/sh",
@@ -18,7 +20,7 @@ function writeExactParentOvnfs(fakeBin: string): void {
 		'    dest="$OVNFS_COPY_ROOT/$name"',
 		'    if [ -e "$dest" ]; then printf "checkout %s exists\\n" "$name" >&2; exit 1; fi',
 		'    cp -R "$PWD" "$dest" || exit 1',
-		'    git -C "$dest" checkout -q --detach "$rev" || exit 1',
+		'    git -C "$dest" -c core.hooksPath=/dev/null checkout -q -f --detach "$rev" || exit 1',
 		'    printf "%s\\n" "$dest" ;;',
 		"  snap)",
 		'    if [ "${SNAP_FAIL:-0}" = 1 ]; then printf "snap refused\\n" >&2; exit 1; fi',
