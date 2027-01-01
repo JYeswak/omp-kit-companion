@@ -307,10 +307,43 @@ if kind == "live-readback":
 if context.get("bead") != bead or (kind != "live-readback" and context.get("export_commit") != export) or actor != verifier \
         or not isinstance(context.get("tracker"), str) or os.path.realpath(context["tracker"]) != tracker:
     refuse("verify attempt %s does not match this bead, export, tracker and verifier" % attempt)
+print("%s\t%s" % (kind, export))
 PY
 }
+permit_export=""
 if [ "$SUB" = "close" ]; then
-	receipt_why=$(close_permit_check) || refuse "${receipt_why:-NO_VERIFY_RECEIPT the close permit check could not run (python3 missing?)}"
+	permit_info=$(close_permit_check) || refuse "${permit_info:-NO_VERIFY_RECEIPT the close permit check could not run (python3 missing?)}"
+	permit_tab=$(printf '\t')
+	permit_kind=${permit_info%%"$permit_tab"*}
+	if [ "$permit_kind" = "$permit_info" ]; then permit_export=""; else permit_export=${permit_info#*"$permit_tab"}; fi
+fi
+# REPLAYGATE1 (ompkit-14ice): a close refuses prose acceptance, a missing planted
+# negative, or a close reason that cites no export sha. The checker is shipped
+# beside this guard and the gate is fail-closed: a fixture copy without the
+# checker, or a host without python3, cannot close.
+if [ "$SUB" = "close" ]; then
+	replay_gate="$(dirname -- "$0")/check-bead-replayable.py"
+	if [ -z "$permit_export" ]; then
+		refuse "REPLAYGATE1 the close permit named no export for the replay gate"
+	fi
+	if [ ! -f "$replay_gate" ]; then
+		refuse "REPLAYGATE1 replay gate checker missing beside close-guard; the close gate cannot run"
+	fi
+	if ! command -v python3 >/dev/null 2>&1; then
+		refuse "REPLAYGATE1 python3 is unavailable; the replay gate cannot run"
+	fi
+	if [ ! -x "$replay_gate" ]; then
+		refuse "REPLAYGATE1 replay gate checker is not executable; the replay gate cannot run"
+	fi
+	replay_rc=0
+	if [ -n "$DB" ]; then
+		replay_why=$("$replay_gate" --bead "$BEAD" --db "$DB" --close-reason "$REASON" --permit-export "$permit_export" 2>&1) || replay_rc=$?
+	else
+		replay_why=$("$replay_gate" --bead "$BEAD" --close-reason "$REASON" --permit-export "$permit_export" 2>&1) || replay_rc=$?
+	fi
+	if [ "$replay_rc" -ne 0 ]; then
+		refuse "REPLAYGATE1 $replay_why"
+	fi
 fi
  # LESSONOPTIONAL1: routine Lesson formatting is advisory, never close admission.
  if [ "$SUB" = "close" ] && [ -n "$REASON" ]; then
