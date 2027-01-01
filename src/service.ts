@@ -118,7 +118,7 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 		watchedWriteSet: "scratch-receipt-archive/v1",
 		ownedState: home => [{ path: quarantineDir(home) }, { path: reapLogPath(home) }, { path: join(kitStateDir(home), "checkout-archive") }] },
 	"scratch-pressure": { name: "scratch-pressure", label: "com.omp-kit.scratch-pressure", kind: "interval", intervalSeconds: 60, runAtLoad: false },
-	"kit-update": { name: "kit-update", label: "com.omp-kit.kit-update", kind: "interval", intervalSeconds: 300, runAtLoad: false },
+	"kit-update": { name: "kit-update", label: "com.omp-kit.kit-update", kind: "interval", intervalSeconds: 300, runAtLoad: false, qos: "deadline" },
 	"fleet-lessons": { name: "fleet-lessons", label: "com.omp-kit.fleet-lessons", kind: "interval", intervalSeconds: 21600, runAtLoad: false },
 	// The census dir; `omp-kit heavy` keeps its admission queue beside the census it admits against.
 	"load-watch": { name: "load-watch", label: "com.omp-kit.load-watch", kind: "interval", intervalSeconds: 60, runAtLoad: false,
