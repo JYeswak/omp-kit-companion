@@ -143,9 +143,9 @@ test("autocut renders the operator argv hourly; planted: unconfigured it refuses
 	const job = KNOWN_JOBS["autocut"]!;
 	expect([job.kind, job.intervalSeconds, job.commandConfigKey]).toEqual(["interval", 3600, "autocut"]);
 	expect(RUN_TIME_CAPS_MS["autocut"]!).toBeLessThan(job.intervalSeconds * 1000);
-	const program = { argv: ["/bin/sh", "/repo/scripts/autocut.sh", "run", "--repo", "/repo"], cwd: "/repo" };
+	const program = { argv: ["/repo/releases/1.2.3/scripts/autocut-entry.sh", "run", "--repo", "/repo"], cwd: "/repo" };
 	const text = renderLaunchdPlist(HOME, { ...job, program }, LAUNCHER, null).text;
-	expect(text).toContain("<string>/repo/scripts/autocut.sh</string>\n\t\t<string>run</string>");
+	expect(text).toContain("<string>/repo/releases/1.2.3/scripts/autocut-entry.sh</string>\n\t\t<string>run</string>");
 	expect(text).toContain("<key>StartInterval</key>\n\t<integer>3600</integer>");
 	expect(() => renderLaunchdPlist(HOME, { ...job }, LAUNCHER, null)).toThrow("AUTOCUT_UNCONFIGURED");
 });
