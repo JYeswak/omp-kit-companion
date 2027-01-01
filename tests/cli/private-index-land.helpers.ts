@@ -6,10 +6,10 @@ import { fixtureDeadlineS, fixtureDiskObservation, runFixture, runFixtureAsync, 
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
-import { dirname, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { COMMANDS } from "../../src/commands.ts";
 import { boardChannel, boardChannelFileKey } from "../../src/fleet-guard/board-reservations.ts";
-import { kitHookMemberFiles, kitRunnerBody } from "../../src/hook-trust.ts";
+export { installTrustedLegacyHooks } from "./trusted-legacy-hooks.ts";
 
 // PRBRANCH1 (J-2026-12-11-34): every fixture in this suite pushes to an isolated local bare remote that no
 // pull request can carry. In-process land runs read the test process env, so the scope is declared here as
@@ -320,28 +320,6 @@ try {
 } catch (error) {
 	ownedScratch.cleanup();
 	throw error;
-}
-
-/** Install the exact legacy kit pre-push chain on a fixture only where pr open tests need own hooks. */
-export function installTrustedLegacyHooks(work: string): void {
-	const runner = kitRunnerBody();
-	const members = kitHookMemberFiles("pre-push");
-	const commitMsgMembers = kitHookMemberFiles("commit-msg");
-	if (runner === null || members === null || commitMsgMembers === null) throw new Error("kit hook members are unavailable");
-	mkdirSync(join(work, ".git", "hooks", "hooks.d", "pre-push"), { recursive: true });
-	writeFileSync(join(work, ".git", "hooks", "pre-push"), runner, { mode: 0o755 });
-	chmodSync(join(work, ".git", "hooks", "pre-push"), 0o755);
-	for (const member of commitMsgMembers) {
-		const dest = join(work, ".git", "hooks", "hooks.d", "commit-msg", member.name);
-		mkdirSync(dirname(dest), { recursive: true });
-		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
-		chmodSync(dest, member.executable ? 0o755 : 0o644);
-	}
-	for (const member of members) {
-		const dest = join(work, ".git", "hooks", "hooks.d", "pre-push", member.name);
-		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
-		chmodSync(dest, member.executable ? 0o755 : 0o644);
-	}
 }
 
 export function fixture({ qualificationSuite }: { qualificationSuite?: string } = {}): Fixture {
