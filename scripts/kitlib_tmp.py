@@ -350,21 +350,6 @@ def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None
     if auto_cleanup:
         _install_hooks()
     pid = os.getpid()
-    path = ""
-    for attempt in range(_CREATE_ATTEMPTS):
-        suffix = "".join(secrets.choice(_SUFFIX_ALPHABET) for _ in range(6))
-        candidate = os.path.join(base, f"{label}.{pid}.{suffix}")
-        try:
-            os.mkdir(candidate, 0o700)
-        except FileExistsError:
-            if attempt + 1 >= _CREATE_ATTEMPTS:
-                raise
-            continue
-        path = candidate
-        break
-    if auto_cleanup:
-        with _lock:
-            _live[path] = pid
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     repo = _owner_repo() if owner_repo is None else owner_repo
     argv0 = sys.executable
@@ -378,16 +363,45 @@ def owned_tmp(label: str, root: Optional[str] = None, bead: Optional[str] = None
         lines = [f"pid={pid}", f"label={label}", f"repo={repo}", f"created={created}"]
     if bead is not None:
         lines.append(f"bead={bead}")
-    try:
-        os.chmod(path, 0o700)
-        owner = os.path.join(path, ".owner")
-        fd = os.open(owner, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(lines) + "\n")
-        os.chmod(owner, 0o600)
-    except BaseException:
-        OwnedTmp(path).cleanup()
-        raise
+    path = ""
+    for attempt in range(_CREATE_ATTEMPTS):
+        suffix = "".join(secrets.choice(_SUFFIX_ALPHABET) for _ in range(6))
+        candidate = os.path.join(base, f"{label}.{pid}.{suffix}")
+        try:
+            os.mkdir(candidate, 0o700)
+        except FileExistsError:
+            if attempt + 1 >= _CREATE_ATTEMPTS:
+                raise
+            continue
+        # NFSSCRATCHOWN1 (ompkit-ok8mp): two concurrent mkdir calls can both succeed on NFS/ovnfs,
+        # so the exclusive .owner write is the one ownership claim. A refused claim leaves the live
+        # owner's directory and bytes untouched and retries a fresh suffix.
+        owner = os.path.join(candidate, ".owner")
+        try:
+            fd = os.open(owner, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            if attempt + 1 >= _CREATE_ATTEMPTS:
+                raise
+            continue
+        except BaseException:
+            try:
+                os.rmdir(candidate)
+            except OSError:
+                pass
+            raise
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write("\n".join(lines) + "\n")
+            os.chmod(candidate, 0o700)
+            os.chmod(owner, 0o600)
+        except BaseException:
+            OwnedTmp(candidate).cleanup()
+            raise
+        path = candidate
+        break
+    if auto_cleanup:
+        with _lock:
+            _live[path] = pid
     owned = OwnedTmp(path)
     owned.root_basis = basis
     return owned
