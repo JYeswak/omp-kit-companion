@@ -175,7 +175,7 @@ exit "$FAKE_RC"`);
 			if (process.env.RELEASE_LOAD_WAIT) cpSync(process.env.RELEASE_LOAD_WAIT, join(scripts, "release-load-wait.sh"));
 			const result = runFixture(["bash", executable, "--dry-run", "--version", "9.9.9"], {
 				cwd: ROOT, floor_s: 60,
-				env: { ...env, RELEASE_TEST_BIN: bin, TMPDIR: work, FAKE_RC: String(rc), FAKE_OUT: outFile },
+				env: { ...env, RELEASE_TEST_BIN: bin, TMPDIR: work, FAKE_RC: String(rc), FAKE_OUT: outFile, OMP_KIT_RELEASE_CUTTER_LOCK: join(work, "release-cutter.lock") },
 			});
 			return {
 				rc: result.rc, err: decode(result.stderr), out: decode(result.stdout),

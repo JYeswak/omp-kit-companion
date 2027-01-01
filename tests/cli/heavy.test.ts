@@ -16,6 +16,7 @@ import "./release-lane-releaselane1.ts";
 const DEAD_PID = 2_000_000_000;
 const DEAD_START = "Thu Jan  1 00:00:00 2026";
 
+const priorBunCachePath = process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH; if (priorBunCachePath === undefined) process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = "0"; // HEAVYREAP1: no ~9 MB bun transpiler cache per fixture root; afterAll cleanup stays small under K-copy load.
 /** A mutex left behind by an older writer: the directory holds only what its files say. */
 function strandedMutex(root: string, entries: Record<string, string>): string {
 	const mutex = join(root, "state", "omp-kit", "load", "mutex");
@@ -336,7 +337,7 @@ test.concurrent("a pane cannot start a second heavy command when another global 
 
 test.concurrent("process-reused ledger entries are reaped before admission", async () => {
 	const root = fixture();
-	configure(root, { slots: 1, max_wait_s: 1 });
+	configure(root, { slots: 1, max_wait_s: fixtureDeadlineS(10) }); // HEAVYREAP1: scale the admission budget with load; the reap assertions are unchanged.
 	const jobs = await seedJob(root, { id: "reused-owner", process_start: "not-this-process-start" });
 	const result = await invoke(root, ["heavy", "--", "sh", "-c", "printf fresh"]);
 
@@ -352,24 +353,23 @@ test.concurrent("process-reused ledger entries are reaped before admission", asy
 async function subjects(root: string): Promise<{ live: { pid: number; start: string }; zombie: { pid: number; start: string }; stop: () => Promise<void> }> {
 	const out = join(root, "subject-pids");
 	const controller = new AbortController();
-	const tree = run(["/bin/sh", "-c", 'sleep 30 & z=$!; sleep 30 & l=$!; echo "$z $l" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 30', "subjects", out],
-		{ deadline_s: 60, signal: controller.signal }).catch(() => { /* aborted by stop */ });
+	const tree = run(["/bin/sh", "-c", 'sleep 300 & z=$!; sleep 300 & l=$!; echo "$z $l" > "$1.tmp" && mv "$1.tmp" "$1"; exec sleep 300', "subjects", out], { deadline_s: fixtureDeadlineS(60), signal: controller.signal }).catch(() => { /* aborted by stop */ });
 	const stop = async () => { controller.abort(new Error("subjects done")); await tree; };
 	// Real-clock poll for a file a real child writes; no fake timer reaches another process.
-	for (let tries = 0; !existsSync(out) && tries < 200; tries++) await Bun.sleep(25);
+	const startDeadline = Date.now() + fixtureDeadlineS(10) * 1000; while (!existsSync(out) && Date.now() < startDeadline) await Bun.sleep(25);
 	if (!existsSync(out)) { await stop(); throw new Error("subject tree did not start"); }
 	const [zombiePid, livePid] = readFileSync(out, "utf8").trim().split(" ").map(Number) as [number, number];
 	const [zombieSeen, liveSeen] = [await incarnation(zombiePid), await incarnation(livePid)];
 	if (zombieSeen === null || liveSeen === null) { await stop(); throw new Error("no incarnation for a subject"); }
 	process.kill(zombiePid, "SIGKILL");
 	// Real-clock poll: the OS marks the killed child Z on its own schedule, which no fake timer drives.
-	for (let tries = 0; tries < 60 && (await probeIncarnation(zombieSeen)).state !== "zombie"; tries++) await Bun.sleep(50);
+	const zombieDeadline = Date.now() + fixtureDeadlineS(10) * 1000; while (Date.now() < zombieDeadline && (await probeIncarnation(zombieSeen)).state !== "zombie") await Bun.sleep(50);
 	return { live: liveSeen, zombie: zombieSeen, stop };
 }
 
 test.concurrent("5m6ej planted: a zombie ledger row is reaped before admission; control: a live row with a raw multi-space lstart holds its slot", async () => {
 	const root = fixture();
-	configure(root, { slots: 1, max_wait_s: 1 });
+	configure(root, { slots: 1, max_wait_s: fixtureDeadlineS(10) }); // HEAVYREAP1: same scaled admission budget; --no-wait still honours the deadline once the slot is provably free.
 	const { live, zombie, stop } = await subjects(root);
 	try {
 		expect((await probeIncarnation(zombie)).state).toBe("zombie");
@@ -389,7 +389,7 @@ test.concurrent("5m6ej planted: a zombie ledger row is reaped before admission; 
 	} finally {
 		await stop();
 	}
-}, 60_000);
+}, fixtureDeadlineS(60) * 1000);
 
 test.concurrent("a zero wait budget returns 75 when admission remains blocked", async () => {
 	const root = fixture();
@@ -473,7 +473,7 @@ test.concurrent("SIGTERM releases the slot with exit 143", async () => {
 	await waitForLedgerState(root, "running", 15000);
 	child.kill("SIGTERM");
 	const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-	expect(code).toBe(143);
+	expect(code, stderr).toBe(143);
 	expect(readdirSync(join(root, "state", "omp-kit", "load", "jobs")).filter((name) => name.endsWith(".json"))).toEqual([]);
 // Same measured cause as above.
 }, fixtureDeadlineS(30) * 1000);
@@ -1031,7 +1031,7 @@ test("HEAVYNEST1: the parent is re-proved inside the admission-to-spawn window",
 	const bin = join(root, "window-bin");
 	mkdirSync(bin);
 	const calls = join(root, "sbh-calls");
-	const guard = fixtureDeadlineS(110) * 20; // outlives the 30s holder wait; under the 120s test timeout
+	const guard = Math.ceil(fixtureDeadlineS(110) * 20); // HEAVYREAP1: integer for sh -lt (fractional scaled value exited the loop); under the 120s test timeout
 	// The fixture's own sbh: call 2 of a marked heavy process is its admission-level disk verdict, and
 	// it holds there until the test closes the window. Only this test names this script.
 	writeFileSync(join(bin, "sbh"), `#!/bin/sh
@@ -1047,7 +1047,7 @@ if [ -n "$HEAVY_WINDOW_MARKER" ] && [ "$n" -eq 2 ]; then
 fi
 exit 0
 `, { mode: 0o755 });
-	const windowGuard = fixtureDeadlineS(30) * 20;
+	const windowGuard = Math.ceil(fixtureDeadlineS(30) * 20); // integer for sh -lt
 	writeFileSync(parentScript, `#!/bin/sh\nHEAVY_WINDOW_MARKER="$3" "$1" --preload "$6" "$2" heavy --no-wait --label nested -- sh -c 'printf ran > "$1"' nested "$4" > "$5" 2>&1 &\ni=0\nwhile [ ! -f "$3.reached" ] && [ "$i" -lt ${windowGuard} ]; do sleep 0.05; i=$((i + 1)); done\nexit 0\n`);
 	writeFileSync(outerScript, `#!/bin/sh\n"$1" run --no-env-file --config=/dev/null "$2" heavy --label parent -- sh "$7" "$1" "$2" "$3" "$4" "$5" "$6" &\nparent=$!\nwait "$parent"\nprintf gone > "$8"\nwhile [ ! -f "$9" ]; do sleep 0.05; done\n`);
 	const outer = invoke(root, ["heavy", "--label", "outer", "--", "sh", outerScript,
@@ -1088,4 +1088,4 @@ exit 0
 	}
 }, fixtureDeadlineS(120) * 1000);
 
-afterAll(() => cleanupAllOwnedTmp(), fixtureDeadlineS(30) * 1000);
+afterAll(() => { cleanupAllOwnedTmp(); if (priorBunCachePath === undefined) delete process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH; else process.env.BUN_RUNTIME_TRANSPILER_CACHE_PATH = priorBunCachePath; }, fixtureDeadlineS(30) * 1000);
