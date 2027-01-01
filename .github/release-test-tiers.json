@@ -896,6 +896,7 @@
     "tests/cli/planning-zero-items.test.ts": 6,
     "tests/cli/plans-doc.test.ts": 5,
     "tests/cli/plant-parent-ship.test.ts": 68,
+    "tests/cli/plant-parent.test.ts": 109,
     "tests/cli/plugin-invoke-cwd.test.ts": 329,
     "tests/cli/plugin-release.test.ts": 1508,
     "tests/cli/portable-paths.test.ts": 15397,

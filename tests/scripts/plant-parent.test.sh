@@ -4,7 +4,8 @@
 # Usage: sh tests/scripts/plant-parent.test.sh [fires|shallow|extension|cleanup|usage]
 #   fires      existing module failing at the parent -> the helper returns the test's rc and
 #              removes the plant; a new module -> the test runs with the module absent and
-#              fails for it; a module identical at the parent passes; a name with spaces.
+#              fails for it; a module identical at the parent refuses with PLANT_IDENTICAL
+#              (rc 2 by default, rc 3 with explicit PLANT_PARENT); a name with spaces.
 #   shallow    history unreadable (shallow clone): exits with the helper's own rc, which must be
 #              3 with PLANT_HISTORY_UNREADABLE on stderr (never 1); any other outcome exits 1.
 #   extension  the copy keeps its extension so import(ENVVAR) yields the real exports, ENVVAR is
@@ -100,13 +101,23 @@ case_fires() {
 	no_plants fires-existing
 	ok "$(cat "$FIX/src/m.ts")" "export const v = 2;" "fires-existing leaves the working file alone"
 
-	# passes-on-parent: nothing differs, the helper passes
+	# identical-parent: nothing differs, so the byte-identical plant is refused
 	new_fixture
 	write_mod src/m.ts 2 && commit parent
 	printf 'x\n' >"$FIX/other" && commit other
 	run_helper src/m.ts
-	ok "$RC" 0 "passes-on-parent returns 0"
-	ok "$OUTTXT" "v=2" "passes-on-parent ran the parent's export"
+	ok "$RC" 2 "identical-parent default HEAD~1 refuses with rc 2"
+	ok "$OUTTXT" "" "identical-parent default command never ran"
+	case $ERRTXT in *PLANT_IDENTICAL*) mark=1 ;; *) mark=0 ;; esac
+	ok "$mark" 1 "identical-parent default names PLANT_IDENTICAL on stderr"
+	no_plants identical-parent-default
+	# an explicit PLANT_PARENT that is also byte-identical exits 3 with PLANT_IDENTICAL
+	run_helper src/m.ts PLANT_PARENT="$(g rev-parse HEAD~1)"
+	ok "$RC" 3 "identical-parent explicit PLANT_PARENT refuses with rc 3"
+	ok "$OUTTXT" "" "identical-parent explicit command never ran"
+	case $ERRTXT in *PLANT_IDENTICAL*) mark=1 ;; *) mark=0 ;; esac
+	ok "$mark" 1 "identical-parent explicit names PLANT_IDENTICAL on stderr"
+	no_plants identical-parent-explicit
 
 	# new module: absent at the parent, the test runs with a path that does not exist
 	new_fixture
