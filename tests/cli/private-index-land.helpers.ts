@@ -290,28 +290,6 @@ try {
 	// A bare template under an explicit empty init.templatedir has no hooks/ to clone, and fixture
 	// helpers install their own hooks in the work tree and in each bare origin: both keep an empty one.
 	mkdirSync(join(templateWork, ".git", "hooks"), { recursive: true });
-	// PRHOOKGATE1 (ompkit-y6j5k.2.2): a checkout that carries the kit hook chain is judged by its own
-	// pre-push chain. Install the exact legacy kit chain (runner + verified member set + replay helper);
-	// the dedicated hook-gate cases remove it to exercise the hookless and canonical routes.
-	const fixtureRunner = kitRunnerBody();
-	const fixtureMembers = kitHookMemberFiles("pre-push");
-	if (fixtureRunner === null || fixtureMembers === null) throw new Error("kit pre-push hooks are unavailable");
-	writeFileSync(join(templateWork, ".git", "hooks", "pre-push"), fixtureRunner, { mode: 0o755 });
-	mkdirSync(join(templateWork, ".git", "hooks", "hooks.d", "pre-push"), { recursive: true });
-	mkdirSync(join(templateWork, ".git", "hooks", "hooks.d", "commit-msg"), { recursive: true });
-	const fixtureCommitMsgMembers = kitHookMemberFiles("commit-msg");
-	if (fixtureCommitMsgMembers === null) throw new Error("kit commit-msg hooks are unavailable");
-	for (const member of fixtureCommitMsgMembers) {
-		const dest = join(templateWork, ".git", "hooks", "hooks.d", "commit-msg", member.name);
-		mkdirSync(dirname(dest), { recursive: true });
-		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
-		chmodSync(dest, member.executable ? 0o755 : 0o644);
-	}
-	for (const member of fixtureMembers) {
-		const dest = join(templateWork, ".git", "hooks", "hooks.d", "pre-push", member.name);
-		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
-		chmodSync(dest, member.executable ? 0o755 : 0o644);
-	}
 	mkdirSync(join(templateWork, ".git", "info"), { recursive: true });
 	writeFileSync(join(templateWork, ".git", "info", "exclude"), "/var/agent-tmp/\n", { flag: "a" });
 	mkdirSync(join(templateWork, "var", "agent-tmp"), { recursive: true });
@@ -342,6 +320,28 @@ try {
 } catch (error) {
 	ownedScratch.cleanup();
 	throw error;
+}
+
+/** Install the exact legacy kit pre-push chain on a fixture only where pr open tests need own hooks. */
+export function installTrustedLegacyHooks(work: string): void {
+	const runner = kitRunnerBody();
+	const members = kitHookMemberFiles("pre-push");
+	const commitMsgMembers = kitHookMemberFiles("commit-msg");
+	if (runner === null || members === null || commitMsgMembers === null) throw new Error("kit hook members are unavailable");
+	mkdirSync(join(work, ".git", "hooks", "hooks.d", "pre-push"), { recursive: true });
+	writeFileSync(join(work, ".git", "hooks", "pre-push"), runner, { mode: 0o755 });
+	chmodSync(join(work, ".git", "hooks", "pre-push"), 0o755);
+	for (const member of commitMsgMembers) {
+		const dest = join(work, ".git", "hooks", "hooks.d", "commit-msg", member.name);
+		mkdirSync(dirname(dest), { recursive: true });
+		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
+		chmodSync(dest, member.executable ? 0o755 : 0o644);
+	}
+	for (const member of members) {
+		const dest = join(work, ".git", "hooks", "hooks.d", "pre-push", member.name);
+		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
+		chmodSync(dest, member.executable ? 0o755 : 0o644);
+	}
 }
 
 export function fixture({ qualificationSuite }: { qualificationSuite?: string } = {}): Fixture {

@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
-import { fixture, git } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
+import { fixture, git, installTrustedLegacyHooks } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
 // PLANTWIRE1 (ompkit-pr-reopen-edvhm): a static import cannot see PR_MODULE, so the planted-negative
 // box passed against the fixed module and proved nothing. The dynamic form below is the same shape
 // tests/cli/slice-verify-docker.test.ts:16 already uses, so the plant exercises the parent module.
@@ -93,7 +93,7 @@ function bareOf(work: string): string {
 }
 
 function open(repo: string, extra: Record<string, string> = {}) {
-	const flags = new Map<string, string | true>([["--bead", "ompkit-y6j5k.2"], ["--reviewer", "Review265xy"], ["--repo", repo], ...Object.entries(extra)]);
+	installTrustedLegacyHooks(repo); const flags = new Map<string, string | true>([["--bead", "ompkit-y6j5k.2"], ["--reviewer", "Review265xy"], ["--repo", repo], ...Object.entries(extra)]);
 	return prOpenCommand({ command: undefined as never, flags, json: true, robot: false } as never);
 }
 

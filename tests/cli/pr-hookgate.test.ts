@@ -6,8 +6,8 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fixture, git, scratch } from "./private-index-land.helpers.ts";
-import { hooksDirHasTrustedKitMembers, kitHookMemberFiles, kitManagedDispatcherBody, kitRunnerBody } from "../../src/hook-trust.ts";
+import { fixture, git, installTrustedLegacyHooks, scratch } from "./private-index-land.helpers.ts";
+import { hooksDirHasTrustedKitMembers, kitHookMemberFiles, kitManagedDispatcherBody } from "../../src/hook-trust.ts";
 import { installedHookRepos } from "../../src/hook-refresh.ts";
 
 // PR_MODULE is a runtime seam (the planted-negative form pr.test.ts uses): a static import cannot be
@@ -85,29 +85,6 @@ function hookless(work: string): void {
 	rmSync(join(work, ".git", "hooks", "40-omp-kit-fixture"), { force: true });
 }
 
-function installLegacyKitChain(work: string): void {
-	const runner = kitRunnerBody();
-	const members = kitHookMemberFiles("pre-push");
-	if (runner === null || members === null) throw new Error("kit pre-push hooks are unavailable");
-	mkdirSync(join(work, ".git", "hooks", "hooks.d", "pre-push"), { recursive: true });
-	mkdirSync(join(work, ".git", "hooks", "hooks.d", "commit-msg"), { recursive: true });
-	writeFileSync(join(work, ".git", "hooks", "pre-push"), runner, { mode: 0o755 });
-	chmodSync(join(work, ".git", "hooks", "pre-push"), 0o755);
-	const commitMsgMembers = kitHookMemberFiles("commit-msg");
-	if (commitMsgMembers === null) throw new Error("kit commit-msg member set is unavailable");
-	for (const member of commitMsgMembers) {
-		const dest = join(work, ".git", "hooks", "hooks.d", "commit-msg", member.name);
-		mkdirSync(dirname(dest), { recursive: true });
-		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
-		chmodSync(dest, member.executable ? 0o755 : 0o644);
-	}
-	for (const member of members) {
-		const dest = join(work, ".git", "hooks", "hooks.d", "pre-push", member.name);
-		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
-		chmodSync(dest, member.executable ? 0o755 : 0o644);
-	}
-}
-
 /** The KITHOOKDIRT1 layout: tracked .githooks chain with the managed dispatcher, members in .git/omp-kit-hooks. */
 function managedChain(work: string, options: { mirror?: boolean; dispatcher?: string; installCommitMsg?: boolean } = {}): string {
 	hookless(work);
@@ -176,6 +153,7 @@ test("PRHOOKGATE1: a checkout with kit members is judged by its own pre-push cha
 	const { work, fakeBin } = fixture();
 	process.env.AGENT_NAME = "DarkFern";
 	fakeGh(fakeBin);
+	installTrustedLegacyHooks(work);
 	const result = await open(work);
 	expect(result.code).toBe(0);
 	expect(hooksOf(result.data).source).toBe("own");
@@ -192,7 +170,7 @@ test("PRHOOKGATE1: a hookless checkout is judged by the canonical chain through 
 	// The canonical checkout: a second clone of the same origin whose hooks carry the chain.
 	const canonical = join(scratch, "hookgate-canonical");
 	git(scratch, ["clone", bare, canonical]);
-	installLegacyKitChain(canonical);
+	installTrustedLegacyHooks(canonical);
 	fleetWatch(join(scratch, "hookgate-fleet-watch.json"), [canonical]);
 	const result = await open(work);
 	expect(result.code).toBe(0);

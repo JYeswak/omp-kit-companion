@@ -6,7 +6,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fixture, git } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
+import { fixture, git, installTrustedLegacyHooks } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
 // PLANTWIRE1 (ompkit-pr-reopen-edvhm): a static import cannot see PR_MODULE, so the planted-negative
 // box passed against the fixed module and proved nothing. The dynamic form below is the same shape
 // tests/cli/slice-verify-docker.test.ts:16 already uses, so the plant exercises the parent module.
@@ -127,6 +127,7 @@ function commitCandidate(work: string): string {
 
 test("pr open moves a fixture bead from open to in_review with the pull request recorded", async () => {
 	const { work, fakeBin } = fixture();
+	installTrustedLegacyHooks(work);
 	fakeGh(fakeBin).set();
 	const { dir } = fakeBr(fakeBin, work);
 	writeFileSync(join(dir, "status"), "open");
@@ -151,6 +152,7 @@ test("pr open moves a fixture bead from open to in_review with the pull request 
 
 test("planted: a pr open whose bead stays open fails the test", async () => {
 	const { work, fakeBin } = fixture();
+	installTrustedLegacyHooks(work);
 	fakeGh(fakeBin).set();
 	const { dir } = fakeBr(fakeBin, work);
 	writeFileSync(join(dir, "status"), "in_progress");
@@ -164,6 +166,7 @@ test("planted: a pr open whose bead stays open fails the test", async () => {
 
 test("without a fixture tracker nothing is recorded or spawned", async () => {
 	const { work, fakeBin } = fixture();
+	installTrustedLegacyHooks(work);
 	fakeGh(fakeBin).set();
 	const detector = join(fakeBin, "detector");
 	writeFileSync(detector, `#!/bin/sh\necho SPAWNED >> "$BR_SPAWN_LOG"\nexit 1\n`);
