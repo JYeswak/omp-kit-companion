@@ -102,7 +102,7 @@ export function reapFixture(names: string[]): ReapFx {
 		const path = join(root, "checkouts", name);
 		mkdirSync(path, { recursive: true, mode: 0o700 });
 		writeGitRepo(path, "fixture\n");
-		return { name, path, source, dirty: false,
+		return { name, id: `native-${name}`, path, source, dirty: false,
 			created: new Date(REAP_NOW - 20 * DAY).toISOString(), touched: new Date(REAP_NOW - 8 * DAY).toISOString(), session: null };
 	});
 	return { root, home, xdg, statePath: reapService.reapStatePath(home, xdg), archiveRoot, source, names, rows, mainTip };
@@ -144,6 +144,7 @@ type ReapRunOptions = {
 	pidAlive?: (pid: number) => boolean;
 	preserve?: (row: CheckoutPlanRow) => PreserveCheckoutResult;
 	remove?: (name: string, fence: RemoveFence) => boolean;
+	readback?: (name: string, instance: string) => "present" | "absent" | "unknown" | boolean;
 	batchSize?: number;
 	budgetBytes?: number | null;
 	budgetMs?: number;
@@ -179,6 +180,7 @@ export function runReap(fx: ReapFx, names: string[], options: ReapRunOptions = {
 		...(options.realPreserve ? {} : { preserve: options.preserve ?? ((row) => preservedResult(join(fx.archiveRoot, row.name), [UNLANDED_OID])) }),
 		...(options.realPreserve && options.baseCommit ? { baseCommit: options.baseCommit } : {}),
 		remove: (name: string, fence: RemoveFence) => { removed.push({ name, fence }); return options.remove ? options.remove(name, fence) : true; },
+		readback: options.readback ?? ((name: string) => removed.some((call) => call.name === name) ? "absent" : "present"),
 		installedServices: 1,
 		alarm: (message) => { alarms.push(message); options.alarm?.(message); },
 	};
@@ -196,7 +198,7 @@ export function leaseControl(): boolean {
 	if (r.receipt.removed.join(",") !== "lease-expired") return false;
 	if (!r.receipt.kept.some((k) => k.name === "lease-live" && k.reason === "lease-live")) return false;
 	const call = run.removed.find((c) => c.name === "lease-expired");
-	return call !== undefined && call.fence.id === expired.instance && call.fence.touched !== null;
+	return call !== undefined && call.fence.id === "native-lease-expired" && call.fence.touched !== null;
 }
 
 export function ownerLiveControl(): boolean {
@@ -222,7 +224,7 @@ export function fingerprintControl(): boolean {
 	return r.receipt.removed.join(",") === "same-row"
 		&& r.receipt.kept.some((k) => k.name === "reused-name" && k.reason === "fingerprint-changed")
 		&& r.receipt.kept.some((k) => k.name === "other-source" && k.reason === "owner-mismatch")
-		&& run.removed.every((c) => c.name === "same-row" && c.fence.id === same.instance);
+		&& run.removed.every((c) => c.name === "same-row" && c.fence.id === "native-same-row");
 }
 
 export function enxioControl(): boolean {
@@ -587,8 +589,48 @@ export function removeFailureControl(): boolean {
 	return result;
 }
 
+export function generationFenceControl(): boolean {
+	const fx = reapFixture(["no-generation"]);
+	const row = fx.rows.find((candidate) => candidate.name === "no-generation")!;
+	row.touched = null;
+	const run = runReap(fx, fx.names);
+	const r = run.result;
+	if (run.removed.length !== 0 || r.receipt === null || !r.ok) return false;
+	return row.id === "native-no-generation"
+		&& r.receipt.removed.length === 0
+		&& r.receipt.kept.some((k) => k.name === "no-generation" && k.reason === "native-generation-missing")
+		&& r.receipt.completed.length === 0 && r.receipt.cursor === null;
+}
+
+export function readbackFenceControl(): boolean {
+	const fx = reapFixture(["row-a", "row-b"]);
+	const first = runReap(fx, fx.names, { batchSize: 1 });
+	if (first.result.receipt === null || first.result.receipt.removed.join(",") !== "row-a" || first.result.receipt.cursor !== "row-a") return false;
+	const second = runReap(fx, fx.names, { batchSize: 1, readback: (name) => name === "row-b" ? "present" : "absent" });
+	const r2 = second.result;
+	if (r2.receipt === null || r2.receipt.removed.length !== 0) return false;
+	if (!r2.receipt.kept.some((k) => k.name === "row-b" && k.reason === "removal-unverified")) return false;
+	if (r2.receipt.cursor !== "row-a" || r2.receipt.completed.join(",") !== "row-a") return false;
+	const saved = JSON.parse(readFileSync(fx.statePath, "utf8")) as { last_completed: string | null; completed: string[] };
+	if (saved.last_completed !== "row-a" || saved.completed.join(",") !== "row-a") return false;
+
+	const unknownFx = reapFixture(["unknown-readback"]);
+	const unknown = runReap(unknownFx, unknownFx.names, { readback: () => "unknown" });
+	const ru = unknown.result;
+	if (ru.receipt === null || ru.receipt.removed.length !== 0) return false;
+	if (!ru.receipt.kept.some((k) => k.name === "unknown-readback" && k.reason === "removal-readback-unknown")) return false;
+	if (ru.receipt.completed.length !== 0 || ru.receipt.cursor !== null) return false;
+
+	const goneFx = reapFixture(["gone-row"]);
+	const gone = runReap(goneFx, goneFx.names);
+	return gone.result.ok && gone.result.receipt !== null && gone.result.receipt.removed.join(",") === "gone-row"
+		&& gone.result.receipt.cursor === "gone-row";
+}
+
 export const REAPER_CONTROLS: [string, () => boolean][] = [
 	["checkout-scope", checkoutScopeControl],
+	["reaper-generation-fence", generationFenceControl],
+	["reaper-readback-fence", readbackFenceControl],
 	["remove-failure", removeFailureControl],
 	["lease/identity", leaseControl],
 	["owner-live", ownerLiveControl],

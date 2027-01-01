@@ -28,6 +28,10 @@ function instanceFor(index: number): string {
 	return `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
 }
 
+function nativeInstanceFor(name: string): string {
+	return `native-${name}`;
+}
+
 function stampAt(root: string, source: string, input: {
 	index: number;
 	name: string;
@@ -35,7 +39,7 @@ function stampAt(root: string, source: string, input: {
 	session?: string;
 	ageMs?: number;
 }): CheckoutOwnerStampV1 {
-	const stamp = buildOwnerStamp({
+	const stamp = { ...buildOwnerStamp({
 		instance: instanceFor(input.index),
 		name: input.name,
 		source,
@@ -48,7 +52,7 @@ function stampAt(root: string, source: string, input: {
 		purpose: "build",
 		nowMs: NOW - (input.ageMs ?? 0),
 		leaseMs: 8 * 3_600_000,
-	});
+	}), ovnfs_instance: nativeInstanceFor(input.name) };
 	writeOwnerStamp(root, stamp);
 	return stamp;
 }
@@ -88,7 +92,7 @@ async function makeFixture(): Promise<Fixture> {
 interface World {
 	overrides: Partial<SettleDeps>;
 	removed: string[];
-	removedFences: Array<{ name: string; touched: string | null }>;
+	removedFences: Array<{ name: string; touched: string | null; instance: string }>;
 	archived: string[];
 	order: string[];
 	existing: Set<string>;
@@ -99,12 +103,12 @@ function makeWorld(root: string, input: { names: string[]; unlanded?: string[]; 
 	const unlanded = new Set(input.unlanded ?? []);
 	const archiveFail = new Set(input.archiveFail ?? []);
 	const removed: string[] = [];
-	const removedFences: Array<{ name: string; touched: string | null }> = [];
+	const removedFences: Array<{ name: string; touched: string | null; instance: string }> = [];
 	const archived: string[] = [];
 	const order: string[] = [];
 	const overrides: Partial<SettleDeps> = {
 		now: () => NOW,
-		list: () => ({ rows: [...existing].map((name) => ({ name, touched: `touched-${name}`, path: join(root, "checkouts", name), source: root, created: new Date(NOW - 2 * 3_600_000).toISOString() })) }),
+		list: () => ({ rows: [...existing].map((name) => ({ name, id: nativeInstanceFor(name), touched: `touched-${name}`, path: join(root, "checkouts", name), source: root, created: new Date(NOW - 2 * 3_600_000).toISOString() })) }),
 		exists: (name) => existing.has(name),
 		captureCustody: (name) => {
 			const dirty = unlanded.has(name);
@@ -137,7 +141,7 @@ function makeWorld(root: string, input: { names: string[]; unlanded?: string[]; 
 		},
 		remove: (name, fence) => {
 			order.push(`remove:${name}`);
-			removedFences.push({ name, touched: fence.touched });
+			removedFences.push({ name, touched: fence.touched, instance: fence.instance });
 			if (!existing.has(name)) return false;
 			existing.delete(name);
 			removed.push(name);
@@ -241,7 +245,7 @@ test("source-prevention control", async () => {
 	expect(world.removed).not.toContain(foreign.name);
 	expect(world.archived).toEqual([]);
 	expect(world.order).toEqual([`remove:${clean.name}`]);
-	expect(world.removedFences.find((fence) => fence.name === clean.name)?.touched).toBe(`touched-${clean.name}`);
+	expect(world.removedFences.find((fence) => fence.name === clean.name)).toEqual({ name: clean.name, touched: `touched-${clean.name}`, instance: nativeInstanceFor(clean.name) });
 	expect(world.existing.has(unlanded.name)).toBe(true);
 	expect(existsSync(stampFile(fixture, unlanded))).toBe(true);
 	expect(existsSync(stampFile(fixture, foreign))).toBe(true);
