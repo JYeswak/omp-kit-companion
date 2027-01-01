@@ -13,7 +13,7 @@
 // source); an empty object therefore fails with 30 named missing ids.
 // The Kit frontend check command supplies its bounded process runner and the
 // installed reference path. The checker itself does not start processes.
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, statSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve, dirname, join, relative, delimiter } from "node:path";
 import { constants } from "node:os";
@@ -26,6 +26,22 @@ const MAX_BUILD_BYTES = 256 * 1024 * 1024;
 
 function sha256Hex(bytes) {
   return "sha256:" + createHash("sha256").update(bytes).digest("hex");
+}
+
+// One build-digest algorithm for the checker and the frontend gate: sorted relative paths,
+// `path\0size\0bytes\0` each. Both sides must hash the tracked candidate file set.
+export function createFrontendBuildHasher() {
+  const hash = createHash("sha256");
+  return {
+    add(path, bytes) {
+      hash.update(path + "\0" + bytes.length + "\0");
+      hash.update(bytes);
+      hash.update("\0");
+    },
+    digest() {
+      return "sha256:" + hash.digest("hex");
+    },
+  };
 }
 
 function canonicalIds(md, source) {
@@ -71,17 +87,92 @@ function digestBuildDir(buildDirAbs) {
     };
     walk(buildDirAbs);
     files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
-    const hash = createHash("sha256");
+    const hasher = createFrontendBuildHasher();
     for (const file of files) {
-      const bytes = readFileSync(file.full);
-      hash.update(file.path + "\0" + bytes.length + "\0");
-      hash.update(bytes);
-      hash.update("\0");
+      hasher.add(file.path, readFileSync(file.full));
     }
-    return { digest: "sha256:" + hash.digest("hex"), files: files.length };
+    return { digest: hasher.digest(), files: files.length };
   } catch (error) {
     return { error: String(error.message || error) };
   }
+}
+
+async function gitBuildOutput(run, projectDir, args) {
+  try {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+      !name.startsWith("GIT_") || name === "GIT_CEILING_DIRECTORIES"));
+    const r = await run(["git", "--no-optional-locks", ...args], {
+      cwd: projectDir, env, deadline_s: 30, max_output_bytes: 16 << 20,
+    });
+    if (r.timed_out || r.killed || r.truncated || r.total_truncated || r.rc !== 0) return null;
+    return Buffer.from(r.stdout).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+// The tracked build set, read from the index and the working tree: the same files
+// land sees in the candidate commit. Files on disk that git ignores (or leaves
+// untracked) are named as not covered, never silently hashed into the digest.
+async function digestTrackedBuild(projectDir, buildDirGiven, run) {
+  const inside = await gitBuildOutput(run, projectDir, ["rev-parse", "--is-inside-work-tree"]);
+  if (inside === null || inside.trim() !== "true") return null;
+  const top = await gitBuildOutput(run, projectDir, ["rev-parse", "--show-toplevel"]);
+  if (top === null) return null;
+  try {
+    if (realpathSync(top.trim()) !== realpathSync(projectDir)) return null;
+  } catch {
+    return null;
+  }
+  const buildAbs = resolve(projectDir, buildDirGiven);
+  const relativeBuild = relative(projectDir, buildAbs).split("\\").join("/");
+  const pathspec = relativeBuild.length === 0 ? "." : relativeBuild;
+  const trackedOut = await gitBuildOutput(run, projectDir, ["ls-files", "-z", "--cached", "--", pathspec]);
+  if (trackedOut === null) return { error: "cannot list tracked files in build directory " + buildDirGiven };
+  const ignoredOut = await gitBuildOutput(run, projectDir, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--", pathspec]);
+  const untrackedOut = await gitBuildOutput(run, projectDir, ["ls-files", "-z", "--others", "--exclude-standard", "--", pathspec]);
+  if (ignoredOut === null || untrackedOut === null) return { error: "cannot list uncovered files in build directory " + buildDirGiven };
+  const tracked = [...new Set(trackedOut.split("\0").filter((path) => path.length > 0))].sort();
+  const notCovered = [];
+  const seen = new Set();
+  for (const [out, reason] of [
+    [ignoredOut, "git-ignored; commit it or keep it out of buildDir"],
+    [untrackedOut, "untracked; git add it or keep it out of buildDir"],
+  ]) {
+    for (const path of out.split("\0")) {
+      if (path.length === 0 || seen.has(path)) continue;
+      seen.add(path);
+      notCovered.push({ path: relative(projectDir, resolve(projectDir, path)).split("\\").join("/"), reason });
+    }
+  }
+  notCovered.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const files = [];
+  let total = 0;
+  for (const filePath of tracked) {
+    const abs = resolve(projectDir, filePath);
+    let info;
+    try {
+      info = statSync(abs);
+    } catch {
+      return { error: "tracked build file missing on disk: " + filePath };
+    }
+    if (!info.isFile()) return { error: "unsupported build entry (symlink or special file): " + abs };
+    if (files.length >= MAX_BUILD_FILES) return { error: "build file limit exceeded" };
+    total += info.size;
+    if (total > MAX_BUILD_BYTES) return { error: "build byte limit exceeded" };
+    files.push({ full: abs, path: relative(buildAbs, abs).split("\\").join("/") });
+  }
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const hasher = createFrontendBuildHasher();
+  for (const file of files) hasher.add(file.path, readFileSync(file.full));
+  return { digest: hasher.digest(), files: files.length, notCovered };
+}
+
+async function digestServedBuild(projectDir, buildDirGiven, run) {
+  const tracked = await digestTrackedBuild(projectDir, buildDirGiven, run);
+  if (tracked !== null) return tracked;
+  const disk = digestBuildDir(resolve(projectDir, buildDirGiven));
+  return disk.error ? disk : { ...disk, notCovered: [] };
 }
 
 function validArgv(v) {
@@ -312,6 +403,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
   for (const finding of credits.findings) problems.push("credits: " + finding.code + ": " + finding.path + ": " + finding.detail);
   let buildDigest = null;
   let buildFiles = 0;
+  let notCovered = [];
   if (!buildDirGiven || buildDirGiven.length === 0) {
     problems.push("build: decisions file names no build directory (add buildDir; results bind to the served build)");
   } else {
@@ -319,7 +411,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
     if (!existsSync(buildAbs) || !statSync(buildAbs).isDirectory()) {
       problems.push("build: directory missing at " + buildAbs);
     } else {
-      const bd = digestBuildDir(buildAbs);
+      const bd = await digestServedBuild(projectDir, buildDirGiven, run);
       if (bd.error) {
         problems.push("build: " + bd.error);
       } else if (bd.files === 0) {
@@ -327,6 +419,8 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       } else {
         buildDigest = bd.digest;
         buildFiles = bd.files;
+        notCovered = bd.notCovered;
+        for (const item of notCovered) out("not covered: " + item.path + " (" + item.reason + ")");
         // HEADLINECHECK1: a published headline is a claim the body pays off.
         // Every served .html page carries one passing headline (predicates in
         // ./headline.mjs); a reasoned headline.exempt entry excuses a page
@@ -436,7 +530,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
   // execution, not just before it, and refuse approval/evidence if it moved.
   let inputsStable = true;
   try {
-    const after = buildDirGiven ? digestBuildDir(resolve(projectDir, buildDirGiven)) : {};
+    const after = buildDirGiven ? await digestServedBuild(projectDir, buildDirGiven, run) : {};
     if (after.digest !== buildDigest || sha256Hex(readFileSync(inPath)) !== criteriaDigest) {
       inputsStable = false;
       problems.push("inputs changed during verification: build or criteria digest mismatch; re-verify immutable inputs");
@@ -498,6 +592,7 @@ export async function checkFrontend(flags, { cwd, reference, run, out, err }) {
       buildDigest,
       criteriaDigest,
       buildFiles,
+      ...(notCovered.length > 0 ? { notCovered: notCovered.map((item) => item.path + " (" + item.reason + ")") } : {}),
       createdAt: new Date().toISOString(),
       results: live.results,
     };

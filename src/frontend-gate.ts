@@ -1,6 +1,7 @@
 /** FRONTENDGATE1 (ompkit-ljtuu6): shared predicate refusing a front end that skipped frontend-foundations
  *  (story, questionsNotAsked, F0-F29, sealed build/criteria digest, owner approval, bead-recorded break-glass). */
 import { createHash } from "node:crypto";
+import { createFrontendBuildHasher } from "../skills/frontend-foundations/scripts/check.mjs";
 import { changedPaths, commitBeads, dirTree, gitFrontendTree, overlayWorktreeTree, showBeadRecord } from "./frontend-gate-tree.ts";
 import { appendPipelineEvent, type PipelineEventLedger } from "./pipeline-event-times.ts";
 
@@ -55,13 +56,9 @@ function sha256Bytes(bytes: Buffer): string {
 /** The checker's build digest: sorted relative paths, `path\0size\0bytes\0` each. */
 export function digestFrontendBuild(files: readonly { path: string; bytes: Buffer }[]): string {
 	const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-	const hash = createHash("sha256");
-	for (const file of sorted) {
-		hash.update(`${file.path}\0${String(file.bytes.length)}\0`);
-		hash.update(file.bytes);
-		hash.update("\0");
-	}
-	return `sha256:${hash.digest("hex")}`;
+	const hash = createFrontendBuildHasher();
+	for (const file of sorted) hash.add(file.path, file.bytes);
+	return hash.digest();
 }
 export { sha256Bytes as frontendCriteriaDigest };
 
