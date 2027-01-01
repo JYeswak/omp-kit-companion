@@ -1,5 +1,5 @@
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { copyTreeSync } from "../../src/kitlib/copy.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { runFixture } from "./fixture-process.ts";
@@ -79,6 +79,44 @@ export function legacyReleaseReadme(version: string): string {
 }
 
 /** fullTree: the README-checked inputs (src registry, rules, skills, the real package.json) so the staged README hook can judge commits. */
+/** Copy every script that src imports (transitively), derived from the imports themselves rather than a hand list. */
+export function copyImportedScripts(root: string, repo: string): string[] {
+	const seen = new Set<string>();
+	const copied: string[] = [];
+	const scan = (file: string): void => {
+		if (seen.has(file)) return;
+		seen.add(file);
+		const text = readFileSync(file, "utf8");
+		const imports = /(?:^|\n)[ \t]*(?:import|export)\b[\s\S]*?\bfrom\s*["'](\.{1,2}\/[^"']+)["']|(?:^|\n)[ \t]*import\s*["'](\.{1,2}\/[^"']+)["']|(?:^|\n)[ \t]*[^/\n]*\bimport\s*\(\s*["'](\.{1,2}\/[^"']+)["']/g;
+		for (const match of text.matchAll(imports)) {
+			const specifier = match[1] ?? match[2] ?? match[3];
+			if (specifier === undefined) continue;
+			const target = resolve(dirname(file), specifier);
+			const rel = relative(root, target);
+			if (!rel.startsWith("scripts/") || rel.startsWith("scripts/../")) continue;
+			// The fixture installs this hook checker from ROOT; shipping it in the candidate tree would declare kit README policy.
+			if (rel === "scripts/readme-check.ts") continue;
+			if (!existsSync(target)) throw new Error(`release fixture is missing script imported by src: ${rel} (from ${relative(root, file)})`);
+			const destination = join(repo, rel);
+			if (!existsSync(destination)) {
+				mkdirSync(dirname(destination), { recursive: true });
+				copyFileSync(target, destination);
+				copied.push(rel);
+			}
+			scan(target);
+		}
+	};
+	const walk = (directory: string): void => {
+		for (const entry of readdirSync(directory, { withFileTypes: true })) {
+			const full = join(directory, entry.name);
+			if (entry.isDirectory()) walk(full);
+			else if (entry.isFile() && /\.(?:ts|tsx|js|mjs|cjs)$/.test(entry.name)) scan(full);
+		}
+	};
+	walk(join(root, "src"));
+	return copied;
+}
+
 export function fixture(label: string, mainVersion: string, fullTree = false, { productBeads = false } = {}): Fixture {
 	const work = realpathSync(ownedTmp(label, { root: process.env.TMPDIR ?? join(ROOT, "var", "agent-tmp") }).path);
 	const origin = join(work, "origin.git");
@@ -106,7 +144,10 @@ export function fixture(label: string, mainVersion: string, fullTree = false, { 
 	writeFileSync(join(repo, "package.json"), fullTree
 		? readFileSync(join(ROOT, "package.json"), "utf8").replace(/^([ \t]*"version": )"[^"\n]*"/gm, `$1"${mainVersion}"`)
 		: pkg(mainVersion));
-	if (fullTree) copyTrackedInto(["src", "rules", "skills", "extensions"], repo);
+	if (fullTree) {
+		copyTrackedInto(["src", "rules", "skills", "extensions"], repo);
+		copyImportedScripts(ROOT, repo);
+	}
 	writeFileSync(join(repo, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\n## [1.2.3] - 2026-01-01\n\n### Changed\n\n- Base release.\n");
 	writeFileSync(join(repo, "changelog.d/shipped.md"), "### Fixed\n\n- Shipped in the tagged source.\n");
 	writeFileSync(join(repo, "scripts/release-signing.json"), '{"schema_version": 1, "darwin_signing": "developer-id"}\n');

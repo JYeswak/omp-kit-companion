@@ -1,14 +1,14 @@
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp.ts";
+import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import type * as ReleaseFixture from "./release-fixture.ts";
 
 // The planted box supplies the parent module's runtime path.
 const releaseFixture: typeof ReleaseFixture =
 	await import(process.env.KIT_RELEASE_FIXTURE_MODULE ?? "./release-fixture.ts");
-const { CONVERGE, ROOT, advance, advanceOnly, decode, fixture, helpers, installReadmeHook, originMain,
+const { CONVERGE, ROOT, advance, advanceOnly, copyImportedScripts, decode, fixture, helpers, installReadmeHook, originMain,
 	prelude, publishEvidence, publishedFixture, readmeCheckSource, segment, showMain } = releaseFixture;
 type Fixture = ReleaseFixture.Fixture;
 
@@ -18,6 +18,18 @@ afterAll(cleanupAllOwnedTmp, fixtureDeadlineS(120) * 1_000);
 
 // NEXTVERSION1 (ompkit-d8qic): see ./release-fixture.ts for the shared published-release fixture.
 const finalReleaseReceipt = '\nif [ "$INSTALLED" = 1 ]; then\n\treceipt installed "$URL" "$RUN_ID"';
+
+test("planted missing script imported by src is reported by name", () => {
+	const tmp = ownedTmp("release-fixture-missing-script");
+	try {
+		mkdirSync(join(tmp.path, "src"), { recursive: true });
+		mkdirSync(join(tmp.path, "scripts"), { recursive: true });
+		writeFileSync(join(tmp.path, "src", "uses.ts"), 'import { missing } from "../scripts/absent-helper.ts";\n');
+		expect(() => copyImportedScripts(tmp.path, join(tmp.path, "repo"))).toThrow("scripts/absent-helper.ts");
+	} finally {
+		tmp.cleanup();
+	}
+});
 
 test("advance-only makes the same single advance commit as the full release stage and reruns ADVANCE_ALREADY_DONE", () => {
 	const baseline = publishedFixture("advance-only-full", true);
