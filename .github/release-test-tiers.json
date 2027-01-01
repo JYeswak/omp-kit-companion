@@ -981,6 +981,7 @@
     "tests/cli/release-local-resume.test.ts": 8410,
     "tests/cli/release-local.test.ts": 104106,
     "tests/cli/release-mldsa.test.ts": 93,
+    "tests/cli/release-fixture-readme-missing.test.ts": 50,
     "tests/cli/release-next-version.test.ts": 141861,
     "tests/cli/release-notes-exempt.test.ts": 487,
     "tests/cli/release-notes-export.test.ts": 97,
