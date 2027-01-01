@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { pagedList, splitClaimable, next, type Adapters, type Observation } from "../../src/next.ts";
+import { formatNext, pagedList, splitClaimable, next, type Adapters, type Observation } from "../../src/next.ts";
 import type { Row } from "../../src/next-stage.ts";
 import type { RunResult } from "../../src/kitlib/run.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -30,10 +30,11 @@ test("splitClaimable: one claimable control passes, planted rows name their reas
 	expect(byId.get("demo-empty")).toMatch(/acceptance/);
 });
 
-test("scoped reads: no unbounded full-tracker dump, one bounded ready call", () => {
+test("scoped reads: no unbounded full-tracker list dump, one unlimited ready call", () => {
 	const source = readFileSync(join(import.meta.dir, "..", "..", "src", "next.ts"), "utf8");
 	expect(source).not.toContain('"list", "--all", "--limit", "0"');
-	expect(source).not.toContain('"--limit", "0"');
+	expect(source).toContain('"--limit", "0"');
+	expect(source).toContain("readyList(0)");
 	expect(source).toContain('"--brief"');
 	expect(source).toContain("MAX_SCOPED_IDS");
 	expect(source).toContain("splitClaimable");
@@ -139,14 +140,8 @@ function fallbackRun(rows: Row[], repo: string) {
 	return async (argv: readonly string[]): Promise<RunResult> => {
 		let payload: unknown;
 		if (String(argv[0]).endsWith("git")) payload = repo;
-		else if (String(argv[0]).endsWith("br") && argv[1] === "ready" && argv.includes("--unassigned")) {
-			// Simulate the bounded producer query: server-side unassigned +
-			// gate/rework label filters; acceptance stays for splitClaimable.
-			payload = rows.filter(r => !r.assignee
-				&& !["human-gate", "owner-decision", "kind:process", "rework"].some(l => (r.labels as string[] | undefined)?.includes(l)));
-		} else if (String(argv[0]).endsWith("br") && argv[1] === "ready") {
-			payload = rows; // fresh readiness re-read
-		} else if (String(argv[0]).endsWith("br")) payload = [rows.find(r => r.id === argv[2])].filter(Boolean);
+		else if (String(argv[0]).endsWith("br") && argv[1] === "ready") payload = rows; // one ready list; skips named locally
+		else if (String(argv[0]).endsWith("br")) payload = [rows.find(r => r.id === argv[2])].filter(Boolean);
 		else throw Error(`unexpected producer ${argv.join(" ")}`);
 		const stdout = new TextEncoder().encode(typeof payload === "string" ? `${payload}\n` : JSON.stringify(payload));
 		return { rc: 0, stdout, stderr: new Uint8Array(), timed_out: false, truncated: false, elapsed_s: 0,
@@ -304,20 +299,66 @@ test("next: failed or partial ready source is UNKNOWN, never a guessed empty wai
 		expect(failed.errors[0]?.message).toMatch(/ready producer unavailable/);
 		expect(failed.warnings.join("\n")).toMatch(/ready producer unavailable/);
 
-		// A full producer page is a partial source: refuse before selecting.
+		expect(failed.data.stage).toBe("UNKNOWN");
+		expect(failed.data.next_action).toBeNull();
+		expect("actions" in failed.data).toBe(false);
+		expect(failed.commands).toEqual([]);
+		expect(failed.errors[0]?.code).toBe("UNKNOWN");
+		expect(failed.errors[0]?.message).toMatch(/ready producer unavailable/);
+		expect(failed.warnings.join("\n")).toMatch(/ready producer unavailable/);
+
+		const sentence = "ready list may be incomplete; a more urgent job may be hidden";
+		// Exactly 50 rows is the old cap: one valid job is offered, with a visible flag.
+		// This is also the hidden-more-urgent case: the action is valid but may not be top.
 		const many: Row[] = Array.from({ length: 50 }, (_, i) =>
-			row(`other-${String(i).padStart(2, "0")}`, { priority: i, labels: ["mission:other"], external_ref: `other:other-${i}` }));
-		const partial = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
+			row(`other-${String(i).padStart(2, "0")}`, { priority: 4, labels: ["mission:other"], external_ref: `other:other-${i}` }));
+		const flagged = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
 			fallbackAdapters(many), { run: fallbackRun(many, repo), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(partial.code).toBe(3);
-		if (partial.code !== 3) throw Error("fixture next did not stop on partial inventory");
-		expect(partial.data.stage).toBe("UNKNOWN");
-		expect(partial.data.next_action).toBeNull();
-		expect("actions" in partial.data).toBe(false);
-		expect(partial.commands).toEqual([]);
-		expect(partial.errors[0]?.code).toBe("UNKNOWN");
-		expect(partial.errors[0]?.message).toMatch(/inventory incomplete/);
-		expect(partial.warnings.join("\n")).toMatch(/inventory incomplete/);
+		expect(flagged.code).toBe(0);
+		if (flagged.code !== 0) throw Error("fixture next did not offer a valid action flagged incomplete");
+		expect(flagged.data.ready_list_incomplete).toBe(true);
+		expect(flagged.data.next_action?.station).toBe("claim");
+		expect(flagged.warnings).toContain(sentence);
+		expect(formatNext(flagged.data)).toContain(sentence);
+
+		// Required hidden-P0 case: 51 logical rows, but the producer silently
+		// returns only the first 50 (all P4) and hides the P0. Still offer one
+		// valid P4 job, flagged and with the visible warning.
+		const hiddenP0 = row("hidden-p0", { priority: 0, labels: ["mission:other"], external_ref: "other:other-hidden-p0" });
+		const visibleP4: Row[] = Array.from({ length: 50 }, (_, i) =>
+			row(`visible-${String(i).padStart(2, "0")}`, { priority: 4, labels: ["mission:other"], external_ref: `other:other-visible-${i}` }));
+		expect([hiddenP0, ...visibleP4]).toHaveLength(51);
+		const hidden = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
+			fallbackAdapters(visibleP4), { run: fallbackRun(visibleP4, repo), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
+		expect(hidden.code).toBe(0);
+		if (hidden.code !== 0) throw Error("fixture next did not offer a valid visible job under a hidden P0 cap");
+		expect(hidden.data.ready_list_incomplete).toBe(true);
+		expect(hidden.data.next_action?.station).toBe("claim");
+		expect(hidden.data.next_action?.bead).toMatch(/^visible-/);
+		expect(hidden.warnings).toContain(sentence);
+		expect(formatNext(hidden.data)).toContain(sentence);
+
+		// Exactly 50 rows with no eligible row is UNKNOWN naming ready, never no work.
+		const unclaimable: Row[] = Array.from({ length: 50 }, (_, i) =>
+			row(`other-${String(i).padStart(2, "0")}`, { priority: 4, acceptance_criteria: "", labels: ["mission:other"], external_ref: `other:other-${i}` }));
+		const none = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
+			fallbackAdapters(unclaimable), { run: fallbackRun(unclaimable, repo), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
+		expect(none.code).toBe(3);
+		if (none.code !== 3) throw Error("fixture next did not stop on incomplete 50-row ready list with no eligible row");
+		expect(none.data.stage).toBe("UNKNOWN");
+		expect(none.data.next_action).toBeNull();
+		expect(none.errors[0]?.message).toMatch(/ready list may be incomplete/i);
+		expect(none.errors[0]?.message).toMatch(/ready/);
+		expect(none.warnings).toContain(sentence);
+
+		for (const count of [0, 10, 51, 312]) {
+			const rowsForCount: Row[] = Array.from({ length: count }, (_, i) =>
+				row(`other-${String(i).padStart(3, "0")}`, { priority: i === 0 ? 0 : 4, labels: ["mission:other"], external_ref: `other:other-${i}` }));
+			const res = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
+				fallbackAdapters(rowsForCount), { run: fallbackRun(rowsForCount, repo), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
+			expect(res.data.ready_list_incomplete).toBeUndefined();
+			expect(res.warnings).not.toContain(sentence);
+		}
 	} finally {
 		tmp.cleanup();
 	}
@@ -367,7 +408,7 @@ test("next: malformed row in a full raw ready page is UNKNOWN, not complete 49",
 		const malformed = { id: "malformed-row", labels: ["mission:other"] };
 		const result = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
 			fallbackAdapters(rows), { run: async argv => {
-				if (String(argv[0]).endsWith("br") && argv[1] === "ready" && argv.includes("--unassigned"))
+				if (String(argv[0]).endsWith("br") && argv[1] === "ready")
 					return runResult(JSON.stringify([...rows, malformed]));
 				return base(argv);
 			}, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
@@ -394,7 +435,7 @@ test("next: ready envelope missing boolean has_more is UNKNOWN, never selection 
 		const base = fallbackRun(rows, repo);
 		const result = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
 			fallbackAdapters(rows), { run: async argv => {
-				if (String(argv[0]).endsWith("br") && argv[1] === "ready" && argv.includes("--unassigned"))
+				if (String(argv[0]).endsWith("br") && argv[1] === "ready")
 					return runResult(JSON.stringify({ issues: rows }));
 				return base(argv);
 			}, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
@@ -421,7 +462,7 @@ test("next: explicit has_more false terminal marker selects the eligible row", a
 		const base = fallbackRun(rows, repo);
 		const result = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
 			fallbackAdapters(rows), { run: async argv => {
-				if (String(argv[0]).endsWith("br") && argv[1] === "ready" && argv.includes("--unassigned"))
+				if (String(argv[0]).endsWith("br") && argv[1] === "ready")
 					return runResult(JSON.stringify({ issues: rows, has_more: false }));
 				return base(argv);
 			}, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
@@ -443,7 +484,7 @@ test("next: explicit has_more true continuation is UNKNOWN, never selection", as
 		const base = fallbackRun(rows, repo);
 		const result = await next({ role: "worker", repo, agent: "DemoSeat", kitVersion: "fixture" },
 			fallbackAdapters(rows), { run: async argv => {
-				if (String(argv[0]).endsWith("br") && argv[1] === "ready" && argv.includes("--unassigned"))
+				if (String(argv[0]).endsWith("br") && argv[1] === "ready")
 					return runResult(JSON.stringify({ issues: rows, has_more: true }));
 				return base(argv);
 			}, now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
