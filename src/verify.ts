@@ -44,7 +44,7 @@ import { judgeReadbackReuse, readbackResume, supersedeReadbackUpdate, READBACK_R
 import type { ReadbackResume } from "./verify-readback-supersede.ts";
 import { runClosePermit, finishReadbackClose, type ClosePermit } from "./verify-close-permit.ts";
 import type { RunResult } from "./kitlib/run.ts";
-import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts";
+import { appendLocalLesson, prepareCloseLesson, readLessonsLog } from "./lessons.ts"; import { lessonValidationRepo } from "./lessons-export-repo.ts";
 import type { AddLessonInput } from "./lessons.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { defaultRunner as scratchRunner } from "./scratch.ts"; import { sweepStaleVerifyScratch, VERIFY_SCRATCH_MIN_AGE_MS } from "./verify-scratch.ts"; export { sweepStaleVerifyScratch };
@@ -1332,7 +1332,7 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 			log.push("lesson: not recorded — every lesson row carries a failure class and a checked target; pass --lesson-class CLASS --lesson-target path:line|'NONE: <reason>' to record it. No catch-all row is written.");
 		} else {
 			try {
-				preparedLesson = prepareCloseLesson(trackerCwd, { bead: input.bead, sha: input.exportSha, what: lesson, class: input.lessonClass, target: input.lessonTarget });
+				preparedLesson = prepareCloseLesson(await lessonValidationRepo(input.repo, trackerCwd, input.exportSha, env), { bead: input.bead, sha: input.exportSha, what: lesson, class: input.lessonClass, target: input.lessonTarget });
 			} catch (error) {
 				const why = error instanceof Error ? error.message : String(error);
 				log.push(`refused: ${why}; no tracker act ran`);

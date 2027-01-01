@@ -1,0 +1,1 @@
+- `omp-kit verify --lesson-target` now checks a cited `path:line` against the exact export commit in the `--project` repo, so cross-repo beads can cite the gate or test line they changed instead of being forced to `NONE: <reason>`; it falls back to the tracker repo only when the project repo does not contain the export commit.
