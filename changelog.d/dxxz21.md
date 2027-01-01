@@ -1,0 +1,1 @@
+- `~/.omp/run/daemon/services` delivery/teal records now have a declared 90-day/1 GiB ceiling and an `omp-runtime` owner row in `config/ompdaemon-retention.json`; `scripts/check-ompdaemon-retention.py` prints a dry-run kept/reaped receipt, refuses an unreaped over-ceiling record naming its path, and `--reap` applies the plan (OMPRUNRETENTION1).
