@@ -550,12 +550,11 @@ test("VERIFYACTOR1 [a]: intake refusal binds the reviewer on the open/needs-inta
 	const beforeEvents = await auditActors(t, id);
 	const res = await verifyFixture({ bead: id, exportSha: sha, repo: cdir, actor: REVIEWER, env: envT, family: "same (bun)" });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
-	expect(res.acts).toEqual([["br", "update", id, "--status", "open", "--add-label", "needs-intake", "--actor", REVIEWER]]);
-	// verifyBead returns intake acts for the operator; execute them as the operator would, then prove durable reviewer binding.
-	for (const a of res.acts) {
-		const r = await run(a, { cwd: cdir, deadline_s: fixtureDeadlineS(60), env: envT });
-		if (r.rc !== 0) throw new Error(`intake act -> ${r.rc}`);
-	}
+	expect(res.acts).toEqual([
+		["br", "update", id, "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", REVIEWER],
+		["br", "update", id, "--status", "open", "--add-label", "needs-intake", "--actor", REVIEWER],
+	]);
+	// verifyBead already executes the intake acts non-dry under the reviewer actor; prove durable reviewer binding.
 	const afterEvents = await auditActors(t, id);
 	expect(afterEvents.length).toBeGreaterThan(beforeEvents.length);
 	for (const e of afterEvents.slice(0, afterEvents.length - beforeEvents.length)) expect(e.actor).toBe(REVIEWER);
