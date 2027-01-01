@@ -1,0 +1,1 @@
+- `omp-kit frontend check --write-evidence` now hashes the tracked build files of the candidate commit, exactly like land, instead of every file on disk. Git-ignored files in `buildDir` no longer change the sealed digest and are named loudly as `not covered` in the output and evidence record.
