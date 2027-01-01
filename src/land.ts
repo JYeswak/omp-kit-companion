@@ -36,6 +36,7 @@ import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStal
 import { releaseRoot } from "./paths.ts"; import { preflightLandNotesCandidate, preflightLandNotesPaths } from "./preflight.ts"; import { LAND_CHECK_RECEIPT_ENV, landCheckReceiptPath, writeLandCheckReceipt } from "./land-check-receipt.ts"; export { LAND_CHECK_RECEIPT_ENV, landCheckReceiptPath, writeLandCheckReceipt }; // LAND_CHECK_RECEIPT_MODULE test import override.
 import { landAndonGuard } from "./land-andon.ts";
 import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts"; import { rustLandGateRefusal } from "./rust-lane.ts";
+import { prCiBootstrapReason } from "./land-permission.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
 import { readBoundIdentity, recordBoundTransportIntent, recordLandTipEvent, recordPublishedReceipt, runPreTransportGate, type LandTipEvent } from "./land-published-receipt.ts";
 import { formatSwitchTimeout } from "./land-checkout-detail.ts";
@@ -1072,20 +1073,9 @@ function trackedPaths(repo: string, path: string): string[] | null {
 	return result.code === 0 ? result.out.split("\0").filter((entry) => entry.length > 0) : null;
 }
 
-/** PRBRANCH1 bootstrap: J-2026-12-11-34 allows a scoped exception only for a commit no pull request
- * carries yet, and only when the caller names the decision that authorized it. Free text is not a control:
- * the value must be a decision-ledger id (J-YYYY-MM-DD-NN), and once a pull request exists for the head the
- * exception is gone. */
-function prCiBootstrapReason(value: string | true | undefined): { ok: true; id: string } | { ok: false; why: string } {
-	if (value === undefined) return { ok: false, why: "no --allow-absent-pr-ci was passed" };
-	const text = typeof value === "string" ? value.trim() : "";
-	if (!/^J-\d{4}-\d{2}-\d{2}-\d{2}$/.test(text)) return { ok: false, why: "the value must be a decision-ledger id (J-YYYY-MM-DD-NN), not a free-text reason" };
-	return { ok: true, id: text };
-}
-
 type LocalOriginDecision = { origin: string; decision: string };
 function localBareOrigin(repo: string): string | null { if (process.env.OMP_KIT_GH !== undefined) return null; const remote = git(repo, ["remote", "get-url", "origin"]); const origin = remote.code === 0 && !remote.interrupted ? remote.out.trim() : ""; if (origin === "" || /(?:^|[/:@])github\.com[/:]/.test(origin)) return null; const path = origin.startsWith("file://") ? origin.slice("file://".length) : origin; if (!path.startsWith("/") || path.startsWith("//") || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(path)) return null; const bare = git(path, ["rev-parse", "--is-bare-repository"]); return bare.code === 0 && !bare.interrupted && bare.out.trim() === "true" ? origin : null; }
-function localOriginAuthorization(repo: string, request: ParsedCommand): LocalOriginDecision | null { if (request.flags.get("--exact-parent") === undefined) return null; const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci")); if (!bootstrap.ok) return null; const origin = localBareOrigin(repo); return origin === null ? null : { origin, decision: bootstrap.id }; }
+function localOriginAuthorization(repo: string, request: ParsedCommand): LocalOriginDecision | null { if (request.flags.get("--exact-parent") === undefined) return null; const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"), repo); if (!bootstrap.ok) return null; const origin = localBareOrigin(repo); if (origin === null) return null; if (bootstrap.warning !== undefined) console.error(`omp-kit land: ${bootstrap.warning}`); return { origin, decision: bootstrap.id }; }
 function refused(code: string, message: string, remediation: string): CliResult { return { code: 1, data: { overall: "REFUSED", check: pushCheckResult("UNRUN", "not_started") }, errors: [{ code, message, remediation }], verification: "NOT_RUN" }; }
 
 type PaneKey = { key: string } | { refusal: CliResult };
@@ -4094,7 +4084,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				return refused("LAND_PR_CI_PENDING", `The pull request for ${candidate.slice(0, 12)} has CI that has not concluded: ${prCi.detail}${prCi.url === null ? "" : ` (${prCi.url})`}`, `Wait for that run to conclude and run land again; nothing was created or published.${ledger === null ? "" : ` The reading is recorded at ${ledger}.`}`);
 			} else if (priorPolicyTransition(repo, candidate, prCi)) { console.error(`omp-kit land: prior-policy CI transition for ${candidate!.slice(0, 12)}; requiring the exact protected replay before publication`); } else if (prCi.state !== "green") {
 				// A decision can waive absent CI, never a PR's actual result.
-				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"));
+				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"), repo);
 				const localOrigin = bootstrap.ok && prCi.state === "unavailable" && prCi.pr === null ? localBareOrigin(repo) : null; const scoped = bootstrap.ok && ((prCi.state === "absent" && prCi.pr === null) || localOrigin !== null);
 				if (!scoped) {
 					const ledger = recordPrCi(repo, prCi, "land-dispatch-exact-parent");
@@ -4102,6 +4092,7 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for ${candidate.slice(0, 12)}: ${prCi.detail}${ledger === null ? "" : ` (recorded at ${ledger})`}`, `${why}Push the candidate with \`omp-kit pr open --bead <id>\` so hosted CI runs on it and land again. The only exception is a commit no pull request carries yet, authorized by \`--allow-absent-pr-ci J-YYYY-MM-DD-NN\` (a decision-ledger id), and the reading plus the id are recorded in the ledger. Nothing was created or published.`);
 				}
 				const ledger = recordPrCi(repo, prCi, "land-dispatch-exact-parent", { decision: bootstrap.id });
+				if (bootstrap.warning !== undefined) console.error(`omp-kit land: ${bootstrap.warning}`);
 				console.error(localOrigin === null ? `omp-kit land: BOOTSTRAP (J-2026-12-11-34, decision ${bootstrap.id}): landing ${candidate.slice(0, 12)} without green pull-request CI (${prCi.state}: ${prCi.detail})${ledger === null ? "" : `; reading and decision recorded at ${ledger}`}` : `omp-kit land: local bare origin ${localOrigin} decision ${bootstrap.id}: landing ${candidate.slice(0, 12)} requires the registered ${PUSH_CHECK_PATH} PASS${ledger === null ? "" : `; reading and decision recorded at ${ledger}`}`);
 			} else {
 				recordPrCi(repo, prCi, "land-dispatch-exact-parent");
@@ -4153,13 +4144,14 @@ async function landDispatch(repo: string, request: ParsedCommand, holds: LandHol
 				const adoptedLedger = recordPrCi(repo, adoptedPrCi, "land-dispatch-stranded-tip");
 				console.error(`omp-kit land: J-2026-12-11-34 does not apply to the adopted tip ${stranded.candidate.slice(0, 12)}: ${adoptedPrCi.detail}${adoptedLedger === null ? "" : ` (recorded at ${adoptedLedger})`}`);
 			} else if (adoptedPrCi.state !== "green") {
-				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"));
+				const bootstrap = prCiBootstrapReason(request.flags.get("--allow-absent-pr-ci"), repo);
 				if (!bootstrap.ok || adoptedPrCi.state !== "absent" || adoptedPrCi.pr !== null) {
 					const adoptedLedger = recordPrCi(repo, adoptedPrCi, "land-dispatch-stranded-tip");
 					const why = bootstrap.ok ? (adoptedPrCi.state === "absent" ? "A pull request already carries this head, so the bootstrap exception does not apply. " : `The reading is ${adoptedPrCi.state}, not a tip known to have no pull request, so the bootstrap exception does not apply. `) : `${bootstrap.why}. `;
 					return refused("LAND_PR_CI_UNAVAILABLE", `No green pull-request CI could be read for the adopted tip ${stranded.candidate.slice(0, 12)}: ${adoptedPrCi.detail}${adoptedLedger === null ? "" : ` (recorded at ${adoptedLedger})`}`, `${why}Push the tip with \`omp-kit pr open --bead <id>\` so hosted CI runs on it. The only exception is a tip no pull request carries yet, authorized by \`--allow-absent-pr-ci J-YYYY-MM-DD-NN\`. Nothing was created or published.`);
 				}
 				const adoptedLedger = recordPrCi(repo, adoptedPrCi, "land-dispatch-stranded-tip", { decision: bootstrap.id });
+				if (bootstrap.warning !== undefined) console.error(`omp-kit land: ${bootstrap.warning}`);
 				console.error(`omp-kit land: BOOTSTRAP (J-2026-12-11-34, decision ${bootstrap.id}): adopting ${stranded.candidate.slice(0, 12)} without green pull-request CI (${adoptedPrCi.state}: ${adoptedPrCi.detail})${adoptedLedger === null ? "" : `; reading and decision recorded at ${adoptedLedger}`}`);
 			} else {
 				recordPrCi(repo, adoptedPrCi, "land-dispatch-stranded-tip");

@@ -706,6 +706,7 @@
     "tests/cli/land-message-trailers.test.ts": 2388,
     "tests/cli/land-notes-base.test.ts": 994,
     "tests/cli/land-ovnfs-cwd.test.ts": 3280,
+    "tests/cli/land-permission.test.ts": 26,
     "tests/cli/land-pin-resolve.test.ts": 3180,
     "tests/cli/land-pipe.test.ts": 7391,
     "tests/cli/land-pr-close.test.ts": 84,
