@@ -95,6 +95,19 @@ path enforce the same gate, and `omp-kit preflight close BEAD --design-only
 An edit of a UI file without fresh passing receipts withholds a readiness claim
 with `FRONTEND_CHECK_REQUIRED` (rule `kit-frontend-readiness`).
 
+## Per-front-end records
+
+A project with several front ends keeps one record trio per front end:
+`frontend.foundations.json`, `frontend.evidence.json` and
+`frontend.approval.json` in each front end's directory (the repo root for a
+single front end). The conveyor, land and verify resolve each changed
+front-end path to the nearest ancestor directory carrying a record, and judge
+that change against that record alone; `buildDir` in the record is relative
+to its directory. A changed front-end path with no record in its own directory
+or an ancestor is refused naming its own missing `frontend.foundations.json`,
+never judged by another front end's record. A repo whose only record is at the
+root keeps the previous behavior.
+
 ## First-verification evidence
 
 `omp-kit verify BEAD --export SHA` records original author claim/model,

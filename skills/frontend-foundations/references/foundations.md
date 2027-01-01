@@ -396,6 +396,13 @@ It records the real exit plus a hash of the real output. Nothing recorded
 is trusted: stored exits, saved-output snippets and legacy `evidence`
 fields never pass anything.
 
+A project with several front ends keeps one record trio per front end
+directory (`frontend.foundations.json`, `frontend.evidence.json` and
+`frontend.approval.json`); the gate resolves a changed front-end path to the
+nearest ancestor directory carrying a record and refuses a front end without
+its own record by name, never judging it by another front end's record. A
+single record at the repo root keeps the previous behavior.
+
 Two digests bind a run: the build digest (sorted paths and contents of
 `buildDir`) and the criteria digest (bytes of the decisions file). A sealed
 run (`--write-evidence`) holds both digests plus per-foundation results;

@@ -8,9 +8,138 @@ import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { run } from "./kitlib/run.ts";
 import { readOnlyBrArgs } from "./kitlib/br-read.ts";
-import type { FrontendTree } from "./frontend-gate.ts";
+import type { FrontendSurface, FrontendTree } from "./frontend-gate.ts";
 
 type GateEnv = Record<string, string | undefined>;
+
+function tomlValue(raw: string): string {
+	const text = raw.trim();
+	const quote = text[0];
+	if (quote === "\"" || quote === "'") {
+		const end = text.indexOf(quote, 1);
+		if (end !== -1) return text.slice(1, end);
+	}
+	const hash = text.indexOf("#");
+	return (hash === -1 ? text : text.slice(0, hash)).trim();
+}
+
+/** The small TOML subset `.omp/frontend.toml` uses: `globs = ["..."]` and `surface = "private|public|client"`. */
+export function parseFrontendToml(text: string): { globs: string[] | null; surface: FrontendSurface | null; surfaceError: string | null } {
+	let globs: string[] | null = null;
+	let surface: FrontendSurface | null = null;
+	let surfaceError: string | null = null;
+	for (const raw of text.split("\n")) {
+		const line = raw.trim();
+		if (line.length === 0 || line.startsWith("#")) continue;
+		const match = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
+		if (match === null) continue;
+		const key = match[1] as string;
+		const value = (match[2] as string).trim();
+		if (key === "globs") {
+			const array = value.match(/^\[([\s\S]*)\]$/);
+			if (array !== null) {
+				globs = [...(array[1] as string).matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2] ?? "").filter((g) => g.length > 0);
+			} else if (value.startsWith("\"") || value.startsWith("'")) globs = [tomlValue(value)];
+		} else if (key === "surface") {
+			const parsed = tomlValue(value).toLowerCase();
+			if (parsed === "private" || parsed === "public" || parsed === "client") surface = parsed;
+			else surfaceError = `surface value ${JSON.stringify(parsed)} is not one of private, public or client`;
+		}
+	}
+	return { globs, surface, surfaceError };
+}
+
+function matchSegment(pattern: string, segment: string): boolean {
+	const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
+	return new RegExp(`^${escaped}$`).test(segment);
+}
+
+function matchSegments(pattern: string[], path: string[]): boolean {
+	if (pattern.length === 0) return path.length === 0;
+	const head = pattern[0] as string;
+	if (head === "**") {
+		for (let i = 0; i <= path.length; i += 1) if (matchSegments(pattern.slice(1), path.slice(i))) return true;
+		return false;
+	}
+	if (path.length === 0) return false;
+	return matchSegment(head, path[0] as string) && matchSegments(pattern.slice(1), path.slice(1));
+}
+
+export function isFrontendPath(path: string, globs: readonly string[]): boolean {
+	const segments = path.replace(/^\.\//, "").split("/").filter((s) => s.length > 0);
+	return globs.some((glob) => matchSegments(glob.split("/").filter((s) => s.length > 0), segments));
+}
+
+export function frontendPaths(paths: readonly string[], globs: readonly string[]): string[] {
+	return paths.filter((path) => isFrontendPath(path, globs));
+}
+
+export function matchingFrontendGlobs(path: string, globs: readonly string[]): string[] {
+	const segments = path.replace(/^\.\//, "").split("/").filter((s) => s.length > 0);
+	return globs.filter((glob) => matchSegments(glob.split("/").filter((s) => s.length > 0), segments));
+}
+
+/** A relative, in-tree build directory name, or null for an unusable one (absolute or escaping). */
+export function normalizeBuildDir(buildDir: string | null): string | null {
+	if (buildDir === null) return null;
+	const clean = buildDir.replace(/^\.\//, "").replace(/\/+$/, "");
+	if (clean.length === 0 || clean.startsWith("/") || clean.split("/").some((s) => s === "..")) return null;
+	return clean;
+}
+
+const RECORD_FILES = ["frontend.foundations.json", "frontend.evidence.json", "frontend.approval.json"] as const;
+
+export interface FrontendRecordFiles {
+	foundations: Buffer | null; evidence: Buffer | null; approval: Buffer | null;
+	buildDir: string | null; buildFiles: { path: string; bytes: Buffer }[] | null;
+}
+
+export interface FrontendRecordGroup { dir: string; present: boolean; paths: string[] }
+
+/** Read one front-end record trio from `recordDir` ("" means the repo root). */
+export async function loadFrontendRecord(tree: FrontendTree, recordDir: string): Promise<FrontendRecordFiles> {
+	const prefix = recordDir.length === 0 ? "" : `${recordDir}/`;
+	const foundations = await tree.read(`${prefix}${RECORD_FILES[0]}`);
+	const evidence = await tree.read(`${prefix}${RECORD_FILES[1]}`);
+	const approval = await tree.read(`${prefix}${RECORD_FILES[2]}`);
+	let buildDir: string | null = null;
+	try {
+		const doc: unknown = foundations === null ? null : JSON.parse(foundations.toString("utf8"));
+		if (doc !== null && typeof doc === "object" && !Array.isArray(doc) && typeof (doc as Record<string, unknown>)["buildDir"] === "string") {
+			const clean = ((doc as Record<string, unknown>)["buildDir"] as string).replace(/^\.\//, "").replace(/\/+$/, "");
+			if (clean.length > 0 && !clean.startsWith("/") && !clean.split("/").some((s) => s === "..")) buildDir = clean;
+		}
+	} catch { /* an unreadable record leaves buildDir null and is refused by the gate */ }
+	const buildFiles = buildDir === null ? null : await tree.list(`${prefix}${buildDir}`);
+	return { foundations, evidence, approval, buildDir, buildFiles };
+}
+
+/** Nearest ancestor directory carrying a front-end record, or the missing own app directory for a refusal. */
+export async function resolveFrontendRecord(tree: FrontendTree, path: string): Promise<{ dir: string; present: boolean }> {
+	const segments = path.replace(/^\.\//, "").replace(/\/+$/, "").split("/").filter((s) => s.length > 0);
+	for (let depth = segments.length - 1; depth >= 0; depth -= 1) {
+		const dir = segments.slice(0, depth).join("/");
+		for (const name of RECORD_FILES) {
+			if ((await tree.read(dir.length === 0 ? name : `${dir}/${name}`)) !== null) return { dir, present: true };
+		}
+	}
+	return { dir: segments.length > 1 ? (segments[0] as string) : "", present: false };
+}
+
+/** Group changed front-end paths by the record directory that owns them. */
+export async function groupFrontendRecords(tree: FrontendTree, paths: readonly string[]): Promise<FrontendRecordGroup[]> {
+	const groups = new Map<string, FrontendRecordGroup>();
+	for (const path of paths) {
+		const resolved = await resolveFrontendRecord(tree, path);
+		let group = groups.get(resolved.dir);
+		if (group === undefined) {
+			group = { dir: resolved.dir, present: resolved.present, paths: [] };
+			groups.set(resolved.dir, group);
+		}
+		group.paths.push(path);
+	}
+	return [...groups.values()];
+}
 
 function commandOf(env: GateEnv, key: string, fallback: string): string {
 	const value = env[key];

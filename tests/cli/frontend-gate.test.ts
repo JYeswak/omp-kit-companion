@@ -126,6 +126,21 @@ function writeFrontendEvidence(root: string, evidencePath: string): { rc: number
 	return { rc: result.rc, text: decoder.decode(result.stdout) + "\n" + decoder.decode(result.stderr) };
 }
 
+/** One front end's own record trio under `dir`, with a served build whose digest matches its sealed evidence. */
+function appFrontendRecord(root: string, dir: string, opts: { stale?: boolean } = {}): { buildDigest: string; criteriaDigest: string } {
+	const html = `<!doctype html><title>${dir}</title><main><h1>The work got easy. The proof became the work.</h1></main>\n`;
+	write(root, `${dir}/dist/index.html`, html);
+	const doc = foundations();
+	write(root, `${dir}/frontend.foundations.json`, doc);
+	const buildDigest = digestFrontendBuild([{ path: "index.html", bytes: Buffer.from(html) }]);
+	const criteriaDigest = frontendCriteriaDigest(doc);
+	write(root, `${dir}/frontend.evidence.json`, sealed(buildDigest, criteriaDigest));
+	if (opts.stale === true) {
+		write(root, `${dir}/dist/index.html`, `<!doctype html><title>${dir} moved</title><main><h1>The work got easy. The proof became the work.</h1></main>\n`);
+	}
+	return { buildDigest, criteriaDigest };
+}
+
 test("evidence-tracked: write-evidence hashes the candidate's tracked build files and names git-ignored files as not covered", async () => {
 	const root = ownedTmp("fg-evidence-tracked").path;
 	const { sha } = gitFrontendFixture(root);
@@ -173,6 +188,55 @@ test("evidence-planted: an ignored file on disk does not change the digest while
 		{ path: "assets/app.js", bytes: Buffer.from("console.log('front end');\n") },
 	]));
 }, fixtureDeadlineS(240) * 1000);
+
+test("per-front-end-control: the gate resolves each record by changed paths; A passes while B is stale and only B refuses naming A's own missing record", async () => {
+	const root = ownedTmp("fg-per-front-end").path;
+	const lead = appFrontendRecord(root, "lead-desk");
+	appFrontendRecord(root, "time-clock", { stale: true });
+	const snapshot = await snapshotFrontend(dirTree(root));
+	const admitted = await assessFrontendAdmission(snapshot, ["lead-desk/dist/index.html"], { where: "the parent" });
+	expect(admitted.ok).toBe(true);
+	if (admitted.ok) {
+		expect(admitted.applies).toBe(true);
+		expect(admitted.buildDigest).toBe(lead.buildDigest);
+		expect(admitted.touched).toEqual(["lead-desk/dist/index.html"]);
+	}
+	const staleB = await assessFrontendLand(snapshot, ["time-clock/dist/index.html"], { where: "the candidate" });
+	expect(staleB.ok).toBe(false);
+	if (!staleB.ok) {
+		expect(staleB.code).toBe("LAND_FRONTEND_GATE");
+		expect(staleB.step).toBe("build");
+	}
+	const onlyB = ownedTmp("fg-only-b").path;
+	appFrontendRecord(onlyB, "time-clock");
+	const refusedA = await assessFrontendLand(await snapshotFrontend(dirTree(onlyB)), ["lead-desk/dist/page.html"], { where: "the candidate" });
+	expect(refusedA.ok).toBe(false);
+	if (!refusedA.ok) {
+		expect(refusedA.code).toBe("LAND_FRONTEND_GATE");
+		expect(refusedA.step).toBe("story");
+		expect(refusedA.detail).toContain("lead-desk/frontend.foundations.json");
+		expect(refusedA.detail).not.toContain("time-clock");
+		expect(refusedA.touched).toEqual(["lead-desk/dist/page.html"]);
+	}
+}, fixtureDeadlineS(180) * 1000);
+
+test("per-front-end-planted: app A changed with only app B record refuses naming A's own missing record; A's own valid record passes while B is stale", async () => {
+	const onlyB = ownedTmp("fg-per-front-end-planted-b").path;
+	appFrontendRecord(onlyB, "time-clock");
+	const missing = await assessFrontendLand(await snapshotFrontend(dirTree(onlyB)), ["lead-desk/dist/index.html"], { where: "the candidate" });
+	expect(missing.ok).toBe(false);
+	if (!missing.ok) {
+		expect(missing.detail).toContain("lead-desk/frontend.foundations.json");
+		expect(missing.detail).not.toContain("time-clock");
+	}
+	const root = ownedTmp("fg-per-front-end-planted").path;
+	const lead = appFrontendRecord(root, "lead-desk");
+	appFrontendRecord(root, "time-clock", { stale: true });
+	const snapshot = await snapshotFrontend(dirTree(root));
+	const passed = await assessFrontendLand(snapshot, ["lead-desk/dist/index.html"], { where: "the candidate" });
+	expect(passed.ok).toBe(true);
+	if (passed.ok) expect(passed.buildDigest).toBe(lead.buildDigest);
+}, fixtureDeadlineS(180) * 1000);
 
 test("admit refuses: missing steps are named, repo globs are honored, and the conveyor refuses before any spawn", async () => {
 	const root = ownedTmp("fg-admit").path;

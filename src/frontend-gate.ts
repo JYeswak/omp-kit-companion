@@ -2,7 +2,8 @@
  *  (story, questionsNotAsked, F0-F29, sealed build/criteria digest, owner approval, bead-recorded break-glass). */
 import { createHash } from "node:crypto";
 import { createFrontendBuildHasher } from "../skills/frontend-foundations/scripts/check.mjs";
-import { changedPaths, commitBeads, dirTree, gitFrontendTree, overlayWorktreeTree, showBeadRecord } from "./frontend-gate-tree.ts";
+import { changedPaths, commitBeads, dirTree, frontendPaths, gitFrontendTree, groupFrontendRecords, loadFrontendRecord, matchingFrontendGlobs, overlayWorktreeTree, parseFrontendToml, showBeadRecord } from "./frontend-gate-tree.ts";
+export { frontendPaths, isFrontendPath, matchingFrontendGlobs, normalizeBuildDir, parseFrontendToml } from "./frontend-gate-tree.ts";
 import { appendPipelineEvent, type PipelineEventLedger } from "./pipeline-event-times.ts";
 
 export { dirTree };
@@ -36,6 +37,7 @@ export interface FrontendSnapshot {
 	config: FrontendGateConfig;
 	foundations: Buffer | null; evidence: Buffer | null; approval: Buffer | null;
 	buildDir: string | null; buildFiles: { path: string; bytes: Buffer }[] | null;
+	tree?: FrontendTree; recordDir?: string;
 }
 
 export interface FrontendRefusal { ok: false; code: string; step: string; detail: string; remediation: string; touched: string[] }
@@ -43,6 +45,7 @@ export interface FrontendRefusal { ok: false; code: string; step: string; detail
 export type FrontendVerdict =
 	| { ok: true; applies: boolean; touched: string[]; breakGlass: string | null; buildDigest: string | null; criteriaDigest: string | null }
 	| FrontendRefusal;
+type FrontendPass = Extract<FrontendVerdict, { ok: true }>;
 
 export interface FrontendGateRecord { where: string; touched: string[]; buildDigest: string | null; breakGlass: string | null; detail: string; at: string }
 
@@ -95,81 +98,6 @@ export function frontendBreakGlassInRecord(value: unknown): string | null {
 	return frontendBreakGlassIdsInRecord(value)[0] ?? null;
 }
 
-function tomlValue(raw: string): string {
-	const text = raw.trim();
-	const quote = text[0];
-	if (quote === "\"" || quote === "'") {
-		const end = text.indexOf(quote, 1);
-		if (end !== -1) return text.slice(1, end);
-	}
-	const hash = text.indexOf("#");
-	return (hash === -1 ? text : text.slice(0, hash)).trim();
-}
-
-/** The small TOML subset `.omp/frontend.toml` uses: `globs = ["..."]` and `surface = "private|public|client"`. */
-export function parseFrontendToml(text: string): { globs: string[] | null; surface: FrontendSurface | null; surfaceError: string | null } {
-	let globs: string[] | null = null;
-	let surface: FrontendSurface | null = null;
-	let surfaceError: string | null = null;
-	for (const raw of text.split("\n")) {
-		const line = raw.trim();
-		if (line.length === 0 || line.startsWith("#")) continue;
-		const match = line.match(/^([A-Za-z0-9_.-]+)\s*=\s*(.+)$/);
-		if (match === null) continue;
-		const key = match[1] as string;
-		const value = (match[2] as string).trim();
-		if (key === "globs") {
-			const array = value.match(/^\[([\s\S]*)\]$/);
-			if (array !== null) {
-				globs = [...(array[1] as string).matchAll(/"([^"]*)"|'([^']*)'/g)].map((m) => m[1] ?? m[2] ?? "").filter((g) => g.length > 0);
-			} else if (value.startsWith("\"") || value.startsWith("'")) globs = [tomlValue(value)];
-		} else if (key === "surface") {
-			const parsed = tomlValue(value).toLowerCase();
-			if (parsed === "private" || parsed === "public" || parsed === "client") surface = parsed;
-			else surfaceError = `surface value ${JSON.stringify(parsed)} is not one of private, public or client`;
-		}
-	}
-	return { globs, surface, surfaceError };
-}
-
-function matchSegment(pattern: string, segment: string): boolean {
-	const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]");
-	return new RegExp(`^${escaped}$`).test(segment);
-}
-
-function matchSegments(pattern: string[], path: string[]): boolean {
-	if (pattern.length === 0) return path.length === 0;
-	const head = pattern[0] as string;
-	if (head === "**") {
-		for (let i = 0; i <= path.length; i += 1) if (matchSegments(pattern.slice(1), path.slice(i))) return true;
-		return false;
-	}
-	if (path.length === 0) return false;
-	return matchSegment(head, path[0] as string) && matchSegments(pattern.slice(1), path.slice(1));
-}
-
-export function isFrontendPath(path: string, globs: readonly string[]): boolean {
-	const segments = path.replace(/^\.\//, "").split("/").filter((s) => s.length > 0);
-	return globs.some((glob) => matchSegments(glob.split("/").filter((s) => s.length > 0), segments));
-}
-
-export function frontendPaths(paths: readonly string[], globs: readonly string[]): string[] {
-	return paths.filter((path) => isFrontendPath(path, globs));
-}
-
-export function matchingFrontendGlobs(path: string, globs: readonly string[]): string[] {
-	const segments = path.replace(/^\.\//, "").split("/").filter((s) => s.length > 0);
-	return globs.filter((glob) => matchSegments(glob.split("/").filter((s) => s.length > 0), segments));
-}
-
-/** A relative, in-tree build directory name, or null for an unusable one (absolute or escaping). */
-export function normalizeBuildDir(buildDir: string | null): string | null {
-	if (buildDir === null) return null;
-	const clean = buildDir.replace(/^\.\//, "").replace(/\/+$/, "");
-	if (clean.length === 0 || clean.startsWith("/") || clean.split("/").some((s) => s === "..")) return null;
-	return clean;
-}
-
 function parseInts(bytes: Buffer | null): unknown {
 	if (bytes === null) return null;
 	try {
@@ -179,22 +107,23 @@ function parseInts(bytes: Buffer | null): unknown {
 	}
 }
 
-export async function snapshotFrontend(tree: FrontendTree): Promise<FrontendSnapshot> {
+async function frontendConfig(tree: FrontendTree): Promise<FrontendGateConfig> {
 	const configBytes = await tree.read(FRONTEND_CONFIG_PATH);
 	const parsed = configBytes === null ? { globs: null, surface: null, surfaceError: null } : parseFrontendToml(configBytes.toString("utf8"));
-	const config: FrontendGateConfig = {
+	return {
 		globs: parsed.globs === null || parsed.globs.length === 0 ? DEFAULT_FRONTEND_GLOBS : parsed.globs,
 		surface: parsed.surface ?? "private",
 		surfaceError: parsed.surfaceError,
 		source: configBytes === null ? "defaults" : FRONTEND_CONFIG_PATH,
 	};
-	const foundations = await tree.read(FRONTEND_FOUNDATIONS_PATH);
-	const doc = parseInts(foundations);
-	const buildDir = doc !== null && typeof doc === "object" && !Array.isArray(doc) && typeof (doc as Record<string, unknown>)["buildDir"] === "string"
-		? normalizeBuildDir((doc as Record<string, unknown>)["buildDir"] as string)
-		: null;
-	const buildFiles = buildDir === null ? null : await tree.list(buildDir);
-	return { config, foundations, evidence: await tree.read(FRONTEND_EVIDENCE_PATH), approval: await tree.read(FRONTEND_APPROVAL_PATH), buildDir, buildFiles };
+}
+
+async function recordSnapshot(tree: FrontendTree, config: FrontendGateConfig, recordDir: string): Promise<FrontendSnapshot> {
+	return { config, ...(await loadFrontendRecord(tree, recordDir)), tree, recordDir };
+}
+
+export async function snapshotFrontend(tree: FrontendTree): Promise<FrontendSnapshot> {
+	return recordSnapshot(tree, await frontendConfig(tree), "");
 }
 
 interface FoundationDoc {
@@ -213,6 +142,10 @@ export interface FrontendAssessOptions {
 const SKILL = "the frontend-foundations skill";
 const CHECK = "`omp-kit frontend check --write-evidence`";
 
+function recordFile(snapshot: FrontendSnapshot, name: string): string {
+	return snapshot.recordDir !== undefined && snapshot.recordDir.length > 0 ? `${snapshot.recordDir}/${name}` : name;
+}
+
 function refusal(options: FrontendAssessOptions, snapshot: FrontendSnapshot, touched: string[], step: string, detail: string, remediation: string): FrontendRefusal {
 	const named = touched.map((path) => `${path} [${matchingFrontendGlobs(path, snapshot.config.globs).join(",")}]`).join(", ");
 	const declared = snapshot.config.globs.join(", ");
@@ -224,9 +157,10 @@ function refusal(options: FrontendAssessOptions, snapshot: FrontendSnapshot, tou
 }
 
 function approvalProblem(snapshot: FrontendSnapshot, buildDigest: string, criteriaDigest: string): string | null {
-	if (snapshot.approval === null) return "owner approval (frontend.approval.json) is absent";
+	const approvalFile = recordFile(snapshot, FRONTEND_APPROVAL_PATH);
+	if (snapshot.approval === null) return `owner approval (${approvalFile}) is absent`;
 	const approval = parseInts(snapshot.approval);
-	if (approval === null || typeof approval !== "object" || Array.isArray(approval)) return "owner approval (frontend.approval.json) is not an object";
+	if (approval === null || typeof approval !== "object" || Array.isArray(approval)) return `owner approval (${approvalFile}) is not an object`;
 	const record = approval as Record<string, unknown>;
 	if (record["decision"] !== "approve") return "owner approval does not record decision approve";
 	const approver = typeof record["approver"] === "string" ? record["approver"].trim() : "";
@@ -261,10 +195,13 @@ function storyProblem(doc: FoundationDoc): string | null {
  * Admission and land differ only in the surface rule: a public or client surface
  * needs owner approval of the exact digests even when no foundation is judgment.
  */
-export async function assessFrontend(snapshot: FrontendSnapshot, paths: readonly string[], options: FrontendAssessOptions): Promise<FrontendVerdict> {
+async function assessFrontendRecord(snapshot: FrontendSnapshot, paths: readonly string[], options: FrontendAssessOptions): Promise<FrontendVerdict> {
 	const touched = frontendPaths(paths, snapshot.config.globs);
 	if (touched.length === 0) return { ok: true, applies: false, touched, breakGlass: null, buildDigest: null, criteriaDigest: null };
-	const init = "Run `node skills/frontend-foundations/scripts/init.mjs` to write frontend.foundations.json, then answer the story, every foundation and questionsNotAsked.";
+	const foundationsFile = recordFile(snapshot, FRONTEND_FOUNDATIONS_PATH);
+	const evidenceFile = recordFile(snapshot, FRONTEND_EVIDENCE_PATH);
+	const approvalFile = recordFile(snapshot, FRONTEND_APPROVAL_PATH);
+	const init = `Run \`node skills/frontend-foundations/scripts/init.mjs\` to write ${foundationsFile}, then answer the story, every foundation and questionsNotAsked.`;
 	if (options.breakGlassDecision !== undefined && options.breakGlassDecision !== null) {
 		return { ok: true, applies: true, touched, breakGlass: options.breakGlassDecision, buildDigest: null, criteriaDigest: null };
 	}
@@ -274,18 +211,18 @@ export async function assessFrontend(snapshot: FrontendSnapshot, paths: readonly
 	}
 	if (snapshot.foundations === null) {
 		return refusal(options, snapshot, touched, "story",
-			"missing step story: frontend.foundations.json is absent; pick the owner's reference picture, write the story block and decide all 30 foundations first",
+			`missing step story: ${foundationsFile} is absent; pick the owner's reference picture, write the story block and decide all 30 foundations first`,
 			`${init} Commit the decisions file and the sealed evidence at the parent before a front-end change is admitted.`);
 	}
 	const parsed = parseInts(snapshot.foundations);
 	if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-		return refusal(options, snapshot, touched, "story", "missing step story: frontend.foundations.json is not a JSON object", init);
+		return refusal(options, snapshot, touched, "story", `missing step story: ${foundationsFile} is not a JSON object`, init);
 	}
 	const decisions = parsed as FoundationDoc;
 	const story = storyProblem(decisions);
 	if (story !== null) {
 		return refusal(options, snapshot, touched, "story", `missing step story: ${story}`,
-			"Write the page's story under `story` in frontend.foundations.json (one thesis and 3-7 beats, each with finding, evidence, turningPoint, cost and visual) and re-run the check.");
+			`Write the page's story under \`story\` in ${foundationsFile} (one thesis and 3-7 beats, each with finding, evidence, turningPoint, cost and visual) and re-run the check.`);
 	}
 	const asked = decisions.questionsNotAsked;
 	if (!Array.isArray(asked) || asked.length === 0) {
@@ -306,7 +243,7 @@ export async function assessFrontend(snapshot: FrontendSnapshot, paths: readonly
 	for (const id of FRONTEND_IDS) {
 		const foundation = foundationMap[id];
 		if (foundation === undefined || foundation === null || typeof foundation !== "object") {
-			return refusal(options, snapshot, touched, id, `missing step foundation ${id}: no decision in frontend.foundations.json`, init);
+			return refusal(options, snapshot, touched, id, `missing step foundation ${id}: no decision in ${foundationsFile}`, init);
 		}
 		const choice = foundation.choice;
 		const decided = choice === "default" || (typeof choice === "string" && choice.startsWith("override:") && choice.slice("override:".length).trim().length > 0);
@@ -318,12 +255,12 @@ export async function assessFrontend(snapshot: FrontendSnapshot, paths: readonly
 	const criteriaDigest = sha256Bytes(snapshot.foundations);
 	if (snapshot.evidence === null) {
 		return refusal(options, snapshot, touched, "evidence",
-			`missing step evidence: a passing \`omp-kit frontend check\` at ${options.where} left no sealed frontend.evidence.json`,
-			`Implement each verifier, run ${CHECK} at this revision and commit frontend.evidence.json beside the decisions file.`);
+			`missing step evidence: a passing \`omp-kit frontend check\` at ${options.where} left no sealed ${evidenceFile}`,
+			`Implement each verifier, run ${CHECK} at this revision and commit ${evidenceFile} beside the decisions file.`);
 	}
 	const evidence = parseInts(snapshot.evidence);
 	if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) {
-		return refusal(options, snapshot, touched, "evidence", "missing step evidence: frontend.evidence.json is not a JSON object", `Re-run ${CHECK}.`);
+		return refusal(options, snapshot, touched, "evidence", `missing step evidence: ${evidenceFile} is not a JSON object`, `Re-run ${CHECK}.`);
 	}
 	const sealed = evidence as Record<string, unknown>;
 	const results = sealed["results"];
@@ -344,7 +281,7 @@ export async function assessFrontend(snapshot: FrontendSnapshot, paths: readonly
 	if (sealed["criteriaDigest"] !== criteriaDigest) {
 		return refusal(options, snapshot, touched, "evidence",
 			`missing step evidence: the sealed evidence binds criteria ${String(sealed["criteriaDigest"]).slice(0, 19)}, but the decisions file hashes to ${criteriaDigest.slice(0, 19)}`,
-			`Re-run ${CHECK} after editing frontend.foundations.json and commit the fresh evidence.`);
+			`Re-run ${CHECK} after editing ${foundationsFile} and commit the fresh evidence.`);
 	}
 	const sealedResults = results as Record<string, { kind?: unknown; status?: unknown; exit?: unknown; refusal?: unknown; timedOut?: unknown }>;
 	let judges = 0;
@@ -373,10 +310,45 @@ export async function assessFrontend(snapshot: FrontendSnapshot, paths: readonly
 		if (problem !== null) {
 			return refusal(options, snapshot, touched, "approval",
 				`missing step approval: ${problem}${judges > 0 ? ` (${String(judges)} judgment item(s) need the owner)` : " (a public or client surface needs the owner)"}`,
-				"Have the owner record decision approve with the exact buildDigest and criteriaDigest in frontend.approval.json, and commit it.");
+				`Have the owner record decision approve with the exact buildDigest and criteriaDigest in ${approvalFile}, and commit it.`);
 		}
 	}
 	return { ok: true, applies: true, touched, breakGlass: null, buildDigest, criteriaDigest };
+}
+
+/** Resolve changed front-end paths to their own record; a single root record keeps the legacy path. */
+function combinedFrontendDigest(entries: readonly string[]): string {
+	return sha256Bytes(Buffer.from(`${[...entries].sort().join("\n")}\n`, "utf8"));
+}
+
+export async function assessFrontend(snapshot: FrontendSnapshot, paths: readonly string[], options: FrontendAssessOptions): Promise<FrontendVerdict> {
+	const touched = frontendPaths(paths, snapshot.config.globs);
+	if (touched.length === 0) return { ok: true, applies: false, touched, breakGlass: null, buildDigest: null, criteriaDigest: null };
+	if (options.breakGlassDecision !== undefined && options.breakGlassDecision !== null) {
+		return { ok: true, applies: true, touched, breakGlass: options.breakGlassDecision, buildDigest: null, criteriaDigest: null };
+	}
+	if (snapshot.tree === undefined) return assessFrontendRecord(snapshot, touched, options);
+	const groups = await groupFrontendRecords(snapshot.tree, touched);
+	const missing = groups.find((group) => !group.present);
+	if (missing !== undefined) {
+		const virtual: FrontendSnapshot = { ...snapshot, foundations: null, evidence: null, approval: null, buildDir: null, buildFiles: null, recordDir: missing.dir };
+		const own = recordFile(virtual, FRONTEND_FOUNDATIONS_PATH);
+		return refusal(options, virtual, missing.paths, "story",
+			`missing step story: own front-end record ${own} is absent for this front end; pick the owner's reference picture, write the story block and decide all 30 foundations first`,
+			`Run \`node skills/frontend-foundations/scripts/init.mjs\` in ${missing.dir.length === 0 ? "the repo root" : missing.dir} to write ${own}, then answer the story, every foundation and questionsNotAsked; commit it and the sealed evidence beside it.`);
+	}
+	const verdicts: { dir: string; verdict: FrontendPass }[] = [];
+	for (const group of groups) {
+		const record = group.dir === "" && snapshot.recordDir === "" ? snapshot : await recordSnapshot(snapshot.tree, snapshot.config, group.dir);
+		const verdict = await assessFrontendRecord(record, group.paths, options);
+		if (!verdict.ok) return verdict;
+		verdicts.push({ dir: group.dir, verdict });
+	}
+	const [only] = verdicts;
+	if (only !== undefined && verdicts.length === 1) return { ...only.verdict, touched };
+	return { ok: true, applies: true, touched, breakGlass: null,
+		buildDigest: combinedFrontendDigest(verdicts.map(({ dir, verdict }) => `${dir}:${verdict.buildDigest ?? ""}`)),
+		criteriaDigest: combinedFrontendDigest(verdicts.map(({ dir, verdict }) => `${dir}:${verdict.criteriaDigest ?? ""}`)) };
 }
 
 export async function assessFrontendAdmission(snapshot: FrontendSnapshot, paths: readonly string[], options: Omit<FrontendAssessOptions, "code"> & { code?: string }): Promise<FrontendVerdict> {
