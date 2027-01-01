@@ -8,7 +8,7 @@
  * there and hands it to `hookJobEvidenceConsumer`.
  */
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { KitUpdateJobConfig } from "../../src/kit-update-job.ts";
 import type { KitUpdateResult } from "../../src/kit-update.ts";
@@ -64,6 +64,10 @@ export function activate(value: KitUpdateJobConfig, recordedBinary?: Buffer, sco
 		state: "READY" }), { mode: 0o600 });
 	chmodSync(path, 0o600);
 	return id;
+}
+
+export function updaterStateEntries(stateRoot: string): string[] {
+	return readdirSync(stateRoot).filter(name => !name.startsWith(".nfs."));
 }
 
 export function installSymlink(root: string, version: string): void {

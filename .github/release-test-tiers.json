@@ -649,6 +649,7 @@
     "tests/cli/kit-update-hold-horizon.test.ts": 24,
     "tests/cli/kit-update-job-deferred-live.test.ts": 39551,
     "tests/cli/kit-update-job-hook-evidence.test.ts": 65628,
+    "tests/cli/kit-update-job-nfs.test.ts": 13,
     "tests/cli/kit-update-job.test.ts": 77465,
     "tests/cli/kit-update-mldsa.test.ts": 498,
     "tests/cli/kit-update-nplus-two.test.ts": 396321,

@@ -11,7 +11,7 @@ import { domain, KNOWN_JOBS, plistPath, renderLaunchdPlist, wakePublishedKitUpda
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { readCanaryPass } from "../../src/kit-release-canary.ts";
 import { runStartProbe, startProbeLoadFactor, START_PROBE_MAX_LOAD_FACTOR, type StartProbeOptions, type StartProbeResult } from "../../src/start-probe.ts";
-import { activate, contaminatedPostcheck, createJobFixture, fixtureActivation, installSymlink, pluginLink, preparePluginStores, sha, withPollEnv } from "./kit-update-job-fixture.ts";
+import { activate, contaminatedPostcheck, createJobFixture, fixtureActivation, installSymlink, pluginLink, preparePluginStores, sha, updaterStateEntries, withPollEnv } from "./kit-update-job-fixture.ts";
 const fixture = createJobFixture();
 const config = fixture.config;
 afterEach(() => fixture.cleanup());
@@ -528,7 +528,7 @@ test("published archive without retrievable provenance refuses before planning o
 test("published poll defers without touching cache while updater lock is held, then proceeds after release", async () => {
 	await withPollEnv("o/r", async () => {
 		const value = config(); installSymlink(value.prefix, "1.2.3");
-		const lock = acquireKitUpdateLock(value.stateRoot);
+		const lock = acquireKitUpdateLock(value.stateRoot); writeFileSync(join(value.stateRoot, ".nfs.2007b1ac.375a"), "");
 		const calls: string[][] = [];
 		const dependencies = { exec: publishedGh(calls, "archive"), fetchBundle: bundleFetch([], '{"fixture":true}\n') };
 		try {
@@ -538,7 +538,7 @@ test("published poll defers without touching cache while updater lock is held, t
 			expect(await runKitUpdateJob(value, dependencies)).toMatchObject({
 				status: "SKIPPED", reason: "KIT_UPDATE_POLL_DEFERRED", receiptId: null, notification: false,
 			});
-			expect(readdirSync(value.stateRoot)).toEqual([".kit-update.lock"]);
+			expect(updaterStateEntries(value.stateRoot)).toEqual([".kit-update.lock"]);
 			expect(calls.some(argv => argv[2] === "download")).toBe(false);
 		} finally { lock.release(); }
 		const tuple = await pollPublishedRelease(value.prefix, value.stateRoot, value.platform, dependencies);
@@ -548,7 +548,8 @@ test("published poll defers without touching cache while updater lock is held, t
 		expect(readdirSync(value.stateRoot)).toContain("poll-1.2.4");
 	});
 });
-
+test("published poll defers: updater state filter ignores only .nfs. silly-rename leftovers", () => {
+	const value = config(); mkdirSync(value.stateRoot, { recursive: true, mode: 0o700 }); [".nfs.2007b1ac.375a", ".nfs.deadbeef.1", ".nfs", "stray-entry"].forEach(name => writeFileSync(join(value.stateRoot, name), "")); expect(updaterStateEntries(value.stateRoot).sort()).toEqual([".nfs", "stray-entry"]); });
 
 test("planted: poll returns null when the published release is not newer (no downgrade, no download)", async () => {
 	await withPollEnv("o/r", async () => {
@@ -1043,7 +1044,6 @@ test("KITUPDATEOMP1-once: transient causes retry after six hours, deterministic 
 		expect(namedSkipped).toMatchObject({ status: "SKIPPED", postcheckReason: "KIT_POSTCHECK_FAILED" });
 	});
 });
-
 
 afterAll(() => cleanupAllOwnedTmp());
 
