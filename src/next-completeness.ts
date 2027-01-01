@@ -9,11 +9,12 @@ export type AdapterName = "issues" | "cycles" | "blocked" | "ready" | "triage" |
 type Observations = Partial<Record<AdapterName, Observation>>;
 export type ProducerProblem = { fact: Fact; source: string; reason: string };
 
-/** Native ready/show responses are strict: a missing/non-boolean has_more, a
- *  partial envelope, or any malformed row is an UNKNOWN source, never an
+/** Native ready/show responses are strict: a missing/non-boolean has_more,
+ *  a partial envelope, or any malformed row is an UNKNOWN source, never an
  *  empty result, a dropped row, or a selected claim. Raw arrays are the
- *  legacy br shape with no terminal marker: they count as exhausted only
- *  below the caller's page cap; filling the cap continues once with limit 0. */
+ *  legacy br shape with no terminal marker: limit 0 asks once for the ready
+ *  set, and exactly 50 rows (the old cap) marks the list incomplete with a
+ *  visible sentence; no count proves completeness. */
 export function nativeReadyRows(text: string, source: string): { rows: Row[]; legacyArray: boolean } {
 	let v: unknown;
 	try { v = JSON.parse(text); } catch { throw new FactUnavailable("ready", source, "malformed native JSON"); }
@@ -28,13 +29,15 @@ export function nativeReadyRows(text: string, source: string): { rows: Row[]; le
 	if (!raw.every(isRow)) throw new FactUnavailable("ready", source, "malformed native row: every row needs id and status");
 	return { rows: raw, legacyArray };
 }
-/** Legacy `br ready` bare arrays have no terminal marker: strictly below the
- *  cap they are qualified exhaustive; a full capped legacy page continues once
- *  through the unbounded brief query. */
+export const READY_SUSPICIOUS_ROWS = 50;
+export const READY_INCOMPLETE_SENTENCE = "ready list may be incomplete; a more urgent job may be hidden";
+/** One ready read at limit 0. A legacy capped page of exactly 50 rows is not
+ *  provably complete or partial, so keep the rows and let the caller emit a
+ *  visible incomplete flag; any other count is unmarked. */
 export const readyList = (limit: number, source = "br ready") => (text: string): Row[] => {
 	const parsed = nativeReadyRows(text, source);
-	if (parsed.legacyArray && parsed.rows.length >= limit)
-		throw Error(`partial native ready response: legacy array hit ${limit} rows; bounded continuation required before concluding readiness`);
+	if (limit > 0 && parsed.legacyArray && parsed.rows.length >= limit)
+		throw Error(`partial native ready response: legacy array hit ${limit} rows`);
 	return parsed.rows;
 };
 
