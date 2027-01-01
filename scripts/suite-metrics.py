@@ -354,11 +354,11 @@ def execute(args: argparse.Namespace) -> int:
     with owned_tmp("suite-hermetic") as scratch:
         helper = str(Path(__file__).resolve().with_name("suite-hermetic-env.sh"))
         exec_marker = Path(scratch) / "exec-boundary.ns"
-        wrapped = [
-            "sh", helper, "--archive", os.path.abspath(args.cwd),
-            "--scratch", scratch, "--suite", args.path,
-            "--exec-marker", str(exec_marker),
-        ]
+        archive_path = os.path.abspath(args.cwd)
+        git_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CEILING_DIRECTORIES": str(Path(archive_path).parent), "GIT_TERMINAL_PROMPT": "0"}
+        working = run(["git", "-C", archive_path, "rev-parse", "--show-toplevel"], deadline_s=10, env=git_env)
+        working_tree = working.rc == 0 and not working.timed_out and not working.killed and not working.truncated and Path(working.stdout.decode("utf-8", "replace").strip()).resolve() == Path(archive_path).resolve()
+        wrapped = ["sh", helper, "--archive", archive_path, *(["--working-tree"] if working_tree else []), "--scratch", scratch, "--suite", args.path, "--exec-marker", str(exec_marker)]
         # Tern-backed tests need their OMP source cache despite the isolated suite HOME.
         # The suite fence still denies writes outside its scratch and archive.
         if os.environ.get("OMP_KIT_OMP_SRC_CACHE"):
