@@ -25,6 +25,7 @@ import { releaseRoot, resolveReleaseFile } from "./paths.ts";
 import { verifyPriorArtComment, type PriorArtFetcher } from "./grader-next.ts";
 import { evaluatePriorArtClaim, type PriorArtCommentInput } from "./prior-art-proof.ts";
 import { isRecord } from "./type-guards.ts";
+import { podSlotCandidate } from "./preflight-pod-slot.ts";
 import { checkPublishedCommits as checkPublishedCommitShas } from "../extensions/kit-published-commit.ts";
 import type { PublicationGit, PublishedCommitCheck } from "../extensions/kit-published-commit.ts";
 export { extractCitedCommitReferences } from "../extensions/kit-published-commit.ts";
@@ -663,6 +664,7 @@ function decodeBlockingDependencies(value: unknown, id: string): { dependencies:
 	return { dependencies, error: null };
 }
 
+
 /** The tracker transition predicates, every one judged, none applied. */
 
 export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publish" | "scratch-release">, repo: string, id: string, options: { actor?: string; env?: Record<string, string>; read?: TrackerRead; fetch?: PriorArtFetcher; now?: Date; transcripts?: string[]; commitRepo?: string; verifier?: CloseVerifierIdentity } = {}): Promise<Envelope> {
@@ -697,6 +699,11 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 	}
 	const gated = bead.labels.filter(l => ["human-gate", "owner-decision", "kind:process"].includes(l));
 	if (act === "claim") {
+		if (actor) {
+			const slot = podSlotCandidate(env, actor, id);
+			if (slot.candidate && !bead.labels.includes("admission-test"))
+				push("POD_SLOT_CANDIDATE", slot.detail, "use an admitted slot or run the slot's declared admission-test bead (label admission-test); claim refused before any claim");
+		}
 		for (const finding of evaluatePriorArtClaim({
 			beadId: bead.id, description: bead.description, comments: bead.comments, actor: actor ?? "",
 			env: options.env ?? {}, now: options.now, transcripts: options.transcripts,
