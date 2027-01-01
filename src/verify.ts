@@ -1138,17 +1138,11 @@ export async function exportNamesBead(repo: string, exportCommit: string, bead: 
 }
 
 /**
- * VERIFYPARENT1 (ompkit-nqc79): the ref a planted box replays against.
- * The export may be a descendant of the bead's own landed commit (the commit
- * carrying its `Bead:` trailer, i.e. the BOUND commit above); its HEAD~1 is then
- * already after the change, so `sh scripts/plant-parent.sh` (which defaults to
- * HEAD~1) replays the post-change tree and the planted box passes vacuously.
- * The pre-change tree is the first parent of the bound commit. Returns that
- * parent's sha when the export is the bound commit itself or a descendant of it
- * (verified with `git merge-base --is-ancestor`, which holds for equality), else
- * null to keep the caller's default. A bound commit with no resolvable first
- * parent (root commit, shallow boundary) is also null: the caller keeps HEAD~1
- * and plant-parent.sh reports PLANT_HISTORY_UNREADABLE itself.
+ * VERIFYPARENT1 (ompkit-nqc79): the ref a planted box replays against. The export may be a descendant of the bead's own landed
+ * commit (`Bead:` trailer, the BOUND commit above); its HEAD~1 is then after the change, so `sh scripts/plant-parent.sh`
+ * (default HEAD~1) replays the post-change tree and the planted box passes vacuously. The pre-change tree is the bound commit's
+ * first parent, returned when the export is that commit or a descendant (`git merge-base --is-ancestor`, equality included);
+ * null keeps the caller's default, and a root or shallow boundary is null too (plant-parent.sh reports PLANT_HISTORY_UNREADABLE).
  */
 export async function resolvePlantParentRef(repo: string, boundCommit: string, exportCommit: string, env: Record<string, string>): Promise<string | null> {
 	const opts = { cwd: repo, deadline_s: 60, env, max_output_bytes: 1 << 20 };
@@ -1507,15 +1501,11 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 	// and NODE_OPTIONS can --require arbitrary code into every node box; neither reaches replay.
 	delete replayBase.NODE_PATH;
 	delete replayBase.NODE_OPTIONS;
-	// VERIFYHOSTENV1: the omp host's touch hook rides in through PYTHONPATH (a sitecustomize that opens a socket in every
-	// python box), BUN_OPTIONS (a --preload into every bun box) and PI_TOUCH_*; the verdict judges the export, not the host.
-	// VERIFYPLANTENV1 (ompkit-fp72.146): the seat that started this verify also carries its own PLANT_PARENT (in shared
-	// replay the driver's parent sha). plant-parent.sh prefers that value over the export's HEAD~1, so a planted box replays
-	// the caller's tree instead of the export's and the verdict judges the wrong commit; strip it here. The deliberate
-	// replayEnv.PLANT_PARENT set below comes only from the bead's own bound commit.
-	// VERIFYINDEXENV1 (ompkit-3w95h): a caller's leaked GIT_INDEX_FILE (measured on ompkit-54pd2) made the export
-	// integrity check read the caller's index and refuse a green bead as "source lacks objects". Scrub every git
-	// repository selector with the host hook variables so replayBase (and gitEnv built from it) is hermetic.
+	// VERIFYHOSTENV1: PYTHONPATH, BUN_OPTIONS and PI_TOUCH_* carry the omp host's touch hook; the verdict judges the export.
+	// VERIFYPLANTENV1 (ompkit-fp72.146): strip the seat's own PLANT_PARENT so plant-parent.sh replays the export's tree, not
+	// the caller's; only the bounded replayEnv.PLANT_PARENT below comes from the bead's own bound commit.
+	// VERIFYINDEXENV1 (ompkit-3w95h): scrub every git repository selector (leaked GIT_INDEX_FILE made the export integrity
+	// check refuse a green bead as "source lacks objects") so replayBase and gitEnv built from it stay hermetic.
 	const gitHostEnv: Record<string, true> = {
 		GIT_DIR: true, GIT_WORK_TREE: true, GIT_INDEX_FILE: true, GIT_COMMON_DIR: true,
 		GIT_OBJECT_DIRECTORY: true, GIT_ALTERNATE_OBJECT_DIRECTORIES: true,
@@ -1536,17 +1526,13 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		const fixtureInit = await run([realBr.path, "init", "--db", ownedDb], { cwd: fixtureDir, deadline_s: 60, env: replayBase });
 		if (fixtureInit.rc !== 0) return await finishAttempt({ ok: false, code: "EXPORT_FAILED", bead: input.bead, export: input.exportSha, replays: [], log: log.concat(`owned fixture init failed rc ${fixtureInit.rc}: ${text(fixtureInit.stderr).slice(0, 200)}; unmet prerequisite: owned tracker binding`).join("\n"), acts });
 	}
-	// VERIFYSCRATCH1 (ompkit-fp72.135.3.81): selftests that build fixture trackers under GRADE_WAVE_SCRATCH
-	// (grade_wave.py --selftest) then build them inside this run's root, where the read-only br admits them.
+	// VERIFYSCRATCH1 (ompkit-fp72.135.3.81): selftests building fixture trackers under GRADE_WAVE_SCRATCH build them here.
 	const exportDir = join(scratch.path, "export");
-	// VERIFYSCRATCH1 export root: var/agent-tmp is gitignored, so the export has none; kitlib scratch under the
-	// repo root needs it, as the gates provide it (fresh-gate.sh, full-suite-verdict.sh).
+	// export root: var/agent-tmp is gitignored; kitlib scratch under the repo root needs it (fresh-gate.sh, full-suite-verdict.sh).
 	const exportTmp = join(exportDir, "var", "agent-tmp");
 	const replayEnv: Record<string, string> = { ...replayBase, AGENT_NAME: prover, TMPDIR: scratch.path, GRADE_WAVE_SCRATCH: scratch.path, KITLIB_TMP_ROOT: exportTmp, ...(wantsOwned ? { OWNED_TRACKER_DB: ownedDb } : {}), PATH: `${replayBin}${delimiter}${replayBase.PATH}` };
-	// VERIFYPARENT1 (ompkit-nqc79): pin the planted-box parent to the bead's own
-	// landed commit, so a descendant export replays the pre-change tree instead of
-	// its own HEAD~1. Null (no bound commit, non-descendant, or unresolvable
-	// parent) keeps plant-parent.sh's HEAD~1 default.
+	// VERIFYPARENT1 (ompkit-nqc79): pin the planted-box parent to the bead's landed commit (pre-change tree, not HEAD~1);
+	// null (no bound commit, non-descendant, or unresolvable parent) keeps plant-parent.sh's HEAD~1 default.
 	const witnessParent = boundCommit !== null && exportCommit !== null
 		? await resolvePlantParentRef(input.repo, boundCommit, exportCommit, env) : null;
 	if (witnessParent !== null) {
@@ -1802,8 +1788,20 @@ export async function verifyBead(input: VerifyInput): Promise<VerifyResult> {
 		log.push(`DESIGNGATE1: frontend evidence verified on export ${design.sha}; screenshot ${design.screenshot}`);
 		env.OMP_KIT_DESIGN_PROJECT = input.repo;
 	}
-	// VERIFYWITNESS1 (ompkit-tckkrt.1): test-only diffs skip the mixed-tree replay; a witness that only
-	// stays UNJUDGED never closes. The witness gate lives in src/verify-witness.ts.
+	// VACUOUSBOX2 (ompkit-2yhml): a `planted:` witness that passes identically at the parent and the
+	// landed commit proves nothing, so the close is refused VACUOUS_WITNESS and nothing moves in the
+	// tracker. Only witnesses are checked: controls (`control:`), unchanged-neighbour checks and
+	// `[landed]`/`[live]`/`[after]` boxes are never replayed at the parent; they often pass there by
+	// design. A witness that already runs against the parent (scripts/plant-parent.sh or a parent-copy
+	// path) is judged from its bound receipt — the export replay's own rc and output, which already
+	// ran against the parent — instead of a second replay; intent alone never discriminates, only an
+	// observed assertion failure on the parent does. Any other passing witness is replayed once
+	// against an export of the landed commit's first parent and must differ there. An unreadable
+	// parent, a setup error with no assertion, or an incomplete run is UNJUDGED: the close is refused
+	// WITNESS_UNJUDGED with no tracker act, never a pass. A bead with no planted witness is not
+	// refused by this gate. Dry and self-replay runs only log the advisory; the close path enforces
+	// it. VERIFYWITNESS1: test-only diffs skip the mixed-tree replay; any witness still UNJUDGED
+	// never closes. The witness gate lives in src/verify-witness.ts.
 	const passedWitnesses = replayable.filter(b => isPlantedWitness(b) && replays.some(r => r.index === b.index && r.pass === true));
 	const approveClose = () => closeGate({ bead: input.bead, assignee: row.assignee, boxes, repo: input.repo, export: input.exportSha, env });
 	if (passedWitnesses.length > 0 && dry) {

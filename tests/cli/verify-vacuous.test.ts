@@ -74,7 +74,6 @@ test("a box whose runner ran no test is refused as VACUOUS_PASS by judge and jud
 		expect(replayed.detail.startsWith("VACUOUS_PASS")).toBe(true);
 	}
 });
-
 test("a run that executed tests still passes", () => {
 	const bunOne = "bun test v1.4.5\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [9.00ms]\n";
 	const bunTen = "bun test v1.4.5\n\n 10 pass\n 0 fail\nRan 10 tests across 1 file. [9.00ms]\n";
@@ -85,7 +84,6 @@ test("a run that executed tests still passes", () => {
 		expect(judgeReplay("rc 0", done, out).pass).toBe(true);
 	}
 });
-
 test("a failing run is not vacuous: a planted-failure box expecting its failure still passes", () => {
 	const bunFailed = "bun test v1.4.5\n\n 0 pass\n 1 fail\n 1 error\nRan 1 test across 1 file.\n";
 	expect(judge("rc 1", 1, bunFailed).pass).toBe(true);
@@ -93,7 +91,6 @@ test("a failing run is not vacuous: a planted-failure box expecting its failure 
 	const vitestFailed = "      Tests  1 failed | 4 skipped (5)\n";
 	expect(judge("rc 1", 1, vitestFailed).pass).toBe(true);
 });
-
 test("a box whose expectation is not met keeps its own detail, not a vacuous one", () => {
 	const verdict = judge("rc 1", 0, bunAllSkipped);
 	expect(verdict.pass).toBe(false);
@@ -146,7 +143,6 @@ async function expiredPageReplay(name: string, command: string) {
 	const result = await witnessVerifyBead({ bead, exportSha: bound, repo: dir, trackerRepo: t.dir, actor: "Peer", env });
 	return { bead, t, env, result, digest, acceptance, evidenceDir, page, original };
 }
-
 test("VERIFYLEDGERCLOSESAFE1 closes a proved export with degraded evidence", async () => {
 	const command = "sh scripts/check.sh";
 	const f = await expiredPageReplay("close-degraded", command);
@@ -166,7 +162,6 @@ test("VERIFYLEDGERCLOSESAFE1 closes a proved export with degraded evidence", asy
 	expect(readdirSync(f.evidenceDir)).toEqual([f.page]);
 	expect(readFileSync(join(f.evidenceDir, f.page))).toEqual(readFileSync(f.original));
 });
-
 test("verify ledger degraded evidence does not let a vacuous witness close", async () => {
 	const f = await expiredPageReplay("witness-degraded", "true");
 	expect(f.result.code, f.result.log).toBe("VACUOUS_WITNESS");
@@ -174,7 +169,6 @@ test("verify ledger degraded evidence does not let a vacuous witness close", asy
 	expect(f.result.acts).toEqual([]);
 	expect(await row(f.t, f.bead)).toMatchObject({ status: "in_review", acceptance_criteria: f.acceptance });
 });
-
 test("only a [build] box starting with planted: is a witness; controls are never witnesses", () => {
 	expect(typeof boxRole).toBe("function");
 	expect(typeof parseBoxes).toBe("function");
@@ -199,7 +193,6 @@ test("only a [build] box starting with planted: is a witness; controls are never
 	expect(isControlBox(boxes[0]!)).toBe(true);
 	expect(isControlBox(boxes[1]!)).toBe(false);
 });
-
 test("a witness through plant-parent.sh is judged from its bound receipt, a plain command needs a parent replay", async () => {
 	const { dir, bound } = await twoCommitRepo("harness-runner", { flag: "marker\n" }, true);
 	const command = `sh scripts/plant-parent.sh flag X -- sh -c 'if test -e "$X"; then exit 0; fi; echo "1 fail"; exit 1'`;
@@ -211,7 +204,6 @@ test("a witness through plant-parent.sh is judged from its bound receipt, a plai
 	expect(res.log).not.toContain("witness parent exported");
 	expect(res.code).toBe("CLOSED");
 });
-
 test("harness subject is replayed at parent", async () => {
 	const { dir, bound } = await twoCommitRepo("harness-subject", { flag: "marker\n" }, true);
 	const command = `sh -c 'PLANT_PARENT=0000000 sh scripts/plant-parent.sh flag X -- true 2>/dev/null; test "$?" -eq 3 && sh scripts/check.sh'`;
@@ -223,7 +215,6 @@ test("harness subject is replayed at parent", async () => {
 	expect(res.log).toContain("DISCRIMINATING: fails at the parent, passes at the landed commit");
 	expect(res.code).toBe("CLOSED");
 });
-
 test("VERIFYWITNESSSCRATCH1 parent reaches the named assertion", async () => {
 	const failure = "not ok - landed-only marker is missing";
 	const mixedInput = "tests/witness-input.txt";
@@ -271,7 +262,6 @@ test("VERIFYWITNESSSCRATCH1 parent reaches the named assertion", async () => {
 	if (!parentDir) throw new Error(`missing witness parent path:\n${res.log}`);
 	expect(existsSync(dirname(parentDir))).toBe(false);
 });
-
 test("plant-parent requires the runner in command position with its operands", () => {
 	const runner = "scripts/plant-parent.sh src/verify.ts VERIFY_MODULE -- bun test t";
 	for (const command of [runner, `sh ${runner}`, `bash ${runner}`, `A=1 B="two words" sh ./${runner}`, `PLANT_PARENT=HEAD~1 bash ${runner}`]) {
@@ -293,7 +283,6 @@ test("plant-parent requires the runner in command position with its operands", (
 		expect(witnessRunsAgainstParent(command), command).toBe(false);
 	}
 });
-
 test("an identical pass at parent and landed commit is VACUOUS; a parent assertion failure discriminates", () => {
 	expect(typeof judgeWitness).toBe("function");
 	if (typeof judgeWitness !== "function") return;
@@ -308,7 +297,6 @@ test("an identical pass at parent and landed commit is VACUOUS; a parent asserti
 	// A witness the export did not pass belongs to the normal fail path, not this gate.
 	expect(judgeWitness("witness", false, { pass: false, rc: 1, out: bunFailed })).toBe("SKIP");
 });
-
 test("false parents are never discrimination: ignored MODULE output is VACUOUS, setup errors are UNJUDGED", () => {
 	expect(typeof judgeWitness).toBe("function");
 	if (typeof judgeWitness !== "function") return;
@@ -326,7 +314,6 @@ test("false parents are never discrimination: ignored MODULE output is VACUOUS, 
 	expect(judgeWitness("witness", true, { pass: false, rc: 1, out: missingImport })).toBe("UNJUDGED");
 	expect(judgeWitness("witness", true, { pass: null, rc: null, out: "" })).toBe("UNJUDGED");
 });
-
 test("parentShowsTestFailure needs a real assertion signal, not a bare nonzero", () => {
 	expect(typeof parentShowsTestFailure).toBe("function");
 	if (typeof parentShowsTestFailure !== "function") return;
@@ -654,6 +641,21 @@ test("mixed-tree-paths passing at parent source stays VACUOUS without tracker ac
 	expect(res.log).toContain("mixed-tree replay VACUOUS");
 	expect(res.log).not.toContain("WITNESS_UNJUDGED");
 	expect(res.acts).toEqual([]);
+});
+
+test("mixed-tree non-assertion: missing module parent stays UNJUDGED; assertion discriminates", async () => {
+	const missing = `import { expect, test } from "bun:test";\nimport { reviewed } from "../src/new-review.js";\ntest("new review", () => expect(reviewed).toBe(true));\n`;
+	const a = await verifyMixed("mna-missing", { "apps/cfs-time-clock-worker/src/new-review.js": "export const reviewed = true;\n", "apps/cfs-time-clock-worker/test/clock-review.test.ts": missing }, {}, "bun test ./apps/cfs-time-clock-worker/test/clock-review.test.ts");
+	expect(a.code, a.log).toBe("WITNESS_UNJUDGED"); expect(a.acts).toEqual([]);
+	const b = await verifyMixed("mna-assert", { "apps/cfs-time-clock-worker/src/clock-review.js": "export const reviewed = true;\n", "apps/cfs-time-clock-worker/test/clock-review.test.ts": appClockTest(true) }, { "apps/cfs-time-clock-worker/src/clock-review.js": "export const reviewed = false;\n" }, "bun test ./apps/cfs-time-clock-worker/test/clock-review.test.ts");
+	expect(b.code, b.log).toBe("CLOSED"); expect(b.log).toContain("mixed-tree replay DISCRIMINATING");
+});
+test("mixed-tree no-tests: empty changed-tests list stays UNJUDGED; changed test discriminates", async () => {
+	const a = await verifyMixed("mnt-empty", { "src/feature.js": "export const enabled = true;\n" }, { "src/feature.js": "export const enabled = false;\n" }, "grep -q true src/feature.js");
+	expect(a.code, a.log).toBe("WITNESS_UNJUDGED"); expect(a.log).toContain("no usable changed tests for the mixed tree"); expect(a.acts).toEqual([]);
+	const added = `import { expect, test } from "bun:test";\nimport { enabled } from "../src/feature.js";\ntest("feature enabled", () => expect(enabled).toBe(true));\n`;
+	const b = await verifyMixed("mnt-overlay", { "src/feature.js": "export const enabled = true;\n", "tests/witness.test.ts": added }, { "src/feature.js": "export const enabled = false;\n" }, "bun test ./tests/witness.test.ts");
+	expect(b.code, b.log).toBe("CLOSED"); expect(b.log).toContain("mixed-tree replay DISCRIMINATING");
 });
 
 test("grep-l witness: parent rc 1 with no matches stays VACUOUS", () => {
