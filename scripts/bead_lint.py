@@ -60,7 +60,7 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_tmp  # noqa: E402  (owned temp dirs: removed on exit and HUP/INT/TERM)
 import kitlib_run  # noqa: E402  (bounded child runs; sibling in every release)
-import ac_phase  # noqa: E402  (ACPHASE1 phase grammar and cutover; sibling in every release)
+import ac_phase, bead_shell_syntax  # noqa: E402  (ACPHASE1 phase grammar; SUBMISSIONGATE1 shell-syntax)
 
 KIT_BEAD_LINT_VERSION = "bead-lint.kit/v1"
 STALE_DAYS = 14
@@ -70,7 +70,7 @@ WHY_RE = re.compile(r"\bWHY\s*:")
 NEGATIVE_RE = re.compile(
     r"plant|known-?bad|negativ|mutant|fire|refus|reject", re.I
 )
-PLACEHOLDER_RE = re.compile(r"TODO|TBD|<\.\.\.>|<…>|\?\?\?")
+PLACEHOLDER_RE = re.compile(r"TODO|TBD|<\.\.\.>|<…>|\?\?\?|(?<![A-Za-z0-9_])<[A-Za-z][A-Za-z0-9_.-]* [A-Za-z0-9 _.-]*[A-Za-z0-9_.-]>")
 
 
 def utcnow_iso() -> str:
@@ -540,7 +540,7 @@ def build_selftest_beads() -> tuple[list[dict], dict[str, list[str]]]:
         "st-v-h",
         desc=CLEAN_DESC + " Still TODO: finish later.",
     ))
-    expected["h-placeholders"] = ["st-v-h"]
+    bead_shell_syntax.extend_selftest_beads(beads, expected, clean_bead, CLEAN_ACC)
     beads.append(clean_bead(
         "st-v-j", status="blocked", comments=[],
     ))
@@ -834,13 +834,7 @@ def run_lettered(
 # LINT_REFUSED verdict naming each failing check.
 
 # Per-bead subset enforced at admission; lifecycle checks stay in the runner.
-GATE_CHECKS = (
-    "b-what-why-acc",
-    "d-negative-specimen",
-    "h-placeholders",
-    "elapsed-time-mix",
-    "l-ac-phase",
-)
+GATE_CHECKS = ("b-what-why-acc", "d-negative-specimen", "h-placeholders", "elapsed-time-mix", "l-ac-phase", "r-shell-syntax")
 
 # TIMEAC1: elapsed acceptance is evidence that cannot be graded during the
 # code-review pass.  Keep the classifier deliberately narrow: it recognizes
@@ -1211,7 +1205,7 @@ def control_outside_repo_failure(bead: dict) -> list[str]:
     return []
 
 
-def lint_bead(bead: dict, byid: set[str] | None = None) -> dict[str, list[str]]:
+def lint_bead(bead: dict, byid: set[str] | None = None, shell_failures: list[str] | None = None) -> dict[str, list[str]]:
     """Per-bead LINTGATE1 verdict over GATE_CHECKS.
 
     `bead` is one JSONL-shaped record (prospective creates carry id
@@ -1221,12 +1215,15 @@ def lint_bead(bead: dict, byid: set[str] | None = None) -> dict[str, list[str]]:
     bead = dict(bead)
     bead.setdefault("id", "<new>")
     single = [bead]
+    if shell_failures is None:
+        shell_failures = bead_shell_syntax.shell_syntax_failures(bead)
     return {
         "b-what-why-acc": check_b(single),
         "d-negative-specimen": check_d(single),
         "h-placeholders": check_h(single),
         "elapsed-time-mix": [bead["id"]] if elapsed_time_mix_failure(bead) else [],
         "l-ac-phase": [bead["id"]] if ac_phase_failure(bead) else [],
+        bead_shell_syntax.SHELL_CHECK: [bead["id"]] if shell_failures else [],
     }
 
 
@@ -1237,12 +1234,13 @@ def lint_bead_failures(
     """Failing kit-specific checks for one bead; native br owns templates."""
     if (bead.get("status") or "") == "tombstone":
         return []
+    shell_failures = bead_shell_syntax.shell_syntax_failures(bead)
     failures = [
         check_id
-        for check_id, offenders in lint_bead(bead, byid).items()
-        if offenders and check_id not in ("elapsed-time-mix", "l-ac-phase")
+        for check_id, offenders in lint_bead(bead, byid, shell_failures).items()
+        if offenders and check_id not in ("elapsed-time-mix", "l-ac-phase", bead_shell_syntax.SHELL_CHECK)
     ]
-    failures.extend(elapsed_time_mix_failure(bead))
+    failures.extend(elapsed_time_mix_failure(bead) + shell_failures)
     failures.extend(ac_phase_failure(bead))
     failures.extend(release_goal_failures(bead))
     failures.extend(control_outside_repo_failure(bead))
@@ -1441,6 +1439,8 @@ def run_selftest() -> tuple[bool, dict]:
             fails.append(f"MINDS1-S1: claim gate refused an old unsourced box: {claim_u}")
         log["replayable_report"] = {"rows": rp_rows, "refused": rp_refused,
                                     "planted_create": rp_plant}
+        log["submission_gate"], submission_fails = bead_shell_syntax.run_selftest(loaded, got, clean_bead, CLEAN_ACC, lint_bead_failures)
+        fails.extend(submission_fails)
         elapsed_forms = [
             (
                 "hours-after-landing",
@@ -1558,7 +1558,7 @@ def run_selftest() -> tuple[bool, dict]:
         # Controls include the ACPHASE1 legacy bead (reported, never refused)
         # and the enforced tagged / AC-KITLIB beads.
         for cid in ("st-clean-a", "st-clean-b", "st-clean-l",
-                    "st-clean-l-kitlib", "st-v-l-legacy"):
+                    "st-clean-l-kitlib", "st-v-l-legacy", "st-clean-h-angle"):
             bead = next(b for b in loaded if b["id"] == cid)
             got_gate = lint_bead_failures(bead, gate_ids)
             if got_gate:
@@ -1703,7 +1703,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="tracker repo for --bead or --replayable-report "
                     "(the directory holding .beads)")
     ap.add_argument("--json", action="store_true",
-                    help="with --bead, print the verdict as JSON")
+                    help="with --bead print the verdict as JSON; alone run the selftest JSON (same as --selftest)")
     ap.add_argument("--replayable-report", action="store_true",
                     help="REPLAYABLE1: list the live tracker's in-scope beads "
                     "whose acceptance omp-kit verify cannot replay, as JSON; "
@@ -1747,7 +1747,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"PASS {args.bead}")
         return code
-    if not args.selftest:
+    if not (args.selftest or args.json):
         ap.print_help()
         return 2
     ok, report = run_selftest()
