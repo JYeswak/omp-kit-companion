@@ -2,7 +2,8 @@
 // LANDSTATUS1 (ompkit-ra4v7): a break-glass land moves its bead's tracker status in code and records a break_glass row the
 // pipeline digest counts; the tracker is the pipeline harness's br stub, which enforces the kit's strict policy fixture.
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { copyTreeSync } from "../../src/kitlib/copy.ts";
 import { join } from "node:path";
 import type * as LandModule from "../../src/land.ts";
 import type { ParsedCommand } from "../../src/cli.ts";
@@ -12,9 +13,12 @@ import { LAND_DEFAULT_TIMEOUT_MS, commandEnvironment, git, remoteHead, scratch, 
 import { makeHarness } from "../pipeline/harness.ts";
 import type { Harness } from "../pipeline/harness.ts";
 
-// The module is runtime-selected: a planted box sets LAND_MODULE to the parent commit's src/land.ts, so this one test file
-// runs against either implementation. A static import cannot express that.
-const land = (await import(process.env.LAND_MODULE ?? "../../src/land.ts")) as typeof LandModule;
+// The module is runtime-selected: a planted run gets OMP_KIT_SCRIPTS_DIR pointing at the parent commit's planted
+// src/land.ts (LAND_MODULE remains accepted as a manual override). Consume it once here, then delete it before any
+// land run so src/land.ts uses its normal kit-commit path and the env var cannot leak into fixtures.
+const plantedModule = process.env.OMP_KIT_SCRIPTS_DIR ?? process.env.LAND_MODULE;
+const land = (await import(plantedModule !== undefined && existsSync(plantedModule) && statSync(plantedModule).isFile() ? plantedModule : "../../src/land.ts")) as typeof LandModule;
+delete process.env.OMP_KIT_SCRIPTS_DIR;
 
 setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
 
@@ -47,7 +51,7 @@ interface LandFixture {
 	reviewed: string;
 	fakeBin: string;
 	hold: { agent: string; path: string; exclusive: boolean; remaining_seconds: number }[];
-	env: { OVNFS_COPY_ROOT: string };
+	env: { OVNFS_COPY_ROOT: string; GIT_CEILING_DIRECTORIES: string };
 }
 
 /** A work clone of a bare origin with one reviewed commit carrying `trailers` (default `Bead: <bead>`) built on the origin tip. */
@@ -78,7 +82,7 @@ function setup(bead: string, trailers: string[] = [`Bead: ${bead}`]): LandFixtur
 	const copyRoot = join(scratch, `tracker-move-co-${id}`);
 	mkdirSync(copyRoot);
 	const hold = [{ agent: "DarkFern", path: "reviewed.txt", exclusive: true, remaining_seconds: 3600 }];
-	return { bead, work, reviewed, fakeBin, hold, env: { OVNFS_COPY_ROOT: copyRoot } };
+	return { bead, work, reviewed, fakeBin, hold, env: { OVNFS_COPY_ROOT: copyRoot, GIT_CEILING_DIRECTORIES: scratch } };
 }
 
 /** Run landCommand in this process from `cwd` under exactly `env`, restoring cwd and every variable afterwards. */
@@ -123,6 +127,244 @@ async function breakGlassLand(h: Harness, fixture: LandFixture, extra: Record<st
 
 const statusOf = (h: Harness, bead: string): string => (JSON.parse(readFileSync(h.beadFile(bead), "utf8")) as { status: string }[])[0]?.status ?? "";
 const ledgerFile = (work: string): string => join(work, ".git", "omp-kit", "break-glass.jsonl");
+type BreakGlassRecord = { bead: string; sha: string; actor: string; mode: string; labels: string[] };
+const breakGlassRows = (work: string): BreakGlassRecord[] => existsSync(ledgerFile(work))
+	? readFileSync(ledgerFile(work), "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as BreakGlassRecord)
+	: [];
+const expectedMode = (): "ovnfs" | "shared" => process.env.OMP_KIT_ISOLATION === "shared" ? "shared" : "ovnfs";
+const REVIEW_BOXES = [
+	"- [ ] [a] [build] control: the acceptance runs: `true` -> rc 0",
+	"- [ ] [b] [build] control: the owned file exists: `test -f owned.txt` -> rc 0",
+	"- [ ] [c] [build] planted: the planted command fails: `false` -> rc 1",
+];
+
+function setBeadLabels(h: Harness, bead: string, labels: string[]): void {
+	const path = h.beadFile(bead);
+	const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>[];
+	rows[0] = { ...rows[0], labels };
+	writeFileSync(path, JSON.stringify(rows));
+}
+
+function filesNaming(root: string, needle: string): string[] {
+	const found: string[] = [];
+	const walk = (dir: string): void => {
+		let entries: ReturnType<typeof readdirSync>;
+		try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+		for (const entry of entries) {
+			const full = join(dir, String(entry.name));
+			if (entry.isDirectory()) walk(full);
+			else if (entry.isFile()) {
+				try { if (readFileSync(full, "utf8").includes(needle)) found.push(full); } catch { /* unreadable state file is not a receipt */ }
+			}
+		}
+	};
+	walk(root);
+	return found;
+}
+
+interface ReviewFixture {
+	fixture: LandFixture;
+	checkout: string;
+	env: NodeJS.ProcessEnv;
+}
+
+/** A canonical repo and an ovnfs checkout whose tracked owned.txt has an uncommitted change; fake omp returns VERDICT: LAND. */
+function setupReview(h: Harness, bead: string, labels: string[]): ReviewFixture {
+	const fixture = setup(bead);
+	const id = globalThis.fixtureNumber++;
+	const checkout = join(scratch, `tracker-review-co-${id}`);
+	copyTreeSync(fixture.work, checkout);
+	writeFileSync(join(checkout, "owned.txt"), "review change\n");
+	const toolBin = join(scratch, `tracker-review-bin-${id}`);
+	mkdirSync(toolBin);
+	writeFileSync(join(toolBin, "omp"), "#!/bin/sh\nprintf '%s\\n' 'VERDICT: LAND'\n");
+	writeFileSync(join(toolBin, "br"), `#!/bin/sh\nexec "${join(h.bin, "br")}" "$@"\n`);
+	writeFileSync(join(toolBin, "ovnfs"), '#!/bin/sh\ncase "$1" in\n  ls) printf \'%s\\n\' "$TRACKER_CHECKOUTS" ;;\n  *) exit 2 ;;\nesac\n');
+	for (const name of ["omp", "br", "ovnfs"]) chmodSync(join(toolBin, name), 0o755);
+	h.mkBead(bead, { status: "open", boxes: REVIEW_BOXES });
+	h.registerTracker(fixture.work, [bead]);
+	setBeadLabels(h, bead, labels);
+	const holds = [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
+	const env = commandEnvironment(fixture.work, holds, { amDir: toolBin, gitEnv: fixture.env });
+	env.PIPELINE_BR = join(h.bin, "br");
+	env.TRACKER_CHECKOUTS = JSON.stringify({ checkouts: [{ name: "author", path: checkout, source: realpathSync(fixture.work), dirty: true }] });
+	return { fixture, checkout, env };
+}
+
+async function landReview(rv: ReviewFixture, bead: string, message: string) {
+	return await landIn(rv.fixture.work, rv.env, [
+		["--checkout", "author"], ["--bead", bead], ["--review", "auto"], ["--message", message],
+		["--keep-checkout", true], ["--apply", true], ["--yes", true],
+	]);
+}
+
+test("LANDBEADTRAILER1 bead-trailer review without a trailer inserts Bead from --bead and records break_glass", async () => {
+	const h = await makeHarness();
+	const bead = "kit-bt1";
+	const labels = ["land:review", "lane:trailer"];
+	const rv = setupReview(h, bead, labels);
+	const result = await landReview(rv, bead, "feat(land): review without trailer [test]");
+	expect(result.code, JSON.stringify(result)).toBe(0);
+	expect(result.data.overall).toBe("PUSHED");
+	const landedSha = remoteHead(rv.fixture.work);
+	const landed = git(rv.fixture.work, ["log", "-1", "--format=%B", landedSha]).trimEnd();
+	expect(landed.endsWith(`Bead: ${bead}`)).toBe(true);
+	expect(statusOf(h, bead)).toBe("in_review");
+	expect((result.data.tracker as Tracker | undefined)?.moved).toEqual([{ bead, outcome: "moved", from: "open", to: "in_review", via: ["in_progress"] }]);
+	const rows = breakGlassRows(rv.fixture.work);
+	expect(rows).toHaveLength(1);
+	expect(rows[0]).toMatchObject({ bead, sha: landedSha, actor: "DarkFern", mode: expectedMode(), labels });
+});
+
+test("LANDBEADTRAILER1 bead-trailer review with a matching Bead trailer keeps it once and records break_glass", async () => {
+	const h = await makeHarness();
+	const bead = "kit-bt2";
+	const labels = ["land:review", "lane:matching"];
+	const rv = setupReview(h, bead, labels);
+	const subject = "feat(land): review with matching trailer [test]";
+	const result = await landReview(rv, bead, `${subject}\n\nBead: ${bead}`);
+	expect(result.code, JSON.stringify(result)).toBe(0);
+	expect(result.data.overall).toBe("PUSHED");
+	const landedSha = remoteHead(rv.fixture.work);
+	const landed = git(rv.fixture.work, ["log", "-1", "--format=%B", landedSha]).trimEnd();
+	expect(landed.endsWith(`Bead: ${bead}`)).toBe(true);
+	expect(landed.split("\n").filter((line) => line.trim() === `Bead: ${bead}`)).toHaveLength(1);
+	expect(statusOf(h, bead)).toBe("in_review");
+	expect((result.data.tracker as Tracker | undefined)?.moved).toEqual([{ bead, outcome: "moved", from: "open", to: "in_review", via: ["in_progress"] }]);
+	const rows = breakGlassRows(rv.fixture.work);
+	expect(rows).toHaveLength(1);
+	expect(rows[0]).toMatchObject({ bead, sha: landedSha, actor: "DarkFern", mode: expectedMode(), labels });
+});
+
+test("LANDBEADTRAILER1 bead-trailer review with Bead: OTHER refuses BEAD_TRAILER_MISMATCH and publishes nothing", async () => {
+	const h = await makeHarness();
+	const bead = "kit-bt3";
+	const rv = setupReview(h, bead, ["land:review"]);
+	const headBefore = remoteHead(rv.fixture.work);
+	const localBefore = git(rv.fixture.work, ["rev-parse", "HEAD"]).trim();
+	const result = await landReview(rv, bead, "feat(land): review with mismatched trailer [test]\n\nBead: kit-other");
+	expect(result.code, JSON.stringify(result)).toBe(1);
+	expect(JSON.stringify(result)).toContain("BEAD_TRAILER_MISMATCH");
+	expect(remoteHead(rv.fixture.work)).toBe(headBefore);
+	expect(git(rv.fixture.work, ["rev-parse", "HEAD"]).trim()).toBe(localBefore);
+	expect(statusOf(h, bead)).toBe("open");
+	expect(breakGlassRows(rv.fixture.work)).toEqual([]);
+	expect(existsSync(ledgerFile(rv.fixture.work))).toBe(false);
+});
+
+test("LANDBEADTRAILER1 bead-trailer equals-separator Bead conflict refuses BEAD_TRAILER_MISMATCH and publishes nothing", async () => {
+	const h = await makeHarness();
+	const bead = "kit-bt4";
+	const rv = setupReview(h, bead, ["land:review"]);
+	git(rv.fixture.work, ["config", "trailer.separators", "="]);
+	const headBefore = remoteHead(rv.fixture.work);
+	const localBefore = git(rv.fixture.work, ["rev-parse", "HEAD"]).trim();
+	const result = await landReview(rv, bead, "feat(land): equals-separator conflict [test]\n\nBead=kit-other");
+	expect(result.code, JSON.stringify(result)).toBe(1);
+	expect(JSON.stringify(result)).toContain("BEAD_TRAILER_MISMATCH");
+	expect(remoteHead(rv.fixture.work)).toBe(headBefore);
+	expect(git(rv.fixture.work, ["rev-parse", "HEAD"]).trim()).toBe(localBefore);
+	expect(statusOf(h, bead)).toBe("open");
+	expect(breakGlassRows(rv.fixture.work)).toEqual([]);
+	expect(existsSync(ledgerFile(rv.fixture.work))).toBe(false);
+});
+
+test("LANDBEADTRAILER1 bead-trailer equals-only config inserts a colon Bead trailer and records the row, tracker move and review binding", async () => {
+	const h = await makeHarness();
+	const bead = "kit-bt5";
+	const labels = ["land:review", "lane:equals"];
+	const rv = setupReview(h, bead, labels);
+	git(rv.fixture.work, ["config", "trailer.separators", "="]);
+	const result = await landReview(rv, bead, "feat(land): equals-separator insertion [test]");
+	expect(result.code, JSON.stringify(result)).toBe(0);
+	expect(result.data.overall).toBe("PUSHED");
+	const landedSha = remoteHead(rv.fixture.work);
+	const landed = git(rv.fixture.work, ["log", "-1", "--format=%B", landedSha]).trimEnd();
+	expect(landed.endsWith(`Bead: ${bead}`)).toBe(true);
+	expect(landed).not.toContain("Bead=");
+	expect(statusOf(h, bead)).toBe("in_review");
+	expect((result.data.tracker as Tracker | undefined)?.moved).toEqual([{ bead, outcome: "moved", from: "open", to: "in_review", via: ["in_progress"] }]);
+	const rows = breakGlassRows(rv.fixture.work);
+	expect(rows).toHaveLength(1);
+	expect(rows[0]).toMatchObject({ bead, sha: landedSha, actor: "DarkFern", mode: expectedMode(), labels });
+	const updates = h.calls("br").filter((line) => line.includes(`update ${bead} --status in_review`));
+	expect(updates).toHaveLength(2);
+	expect(updates[1]).toContain("review binding: reviewer independent omp -p");
+	expect(updates[1]).toContain("diff sha256");
+});
+
+test("LANDSTATUS1b break-glass record carries the mode and bead labels for the checkout and paths routes", async () => {
+	const hPaths = await makeHarness();
+	const pathsBead = "kit-lb1";
+	const pathsLabels = ["land:paths", "lane:record"];
+	const pathsFixture = setup(pathsBead);
+	writeFileSync(join(pathsFixture.work, "owned.txt"), "paths change\n");
+	hPaths.mkBead(pathsBead, { status: "open" });
+	hPaths.registerTracker(pathsFixture.work, [pathsBead]);
+	setBeadLabels(hPaths, pathsBead, pathsLabels);
+	const pathsHold = [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
+	const pathsEnv = commandEnvironment(pathsFixture.work, pathsHold, { amDir: pathsFixture.fakeBin, gitEnv: pathsFixture.env });
+	pathsEnv.PIPELINE_BR = join(hPaths.bin, "br");
+	const pathsResult = await landIn(pathsFixture.work, pathsEnv, [
+		["--paths", "owned.txt"], ["--message", `feat(land): paths break-glass [test]\n\nBead: ${pathsBead}`], ["--apply", true], ["--yes", true],
+	]);
+	expect(pathsResult.code, JSON.stringify(pathsResult)).toBe(0);
+	expect(pathsResult.data.overall).toBe("PUSHED");
+	expect(statusOf(hPaths, pathsBead)).toBe("in_review");
+	const pathsRows = breakGlassRows(pathsFixture.work);
+	expect(pathsRows).toHaveLength(1);
+	expect(pathsRows[0]).toMatchObject({ bead: pathsBead, sha: remoteHead(pathsFixture.work), mode: expectedMode(), labels: pathsLabels });
+
+	const hReview = await makeHarness();
+	const reviewBead = "kit-lb2";
+	const reviewLabels = ["land:review", "lane:record"];
+	const rv = setupReview(hReview, reviewBead, reviewLabels);
+	const reviewResult = await landReview(rv, reviewBead, "feat(land): review break-glass [test]");
+	expect(reviewResult.code, JSON.stringify(reviewResult)).toBe(0);
+	expect(reviewResult.data.overall).toBe("PUSHED");
+	expect(statusOf(hReview, reviewBead)).toBe("in_review");
+	const reviewRows = breakGlassRows(rv.fixture.work);
+	expect(reviewRows).toHaveLength(1);
+	expect(reviewRows[0]).toMatchObject({ bead: reviewBead, sha: remoteHead(rv.fixture.work), mode: expectedMode(), labels: reviewLabels });
+});
+
+test("LANDSTATUS1b inherited GIT_DIR and GIT_WORK_TREE cannot redirect break-glass landedBeads or ledger placement", async () => {
+	const h = await makeHarness();
+	const bead = "kit-env1";
+	h.mkBead(bead, { status: "open" });
+	const fixture = setup(bead);
+	const decoy = join(scratch, `tracker-git-decoy-${globalThis.fixtureNumber++}`);
+	mkdirSync(decoy);
+	git(decoy, ["init", "-q", "-b", "main"]);
+	git(decoy, ["config", "user.name", "decoy"]);
+	git(decoy, ["config", "user.email", "decoy@example.invalid"]);
+	writeFileSync(join(decoy, "decoy.txt"), "decoy\n");
+	git(decoy, ["add", "decoy.txt"]);
+	git(decoy, ["commit", "-qm", "decoy base [test]"]);
+	const data = await breakGlassLand(h, fixture, { GIT_DIR: join(decoy, ".git"), GIT_WORK_TREE: decoy });
+	expect(data.tracker?.moved).toEqual([{ bead, outcome: "moved", from: "open", to: "in_review", via: ["in_progress"] }]);
+	expect(statusOf(h, bead)).toBe("in_review");
+	const rows = breakGlassRows(fixture.work);
+	expect(rows).toHaveLength(1);
+	expect(rows[0]).toMatchObject({ bead, sha: fixture.reviewed, mode: expectedMode(), labels: [] });
+	expect(existsSync(join(decoy, ".git", "omp-kit", "break-glass.jsonl"))).toBe(false);
+});
+
+test("LANDSTATUS1 no-receipt-move a break-glass move needs no self-replay receipt and writes none", async () => {
+	const h = await makeHarness();
+	const bead = "kit-nr1";
+	h.mkBead(bead, { status: "open" });
+	const fixture = setup(bead);
+	const env = commandEnvironment(fixture.work, fixture.hold, { amDir: fixture.fakeBin, gitEnv: fixture.env });
+	const stateRoot = env.XDG_STATE_HOME ?? "";
+	expect(stateRoot).not.toBe("");
+	expect(filesNaming(stateRoot, bead)).toEqual([]);
+	const data = await breakGlassLand(h, fixture);
+	expect(data.tracker?.moved).toEqual([{ bead, outcome: "moved", from: "open", to: "in_review", via: ["in_progress"] }]);
+	expect(statusOf(h, bead)).toBe("in_review");
+	expect(filesNaming(stateRoot, bead)).toEqual([]);
+	expect(existsSync(join(stateRoot, "omp-kit", "self-replay", `${bead}.json`))).toBe(false);
+});
 
 test("LANDSTATUS1 a land of a Bead-trailer commit moves an open bead to in_review with a comment naming the sha, and records one break_glass row", async () => {
 	const h = await makeHarness();
