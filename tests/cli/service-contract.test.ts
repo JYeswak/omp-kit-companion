@@ -115,6 +115,17 @@ test("planted: a background job rendered Standard still fails contract-processty
 	expect(statusOf(checkPlistContract("load-watch", planted), "contract-processtype")).toBe("FAIL");
 });
 
+// KITUPQOS1 (ompkit-wmh8jx): kit-update must run in the deadline QoS class so the omp start probe keeps its freshness budget.
+test("KITUPQOS1: kit-update renders the deadline QoS shape and passes the deadline plist contract", () => {
+	const job = KNOWN_JOBS["kit-update"]!;
+	const rendered = renderLaunchdPlist(HOME, { ...job }, LAUNCHER, null).text;
+	expect(rendered).toContain("<key>ProcessType</key>\n\t<string>Standard</string>\n\t<key>Nice</key>\n\t<integer>10</integer>");
+	expect(rendered).not.toContain("LowPriorityIO");
+	const checks = checkPlistContract("kit-update", rendered, "on-failure", "deadline");
+	expect(checks.filter(check => check.status !== "PASS")).toEqual([]);
+	expect(job.qos).toBe("deadline");
+});
+
 // GATEEVENTS1 (ompkit-fp72.135.3.12): the weekly rationalize child runs the operator's argv on a 7-day interval.
 test("gate-rationalize renders the operator argv with a weekly StartInterval; planted: unconfigured it refuses to render", () => {
 	const job = KNOWN_JOBS["gate-rationalize"]!;

@@ -1,0 +1,1 @@
+`kit-update` now runs in the deadline QoS class (ProcessType Standard, Nice 10, no LowPriorityIO), so the omp start probe is no longer throttled by background QoS and updates are not held with `UPGRADE_HELD`.
