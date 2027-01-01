@@ -5,7 +5,7 @@
  */
 import { expect, jest, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { PLANNING_COMMAND } from "../../src/planning-command-table.ts";
 import { COMMANDS, type Command } from "../../src/commands.ts";
@@ -134,6 +134,13 @@ async function parentCli(ownedPath: string): Promise<{ entry: string; commands: 
 		label: "git show parent commands",
 	});
 	expect(shown.rc, decode(shown.stderr)).toBe(0);
+	const shownCli = runFixture(["git", "show", `${ref}:src/cli.ts`], {
+		cwd: repoRoot,
+		env,
+		floor_s: 30,
+		label: "git show parent cli",
+	});
+	expect(shownCli.rc, decode(shownCli.stderr)).toBe(0);
 	const parentRoot = join(ownedPath, "parent");
 	const parentSrc = join(parentRoot, "src");
 	mkdirSync(parentSrc, { recursive: true });
@@ -145,7 +152,7 @@ async function parentCli(ownedPath: string): Promise<{ entry: string; commands: 
 		if (name === "cli.ts" || name === "commands.ts") continue;
 		symlinkSync(join(repoRoot, "src", name), join(parentSrc, name));
 	}
-	copyFileSync(join(repoRoot, "src", "cli.ts"), join(parentSrc, "cli.ts"));
+	writeFileSync(join(parentSrc, "cli.ts"), decode(shownCli.stdout));
 	writeFileSync(join(parentSrc, "commands.ts"), decode(shown.stdout));
 	const loaded = await import(join(parentSrc, "commands.ts")) as { COMMANDS: readonly Command[] };
 	return { entry: join(parentSrc, "cli.ts"), commands: loaded.COMMANDS };
@@ -159,8 +166,14 @@ test("control extract-commands", async () => {
 		const candidatePlanning = COMMANDS.find(command => command.name === "planning");
 		expect(parentPlanning).toBeDefined();
 		expect(candidatePlanning).toBe(PLANNING_COMMAND);
-		expect(descriptorDrift(parentPlanning!, candidatePlanning!)).toEqual([]);
-		expect(descriptorOf(candidatePlanning!)).toEqual(descriptorOf(parentPlanning!));
+		// PLANGATERELEASE1 adds the read-only gate subcommand; every parent option stays exact.
+		expect(descriptorDrift(parentPlanning!, candidatePlanning!)).toEqual(["planning usage changed", "planning gate added"]);
+		expect(candidatePlanning!.subcommands?.some(subcommand => subcommand.name === "gate")).toBe(true);
+		const comparable: Command = {
+			...candidatePlanning!, description: parentPlanning!.description, usage: parentPlanning!.usage,
+			subcommands: candidatePlanning!.subcommands?.filter(subcommand => subcommand.name !== "gate"),
+		};
+		expect(descriptorOf(comparable)).toEqual(descriptorOf(parentPlanning!));
 
 		const fixture = join(owned.path, "fixture");
 		mkdirSync(fixture, { recursive: true });

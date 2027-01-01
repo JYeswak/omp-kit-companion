@@ -118,6 +118,7 @@ test("plant extract-cli", async () => {
 	const expected = [
 		"planning process",
 		"planning score",
+		"planning gate",
 		"planning skills",
 		"planning convert",
 		"planning prompt",

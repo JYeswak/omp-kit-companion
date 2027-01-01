@@ -867,6 +867,7 @@
     "tests/cli/planning-coverage-matrix.test.ts": 11,
     "tests/cli/planning-depends-empty.test.ts": 1,
     "tests/cli/planning-end-state.test.ts": 6,
+    "tests/cli/planning-gate.test.ts": 995,
     "tests/cli/planning-kickoff.test.ts": 374,
     "tests/cli/planning-labs.test.ts": 713,
     "tests/cli/planning-must-enforcer.test.ts": 793,

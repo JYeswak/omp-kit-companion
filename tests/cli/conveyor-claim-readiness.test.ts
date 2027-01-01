@@ -1,6 +1,6 @@
 /** CONVEYOR claim-readiness: native claim uses the shared read-only evaluatePlanGate contract. */
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { lineCount, moduleSizeFinding } from "../../scripts/module-size-check.ts";
 import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -141,9 +141,15 @@ function envFor(f: Fixture, extra: Record<string, string> = {}): Record<string, 
 	};
 }
 
-function update(f: Fixture, argv: string[]): { rc: number; err: string } {
-	const result = runFixture(["python3", script, "update", BEAD, ...argv], { cwd: f.repo, env: envFor(f) });
+function updateWith(scriptPath: string, f: Fixture, argv: string[]): { rc: number; err: string } {
+	const result = runFixture(["python3", scriptPath, "update", BEAD, ...argv], {
+		cwd: f.repo, env: envFor(f, { PYTHONPATH: join(root, "scripts") }),
+	});
 	return { rc: result.rc ?? -1, err: decode(result.stderr) };
+}
+
+function update(f: Fixture, argv: string[]): { rc: number; err: string } {
+	return updateWith(script, f, argv);
 }
 
 function gateOf(f: Fixture) {
@@ -241,6 +247,35 @@ test("conveyor claim_readiness P_CLAIM_INTAKE", () => {
 	expect(JSON.parse(recorded)[0]).toMatchObject({ status: "open", assignee: null });
 	// Triage status changes are not build claims.
 	expect(update(missing, ["--status", "blocked"]).rc).toBe(0);
+}, fixtureDeadlineS(60) * 1000);
+
+test("conveyor claim_readiness unpacked release", () => {
+	const releaseRoot = join(ownedTmp("claim-readiness-release").path, "release");
+	mkdirSync(join(releaseRoot, "scripts"), { recursive: true });
+	mkdirSync(join(releaseRoot, "bin"), { recursive: true });
+	// Copy the script under test (plant-parent switches this to the parent revision).
+	const releaseScript = join(releaseRoot, "scripts", "br-update-lint.py");
+	copyFileSync(script, releaseScript);
+	const launcher = `#!${process.execPath}\nimport { runCli } from ${JSON.stringify(join(root, "src", "cli.ts"))};\nprocess.exitCode = await runCli(process.argv.slice(2));\n`;
+	writeFileSync(join(releaseRoot, "bin", "omp-kit"), launcher, { mode: 0o755 });
+	expect(existsSync(join(releaseRoot, "src", "plan-gate.ts"))).toBe(false);
+	expect(existsSync(join(releaseRoot, "src", "planning-score.ts"))).toBe(false);
+
+	const valid = makeFixture();
+	expect(gateOf(valid).ok).toBe(true);
+	const admitted = updateWith(releaseScript, valid, ["--claim"]);
+	expect(admitted.rc, admitted.err).toBe(0);
+	expect(admitted.err).not.toContain("REFUSED_PLAN_GATE");
+	expect(untouched(valid)).toBe(true);
+
+	const missing = makeFixture({ withVerdict: false });
+	expect(gateOf(missing).reasons).toContain("VERDICT_MISSING");
+	const refused = updateWith(releaseScript, missing, ["--claim"]);
+	expect(refused.rc, refused.err).toBe(4);
+	expect(refused.err).toContain("REFUSED_PLAN_GATE");
+	expect(refused.err).toContain("VERDICT_MISSING");
+	expect(refused.err).not.toContain("PLAN_GATE_UNVERIFIED");
+	expect(untouched(missing)).toBe(true);
 }, fixtureDeadlineS(60) * 1000);
 
 test("module ceiling claim_readiness", () => {

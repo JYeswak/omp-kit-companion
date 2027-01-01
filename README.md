@@ -494,7 +494,7 @@ the kit does not block those or other programs that launch browsers directly.
 | `omp-kit skills` | `skills find Q... [--bm25] [--sections] \| skills index \| skills manual [--profile NAME] \| skills canary-report` | Find skills or exact sections, build their corpus, apply or undo a smaller catalog, report canaries; mark stale fallback. | `omp-kit skills find isolated checkout --sections --json` |
 | `omp-kit lsp` | `lsp setup --plan [--project PATH] [--file PATH]` | Readiness only; full needs source-backed OMP | `omp-kit lsp setup --plan --json` |
 | `omp-kit memory` | `memory audit --store-root PATH --yes` | Consented audit of a Mnemopi store | `omp-kit memory audit --store-root /private/isolated/mnemopi --yes --json` |
-| `omp-kit planning` | `planning score\|skills\|convert\|adopt\|round\|kickoff\|prompt\|reviews` | Planning diagnostics and skills. | `omp-kit planning score --fleet --json` |
+| `omp-kit planning` | `planning score\|skills\|gate\|convert\|adopt\|round\|kickoff\|prompt\|reviews` | Planning diagnostics and skills. | `omp-kit planning score --fleet --json` |
 | `omp-kit mission` | `mission validate\|anchor [--project PATH]` | Check `.omp/mission.toml`; `anchor` compares live Mission with the record | `omp-kit mission anchor --json` |
 | `omp-kit preflight` | `preflight commit\|claim\|in-review\|close [BEAD]` | Every finding an act faces, with fix, at once; changes nothing | `omp-kit preflight close x` |
 | `omp-kit prior-art` | `prior-art search\|blind BEAD` | Receipt; blind second search | `omp-kit prior-art search x` |
@@ -581,12 +581,13 @@ A load failure traced to a declared dependency outside the export reports
 | `infra promote` | Certify a checked candidate into the pin file (`--human --apply --yes`) | `omp-kit infra promote --tool bun --candidate X.Y.Z --binary /abs/bun --human --apply --yes` |
 | `infra undo` | Restore the pin file from a promote backup | `omp-kit infra undo --receipt PATH --apply --yes` |
 | `scratch new` / `plan` / `release DIR` / `apply` | Reap a finished session's scratch while its parent seat runs; it leaves the seat cap only when nothing keeps it. Legacy: `--legacy-owner --reason TEXT --yes`. | `omp-kit scratch release DIR --bin throwaway --now --json` |
-| `examples memory-off` / `mnemopi-manual` / `model-roles` / `mcp` / `omp-watch` / `skill-set` | Versioned, unverified recipes for manual use; `omp-watch` renders the service file without installing it | `omp-kit examples omp-watch --json` |
+| `examples memory-off` / `mnemopi-manual` / `model-roles` / `mcp` / `omp-watch` / `skill-set` | Versioned, unverified recipes; `omp-watch` renders the service file without installing it | `omp-kit examples omp-watch --json` |
+| `planning gate` | Read-only plan gate; reports configured/ok/reasons/detail; writes nothing. | `omp-kit planning gate --repo PATH --json` |
 | `planning convert` | Rehearse, write, or admit bead plans; refuses unresolved unknowns and `BLOCKS_PLAN` rows. | `omp-kit planning convert --admit --plan PLAN.md --mission M --tracker-root DIR --json` |
-| `planning prompt` | Print one pinned prompt (blend, refine, polish) after its sha256 check; `--out FILE` never overwrites. | `omp-kit planning prompt refine --plan PLAN.md --json` |
-| `planning kickoff check` | Check a kickoff document (template: `skills/jeff-planning-enhanced/references/KICKOFF_template.md`) has content under What it is, Who uses it, End state and Constraints. Presence only; exits 1 on gaps. | `omp-kit planning kickoff check --file KICKOFF.md --json` |
-| `planning reviews` | Check findings have evidenced dispositions, criticals are verified elsewhere, and the reviews table matches; `--table` prints it; `--seal-rounds DIR` checks the seal. | `omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json` |
-| `planning round` | Fresh round; `--planted-menu PATH` seals that menu in the round row first. | `omp-kit planning round --plan P --mission M --reviewer-model R --out D` |
+| `planning prompt` | Print one pinned prompt after its sha256 check; `--out FILE` never overwrites. | `omp-kit planning prompt refine --plan PLAN.md --json` |
+| `planning kickoff check` | Check a kickoff document has What it is, Who uses it, End state and Constraints; presence only, exits 1 on gaps. | `omp-kit planning kickoff check --file KICKOFF.md --json` |
+| `planning reviews` | Check findings have evidenced dispositions, criticals are verified elsewhere, and the table matches; `--table` prints it; `--seal-rounds DIR` checks the seal. | `omp-kit planning reviews --plan PLAN.md --findings FINDINGS.jsonl --dispositions DISPOSITIONS.jsonl --json` |
+| `planning round` | Fresh round; `--planted-menu PATH` seals that menu in the row. | `omp-kit planning round --plan P --mission M --reviewer-model R --out D` |
 | `review reduce` | Minimize a public-synthetic false fire without weakening its benign context | `omp-kit review reduce --rules /abs/rules --fixture /abs/fixture.json --json` |
 
 ### Doctor scopes

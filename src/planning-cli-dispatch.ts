@@ -1,4 +1,5 @@
 import type { CliResult, CommandHandler, ParsedCommand } from "./cli.ts";
+import { runPlanningGate } from "./planning-gate.ts";
 import { runPlanningScore } from "./planning-score.ts";
 import { planningSkillsCommand } from "./planning-skills-cli.ts";
 import { runPlanningProcessCompareCli } from "./planning-version.ts";
@@ -29,6 +30,22 @@ export function registerPlanningCommandHandlers(register: (path: string, handler
 	}
 	register("planning process", (request) => runPlanningProcessCompareCli(request.flags, kitRoot(), request.argument));
 	register("planning score", planningScoreCommand);
+	function planningGateCommand(request: ParsedCommand): CliResult {
+		const textFlag = (name: string): string | undefined | CliResult => {
+			const value = request.flags.get(name);
+			if (value === undefined) return undefined;
+			if (typeof value !== "string" || !value.trim())
+				return refusal("INVALID_FLAG", `${name} requires a non-empty value`, "Use omp-kit planning gate --repo PATH [--bead ID] [--external-ref REF] [--seat NAME] --json.");
+			return value;
+		};
+		const repo = textFlag("--repo"), bead = textFlag("--bead"), externalRef = textFlag("--external-ref"), seat = textFlag("--seat");
+		for (const value of [repo, bead, externalRef, seat]) if (typeof value === "object") return value;
+		return runPlanningGate({ kitRoot: kitRoot(), repo: typeof repo === "string" ? repo : process.cwd(),
+			...(typeof bead === "string" ? { beadId: bead } : {}),
+			...(typeof externalRef === "string" ? { externalRef } : {}),
+			seat: typeof seat === "string" ? seat : process.env.AGENT_NAME ?? "" });
+	}
+	register("planning gate", planningGateCommand);
 	register("planning skills", planningSkillsCommand);
 	function planningConvertCommand(request: ParsedCommand): CliResult {
 		const planFlag = request.flags.get("--plan");

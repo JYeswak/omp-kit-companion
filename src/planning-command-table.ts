@@ -23,6 +23,9 @@ const planningScoreData: DataSchema = { type: "object", required: ["kind", "stat
 		plan_revision: { type: "string" }, graph_revision: { type: "string" }, scorer_id: { type: "string" }, process_version: { type: "string" },
 	} },
 } };
+const planningGateData: DataSchema = { type: "object", required: ["configured", "ok", "reasons", "detail"], properties: {
+	configured: { type: "boolean" }, ok: { type: "boolean" }, reasons: { type: "array", items: { type: "string" } }, detail: { type: "string" },
+} };
 const planningProcessCompareData: DataSchema = { type: "object", required: ["kind", "decision"], properties: { kind: { enum: ["planning-process-compare"] }, purpose: { enum: ["diagnostics-only"] }, decision: { enum: ["KEEP_CANDIDATE", "KEEP_CURRENT", "REFUSED", "UNAVAILABLE"] }, current: { type: ["object", "string"] }, candidate: { type: ["object", "string"] }, text: { type: "string" } } };
 const planningKickoffData: DataSchema = { type: "object", required: ["kind", "overall", "file", "sections", "text"], properties: {
 	kind: { enum: ["planning-kickoff"] }, overall: { enum: ["PASS", "FAIL"] }, file: { type: "string" }, text: { type: "string" },
@@ -100,12 +103,18 @@ const planningConvertData: DataSchema = { type: "object", required: ["kind", "ov
 	text: { type: "string" },
 } };
 
-export const PLANNING_COMMAND: Command = { name: "planning", description: "Report planning diagnostics, match plan sections to skills, compare process versions, convert plans, adopt a converted plan, run one fresh review round, check a kickoff document, print the pinned planning prompts, or check plan reviews", usage: "planning score|skills|process|convert|adopt|round|kickoff|prompt|reviews|review", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
+export const PLANNING_COMMAND: Command = { name: "planning", description: "Report planning diagnostics, match plan sections to skills, compare process versions, convert plans, adopt a converted plan, run one fresh review round, check a kickoff document, evaluate the read-only plan gate, print the pinned planning prompts, or check plan reviews", usage: "planning score|skills|process|convert|adopt|round|kickoff|gate|prompt|reviews|review", flags: [], example: "omp-kit planning convert --plan PLAN.md --mission core8 --dry-run --db var/agent-tmp/plan-run", subcommands: [
 		{ name: "score", description: "Report diagnostic planning metrics; --record saves the bound verdict the conveyor plan gate reads and never grants launch admission by itself", usage: "planning score [--repo PATH] [--fleet] [--record] [--json]", flags: [
 			{ name: "--repo", value: "PATH", description: "Score one repository; defaults to the current directory" },
 			{ name: "--fleet", description: "Score the repositories declared in the kit planning-score tuning file" },
 			{ name: "--record", description: "With --repo: write .omp/plan-verdict.json binding the verdict to the plan and tracker graph revisions; refused with --fleet" },
 		], example: "omp-kit planning score --fleet --json", runnable: false, dataSchema: planningScoreData },
+		{ name: "gate", description: "Evaluate the read-only plan gate for a configured repository; reports configured, ok, reasons and detail without recording or admitting anything", usage: "planning gate [--repo PATH] [--bead ID] [--external-ref REF] [--seat NAME] [--json]", flags: [
+			{ name: "--repo", value: "PATH", description: "Repository holding .omp/plan.toml; defaults to the current directory" },
+			{ name: "--bead", value: "ID", description: "Native bead ID the review must bind to" },
+			{ name: "--external-ref", value: "REF", description: "Bead external_ref (<mission>:<slug>) selecting the plan slice" },
+			{ name: "--seat", value: "NAME", description: "Admitting seat; defaults to AGENT_NAME or empty" },
+		], example: "omp-kit planning gate --repo PATH --bead ID --external-ref M:SLUG --seat NAME --json", runnable: false, dataSchema: planningGateData },
 		{ name: "process", description: "Compare planning-process versions on the fixed battery; keep the current version on regression", usage: "planning process compare --current vN --candidate vN+1 [--battery DIR] [--json]", argument: "compare", flags: [{ name: "--current", value: "vN", description: "Current planning-process version" }, { name: "--candidate", value: "vN+1", description: "Candidate planning-process version" }, { name: "--battery", value: "DIR", description: "Battery results directory; default docs/evidence/planversion1" }], example: "omp-kit planning process compare --current v1 --candidate v2 --json", runnable: false, dataSchema: planningProcessCompareData },
 		{ name: "convert", description: "Convert a fenced Markdown plan or assess its landed native graph", usage: "planning convert --plan PATH --mission M (--dry-run --db DIR | --apply --tracker-root DIR --actor ACTOR [--yes] [--amend-acceptance] | --admit --tracker-root DIR) [--json]", flags: [
 			{ name: "--admit", description: "Read-only native graph and revision binding; optional --actor refuses a reviewer equal to the admitting actor or recorded author; does not execute acceptance or grant authority" },
