@@ -1,0 +1,3 @@
+### Fixed
+
+- The pre-push, full-suite and commit gate exports are now built from the commit with root `var/` excluded plus only the gate's own `var/agent-tmp` scratch: a checkout's gitignored `var/` (bytecode caches, verdict caches, fixtures) can no longer travel into the export. A supplied or built export is validated before writes or workers against the producer's exact `var/agent-tmp` directory plus `.export-stamp` shape; copied checkout or prior-suite pycache, marked copies, and copied nonempty agent-tmp scratch are refused. Full-suite TMPDIR and KITLIB_TMP_ROOT move outside the validated archive, and suite bytecode caches live in per-suite owned scratch, so runtime scratch never looks like input residue.

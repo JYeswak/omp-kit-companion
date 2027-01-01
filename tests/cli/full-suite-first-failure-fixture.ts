@@ -41,7 +41,7 @@ export async function localFailureBeforeDrain(): Promise<void> {
 	const archive = join(tmp.path, "archive");
 	const cache = join(tmp.path, "cache");
 	const output = join(tmp.path, "judge.out");
-	const latch = join(archive, "var", "agent-tmp");
+	const latch = join(archive, "firstfail-latch");
 	const ready = join(latch, "firstfail-sibling-ready");
 	const resume = join(latch, "firstfail-sibling-release");
 	let releaseFd: number | undefined;
@@ -211,8 +211,8 @@ async function workerFixture(mode: "control" | "delay" | "unbound" | "healthy", 
 	const archive = join(tmp.path, "archive");
 	const cache = join(tmp.path, "cache");
 	const output = join(tmp.path, "judge.out");
-	const ready = join(archive, "var/agent-tmp/ready");
-	const resume = join(archive, "var/agent-tmp/resume");
+	const ready = join(archive, "firstfail-latch/ready");
+	const resume = join(archive, "firstfail-latch/resume");
 	const fetched = join(tmp.path, "fetch-entered");
 	const path = "tests/cli/firstfail-worker.test.ts";
 	const name = "named worker failure";
@@ -235,7 +235,7 @@ async function workerFixture(mode: "control" | "delay" | "unbound" | "healthy", 
 			writeFileSync(join(judgeRoot, "scripts", "full-suite-remote.py"), changed);
 			script = join(judgeRoot, "scripts", "full-suite-verdict.sh");
 		}
-		for (const dir of [join(repo, "tests/cli"), join(repo, "scripts"), join(worker, "work"), join(archive, "var/agent-tmp"), cache]) {
+		for (const dir of [join(repo, "tests/cli"), join(repo, "scripts"), join(worker, "work"), join(archive, "firstfail-latch"), cache]) {
 			mkdirSync(dir, { recursive: true });
 		}
 		writeFileSync(join(repo, "scripts/kitlib-tmp.sh"), readFileSync(join(root, "scripts/kitlib-tmp.sh")));
