@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { diffOvnfsCheckout, isValidCheckoutName, listOvnfsCheckouts, pathMatchesLanded } from "./ovnfs-checkouts.ts";
 import { preserveCheckout } from "./checkout-preservation.ts";
-import { checkoutArchiveRoot } from "./checkout-reap.ts";
+import { checkoutArchiveRoot, managedNativePresence } from "./checkout-reap.ts";
+export { managedNativePresence };
 import { privateTipsRelativeToSource } from "./checkout-private-tips.ts";
 import type { PrivateTip } from "./checkout-private-tips.ts";
 import { runSync } from "./kitlib/run.ts";
@@ -151,13 +152,21 @@ export function captureCustody(input: {
 	return { known: true, clean, diff_paths: [...diffPaths].sort(), untracked: files.untracked, ignored: files.ignored, staged: files.staged, unlanded: [...new Set(unlanded)], head, base: tip, reachable, unknown_reason: null };
 }
 
+export function managedRemovalMatches(row: { name: string; id?: string | null; touched?: string | null }, name: string, fence: { instance: string; touched: string | null }): boolean {
+	if (!isValidCheckoutName(name) || typeof fence.instance !== "string" || fence.instance === ""
+		|| typeof fence.touched !== "string" || fence.touched === "") return false;
+	return row.name === name && row.id === fence.instance && row.touched === fence.touched;
+}
+
 export function removeManagedCheckout(cwd: string, name: string, fence: { instance: string; touched: string | null }): boolean {
-	if (!isValidCheckoutName(name) || typeof fence.instance !== "string" || fence.instance === "") return false;
+	if (!isValidCheckoutName(name) || typeof fence.instance !== "string" || fence.instance === ""
+		|| typeof fence.touched !== "string" || fence.touched === "") return false;
 	const listed = listOvnfsCheckouts(cwd);
 	if ("unavailable" in listed) return false;
 	const row = listed.rows.find((candidate) => candidate.name === name);
-	if (row === undefined || (row.touched ?? null) !== fence.touched) return false;
-	const run = runSync(["ovnfs", "rm", name, "--if-id", fence.instance], { cwd, deadline_s: OVNFS_DEADLINE_S, max_output_bytes: 256 * 1024 });
+	if (row === undefined || !managedRemovalMatches(row, name, fence)) return false;
+	const args = ["ovnfs", "rm", name, "--if-id", fence.instance, "--if-touched", fence.touched];
+	const run = runSync(args, { cwd, deadline_s: OVNFS_DEADLINE_S, max_output_bytes: 256 * 1024 });
 	return run.rc === 0 && !run.timed_out && !run.killed && !run.truncated;
 }
 
@@ -195,10 +204,7 @@ export function productionSettleDeps(input: { cwd: string; home: string; xdgStat
 			return { ok: archived.verified, archive_dir: archived.archiveDir, reason: archived.reason };
 		},
 		remove: (name, fence) => removeManagedCheckout(cwd, name, fence),
-		exists: (name) => {
-			const listed = listOvnfsCheckouts(cwd);
-			return !("unavailable" in listed) && listed.rows.some((candidate) => candidate.name === name);
-		},
+		exists: (name, instance) => managedNativePresence(listOvnfsCheckouts(cwd), name, instance),
 		ownerVerdict: (stamp, now) => ownerVerdictOf(stamp, now),
 	};
 }

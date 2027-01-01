@@ -5,6 +5,7 @@ import { createConnection } from "node:net";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runSync } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
+import { fenceCustodyRemoval, removeNativeCheckout } from "./custody-native-proof.ts";
 
 /**
  * LANDREAPDEFAULT1 (ompkit-1ra0d.201): after a successful land publication,
@@ -29,6 +30,8 @@ export type OvnfsCheckoutRow = {
   touched: string | null;
   /** The creating omp session id from `ovnfs ls --json`; null when ovnfs recorded none. */
   session: string | null;
+  /** The native checkout instance id from `ovnfs ls --json`; null when ovnfs recorded none. */
+  id?: string | null;
 };
 
 export type OvnfsKept = { name: string; unappliedPaths: string[] };
@@ -40,13 +43,12 @@ export type ReapResult = {
   ovnfs: OvnfsPresence;
   checkoutScan: CheckoutScanStatus;
   checkoutsRemoved: string[];
-  checkoutsKept: OvnfsKept[];
-  checkoutsMatching: string[];
-  checkout_text: string;
+  checkoutsKept: OvnfsKept[]; checkoutsUnverified: OvnfsKept[];
+  checkoutsMatching: string[]; checkout_text: string;
   elapsed_s: number;
 };
 
-export type OvnfsListOk = { rows: OvnfsCheckoutRow[] };
+export type OvnfsListOk = { rows: OvnfsCheckoutRow[]; malformed?: string[] };
 export type OvnfsListUnavailable = { unavailable: string; elapsed_ms?: number; detail?: string };
 export type OvnfsDiffChange = { path: string; status: string };
 export type OvnfsDiffOk = { changes: OvnfsDiffChange[] };
@@ -55,7 +57,6 @@ export type BlobIdentity = { present: boolean; oid: string | null; mode: string 
 
 const LS_DEADLINE_S = 3;
 const DIFF_DEADLINE_S = 2;
-const RM_DEADLINE_S = 5;
 const GIT_DEADLINE_S = 3;
 const MAX_OUTPUT_BYTES = 1 << 20;
 // Wire generation emitted by ovnfs v0.7.0 in Status and admin Welcome, not its build version.
@@ -182,7 +183,7 @@ function touchedMs(row: OvnfsCheckoutRow): number {
   return Date.parse(row.touched);
 }
 
-type LsParse = { rows: OvnfsCheckoutRow[] } | { error: string };
+type LsParse = { rows: OvnfsCheckoutRow[]; malformed?: string[] } | { error: string };
 
 function readLsList(parsed: unknown): unknown {
   if (parsed !== null && typeof parsed === "object" && "checkouts" in parsed) {
@@ -195,7 +196,7 @@ function readLsList(parsed: unknown): unknown {
 function toCheckoutRow(entry: unknown): OvnfsCheckoutRow | null {
   if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
   if (!("name" in entry) || !("path" in entry) || !("source" in entry) || !("dirty" in entry)) return null;
-  const record = entry as { name: unknown; path: unknown; source: unknown; dirty: unknown; created?: unknown; touched?: unknown; session?: unknown };
+  const record = entry as { name: unknown; path: unknown; source: unknown; dirty: unknown; created?: unknown; touched?: unknown; session?: unknown; id?: unknown };
   if (typeof record.name !== "string" || typeof record.path !== "string" || typeof record.source !== "string") return null;
   if (!isValidCheckoutName(record.name)) return null;
   if (typeof record.dirty !== "boolean") return null;
@@ -207,6 +208,7 @@ function toCheckoutRow(entry: unknown): OvnfsCheckoutRow | null {
     created: typeof record.created === "string" ? record.created : null,
     touched: typeof record.touched === "string" ? record.touched : null,
     session: typeof record.session === "string" && record.session !== "" ? record.session : null,
+    id: typeof record.id === "string" && record.id !== "" ? record.id : null,
   };
 }
 
@@ -221,24 +223,24 @@ function parseLsJson(stdout: string): LsParse {
 function parseLsReply(parsed: unknown): LsParse {
   const list = readLsList(parsed);
   if (!Array.isArray(list)) return { error: "unparseable" };
-  const rows: OvnfsCheckoutRow[] = [];
+  const rows: OvnfsCheckoutRow[] = [], malformed: string[] = [];
   for (const entry of list) {
     const row = toCheckoutRow(entry);
-    if (row !== null) rows.push(row);
+    if (row !== null) { rows.push(row); continue; }
+    malformed.push(entry !== null && typeof entry === "object" && !Array.isArray(entry) && typeof (entry as { name?: unknown }).name === "string" ? (entry as { name: string }).name : "(unnamed)");
   }
-  return { rows };
+  return malformed.length > 0 ? { rows, malformed } : { rows };
 }
-
 function isAbsentError(message: string): boolean {
   return message.includes("ENOENT") || message.includes("not found") || message.includes("No such file");
 }
 
-export function listOvnfsCheckouts(cwd: string, extraArgs: readonly string[] = []): OvnfsListOk | OvnfsListUnavailable {
+export function listOvnfsCheckouts(cwd: string, extraArgs: readonly string[] = [], transport?: { executable: string; env: Record<string, string> }): OvnfsListOk | OvnfsListUnavailable {
   const started = Date.now();
   const elapsed = () => Math.max(0, Date.now() - started);
   let run: RunResult;
   try {
-    run = runSync(["ovnfs", "ls", ...extraArgs, "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES, env: { ...process.env } });
+    run = runSync([transport?.executable ?? "ovnfs", "ls", ...extraArgs, "--json"], { cwd, deadline_s: LS_DEADLINE_S, max_output_bytes: MAX_OUTPUT_BYTES, env: transport?.env ?? { ...process.env } });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (isAbsentError(message)) return { unavailable: "absent", elapsed_ms: elapsed(), detail: "ovnfs not found" };
@@ -258,7 +260,7 @@ export function listOvnfsCheckouts(cwd: string, extraArgs: readonly string[] = [
   }
   const parsed = parseLsJson(new TextDecoder().decode(run.stdout));
   if ("error" in parsed) return { unavailable: "unavailable", elapsed_ms: elapsed(), detail: "unparseable list" };
-  return { rows: parsed.rows };
+  return parsed.malformed === undefined ? { rows: parsed.rows } : { rows: parsed.rows, malformed: parsed.malformed };
 }
 
 /** The public ovnfs admin protocol is the nonstarting list route. Neither ls
@@ -486,16 +488,6 @@ function gitCheckIgnored(repo: string, path: string): boolean | null {
   return null;
 }
 
-function removeCheckout(cwd: string, name: string): boolean {
-  if (!isValidCheckoutName(name)) return false;
-  try {
-    const run = runSync(["ovnfs", "rm", name], { cwd, deadline_s: RM_DEADLINE_S, max_output_bytes: 256 * 1024 });
-    return !run.timed_out && !run.killed && !run.truncated && run.rc === 0;
-  } catch {
-    return false;
-  }
-}
-
 function sameDiff(a: OvnfsDiffChange[], b: OvnfsDiffChange[]): boolean {
   if (a.length !== b.length) return false;
   const key = (entry: OvnfsDiffChange): string => `${entry.status}\0${entry.path}`;
@@ -564,9 +556,8 @@ function findPatchCheckout(rows: OvnfsCheckoutRow[], repo: string, patchFile: st
 
 type RowReap = {
   removed: string[];
-  kept: OvnfsKept[];
-  matching: string[];
-  /** The row's diff overlaps at least one landed path (or the rm itself was attempted). */
+  kept: OvnfsKept[]; unverified: OvnfsKept[];
+  matching: string[]; /** The row's diff overlaps at least one landed path (or the rm itself was attempted). */
   overlaps: boolean;
   scan: CheckoutScanStatus;
   /** Single-checkout sentence; empty when the row is unrelated to this land. */
@@ -593,10 +584,10 @@ function judgeAndRemoveRow(args: {
   isNamed: boolean;
 }): RowReap {
   const { repo, row, landedSet, landedRev, started, budgetMs, isNamed } = args;
-  const clean = (note: string): RowReap => ({ removed: [], kept: [], matching: [], overlaps: false, scan: "OK", note });
+  const clean = (note: string): RowReap => ({ removed: [], kept: [], unverified: [], matching: [], overlaps: false, scan: "OK", note });
   const keep = (unappliedPaths: string[], note: string, opts?: { matching?: string[]; overlaps?: boolean; scan?: CheckoutScanStatus }): RowReap => ({
     removed: [],
-    kept: [{ name: row.name, unappliedPaths }],
+    kept: [{ name: row.name, unappliedPaths }], unverified: [],
     matching: opts?.matching ?? [],
     overlaps: opts?.overlaps ?? false,
     scan: opts?.scan ?? "OK",
@@ -656,17 +647,24 @@ function judgeAndRemoveRow(args: {
   if (performance.now() - started > budgetMs) {
     return keep(["<rm-timeout>"], `Kept ${row.name}: sweep budget expired before rm.`, { overlaps: true, scan: "TIMED_OUT" });
   }
-  if (removeCheckout(repo, row.name)) {
-    return {
-      removed: [row.name],
-      kept: [],
-      matching: [row.name],
-      overlaps: true,
-      scan: "OK",
-      note: `Removed ovnfs checkout ${row.name}.`,
-    };
+  const fenced = fenceCustodyRemoval({
+    repo, name: row.name, checkoutRoot: row.path, listedInstance: row.id ?? null, touched: row.touched,
+    landedRev, changes: first.changes,
+    readNativeIdentity: (name) => { const listed = listOvnfsCheckouts(repo); if ("unavailable" in listed || (listed.malformed?.length ?? 0) > 0) return null; const fresh = listed.rows.find((candidate) => candidate.name === name); return { instance: fresh?.id ?? null, writeGeneration: fresh?.touched ?? null }; },
+    remove: (fence) => removeNativeCheckout(repo, row.name, fence),
+    readbackInstance: (name, instance) => { const listed = listOvnfsCheckouts(repo); return "unavailable" in listed || (listed.malformed?.length ?? 0) > 0 ? "unknown" : listed.rows.some((candidate) => candidate.name === name && candidate.id === instance) ? "present" : "absent"; },
+  });
+  if (fenced.ok) {
+    return { removed: [row.name], kept: [], unverified: [], matching: [row.name], overlaps: true, scan: "OK", note: `Removed ovnfs checkout ${row.name}.` };
   }
-  return keep(["<rm-failed>"], `Kept ${row.name}: rm failed. Land stays PUSHED; remove it with \`ovnfs rm ${row.name}\`.`, { matching: [row.name], overlaps: true });
+  if (fenced.stage === "readback" && fenced.mutationApplied) {
+    return { removed: [], kept: [], unverified: [{ name: row.name, unappliedPaths: ["<removal-unverified>"] }], matching: [row.name], overlaps: true, scan: "OK", note: `Removal of ${row.name} was attempted and the native rm succeeded, but custody readback is unverified (${fenced.message}); verify the checkout and canonical ref before retrying.` };
+  }
+  const tag = fenced.code === "CUSTODY_NATIVE_INSTANCE_MISMATCH" ? "<native-instance-mismatch>"
+    : fenced.code === "CUSTODY_GENERATION_UNPROVEN" || fenced.code === "CUSTODY_WRITE_GENERATION_MISMATCH" ? "<generation-unverified>"
+    : fenced.code === "CUSTODY_BYTES_INCOMPLETE" || fenced.code === "CUSTODY_BYTES_MISMATCH" ? "<custody-bytes-unproven>"
+    : fenced.code === "CUSTODY_RETAINED_REF_UNRESOLVED" ? "<canonical-ref-unresolved>" : "<rm-failed>";
+  return keep([tag], `Kept ${row.name}: ${fenced.message}.`, { matching: [row.name], overlaps: true });
 }
 
 /**
@@ -694,7 +692,7 @@ export function reapLandedCheckouts(input: {
       ovnfs: "present",
       checkoutScan: "SKIPPED",
       checkoutsRemoved: [],
-      checkoutsKept: [],
+      checkoutsKept: [], checkoutsUnverified: [],
       checkoutsMatching: [],
       checkout_text: "Checkout retention skipped (--keep-checkout); without it land removes every matching checkout whose whole diff was published, `ovnfs rm <name>` is for abandoned ones.",
     });
@@ -704,7 +702,7 @@ export function reapLandedCheckouts(input: {
       ovnfs: "present",
       checkoutScan: "OK",
       checkoutsRemoved: [],
-      checkoutsKept: [],
+      checkoutsKept: [], checkoutsUnverified: [],
       checkoutsMatching: [],
       checkout_text: "No landed paths to match; no ovnfs checkout removed.",
     });
@@ -716,7 +714,7 @@ export function reapLandedCheckouts(input: {
       ovnfs: absent ? "absent" : "unavailable",
       checkoutScan: "UNAVAILABLE",
       checkoutsRemoved: [],
-      checkoutsKept: [],
+      checkoutsKept: [], checkoutsUnverified: [],
       checkoutsMatching: [],
       checkout_text: absent
         ? "Checkout scan skipped (ovnfs absent); land published, nothing removed."
@@ -737,7 +735,7 @@ export function reapLandedCheckouts(input: {
         ovnfs: "present",
         checkoutScan: "OK",
         checkoutsRemoved: [],
-        checkoutsKept: [{ name: input.namedCheckout, unappliedPaths: ["<invalid-name>"] }],
+        checkoutsKept: [{ name: input.namedCheckout, unappliedPaths: ["<invalid-name>"] }], checkoutsUnverified: [],
         checkoutsMatching: [],
         checkout_text: `Named checkout ${input.namedCheckout} is not a valid ovnfs name; nothing removed. Land removes every matching checkout whose whole diff was published; \`ovnfs rm <name>\` is for abandoned ones.`,
       });
@@ -748,7 +746,7 @@ export function reapLandedCheckouts(input: {
         ovnfs: "present",
         checkoutScan: "OK",
         checkoutsRemoved: [],
-        checkoutsKept: [{ name: input.namedCheckout, unappliedPaths: ["<unknown-checkout>"] }],
+        checkoutsKept: [{ name: input.namedCheckout, unappliedPaths: ["<unknown-checkout>"] }], checkoutsUnverified: [],
         checkoutsMatching: [],
         checkout_text: `Named checkout ${input.namedCheckout} is not this repository's checkout; nothing removed.`,
       });
@@ -766,7 +764,7 @@ export function reapLandedCheckouts(input: {
       ovnfs: "present",
       checkoutScan: verdict.scan,
       checkoutsRemoved: verdict.removed,
-      checkoutsKept: verdict.kept,
+      checkoutsKept: verdict.kept, checkoutsUnverified: verdict.unverified,
       checkoutsMatching: verdict.matching,
       checkout_text: text,
     });
@@ -784,9 +782,8 @@ export function reapLandedCheckouts(input: {
       return (r as number) - (l as number);
     });
   const removed: string[] = [];
-  const kept: OvnfsKept[] = [];
-  const keptNotes: string[] = [];
-  const matching: string[] = [];
+  const kept: OvnfsKept[] = []; const unverified: OvnfsKept[] = [];
+  const keptNotes: string[] = []; const matching: string[] = [];
   let timedOut = false;
   for (const row of candidates) {
     if (performance.now() - started > budgetMs) {
@@ -795,8 +792,8 @@ export function reapLandedCheckouts(input: {
     }
     const verdict = judgeAndRemoveRow({ repo, row, landedSet, landedRev: input.landedRev, started, budgetMs, isNamed: false });
     removed.push(...verdict.removed);
-    kept.push(...verdict.kept);
-    if (verdict.note.length > 0 && verdict.kept.length > 0) keptNotes.push(verdict.note);
+    kept.push(...verdict.kept); unverified.push(...verdict.unverified);
+    if (verdict.note.length > 0 && (verdict.kept.length > 0 || verdict.unverified.length > 0)) keptNotes.push(verdict.note);
     if (verdict.removed.length > 0 || verdict.overlaps) matching.push(row.name);
     if (verdict.scan === "TIMED_OUT") timedOut = true;
   }
@@ -810,7 +807,7 @@ export function reapLandedCheckouts(input: {
     ovnfs: "present",
     checkoutScan: timedOut ? "TIMED_OUT" : "OK",
     checkoutsRemoved: removed,
-    checkoutsKept: kept,
+    checkoutsKept: kept, checkoutsUnverified: unverified,
     checkoutsMatching: matching,
     checkout_text: lines.join(". "),
   });

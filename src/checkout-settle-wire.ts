@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { buildOwnerStamp, checkoutOwnerRoot, writeOwnerStamp } from "./checkout-owners.ts";
-import { captureCustody, freshMainCommit, productionSettleDeps } from "./checkout-settle-broker.ts";
+import { captureCustody, freshMainCommit, managedNativePresence, productionSettleDeps } from "./checkout-settle-broker.ts";
 import {
 	ownerVerdictOf, readOwnerStamp, settleCheckout, settleStampedName,
 	type CheckoutOwnerStamp, type OwnWorkEntry, type SettleCustody, type SettleDeps, type SettleOutcome, type SettleResult,
 } from "./checkout-settle.ts";
 import { incarnationSync, normalizeStart } from "./kitlib/proc.ts";
 import { runSync } from "./kitlib/run.ts";
-import { isValidDiffPath, pathMatchesLanded } from "./ovnfs-checkouts.ts";
+import { isValidDiffPath, listOvnfsCheckouts, pathMatchesLanded } from "./ovnfs-checkouts.ts";
 
 type CheckoutEntry = { name: string; role?: string };
 type PipelineStamp = CheckoutOwnerStamp & { ovnfs_instance?: unknown; run?: unknown; ticket?: unknown; role?: unknown };
@@ -97,10 +97,15 @@ function parseListedRow(stdout: string, name: string): { row: ListRow | null; un
 	try {
 		const parsed = JSON.parse(stdout) as { checkouts?: unknown };
 		if (!Array.isArray(parsed?.checkouts)) return { row: null, unavailable: "unparseable checkout listing" };
-		const matches = parsed.checkouts.filter((entry) => entry !== null && typeof entry === "object" && "name" in entry && entry.name === name);
-		if (matches.length === 0) return { row: null };
-		const match = matches[0];
-		if (matches.length !== 1 || typeof match.path !== "string" || !match.path.startsWith("/") || typeof match.id !== "string" || match.id === "") return { row: null, unavailable: "checkout row is ambiguous or missing path/id" };
+		const entries = parsed.checkouts;
+		if (entries.some((entry) => entry === null || typeof entry !== "object" || Array.isArray(entry)
+			|| typeof (entry as { name?: unknown }).name !== "string" || (entry as { name: string }).name !== name)) {
+			return { row: null, unavailable: "checkout listing is malformed or names a different checkout" };
+		}
+		if (entries.length === 0) return { row: null };
+		if (entries.length !== 1) return { row: null, unavailable: "checkout row is ambiguous or missing path/id" };
+		const match = entries[0] as Record<string, unknown>;
+		if (typeof match.path !== "string" || !match.path.startsWith("/") || typeof match.id !== "string" || match.id === "") return { row: null, unavailable: "checkout row is ambiguous or missing path/id" };
 		return {
 			row: {
 				name, id: match.id, path: match.path,
@@ -119,11 +124,7 @@ function parseListedRow(stdout: string, name: string): { row: ListRow | null; un
 function listCheckoutRow(repo: string, name: string, env: Record<string, string | undefined> | undefined): { row: ListRow | null; unavailable?: string } {
 	const done = runSync([ovnfsBin(env), "ls", name, "--json"], { cwd: repo, env: envText(env), deadline_s: OVNFS_DEADLINE_S, max_output_bytes: MAX_OUTPUT });
 	if (done.timed_out || done.killed || done.truncated) return { row: null, unavailable: "checkout listing timed out" };
-	if (done.rc !== 0) {
-		const stderr = new TextDecoder().decode(done.stderr).trim();
-		if (stderr.includes(`no checkout ${name}`) || stderr.includes("not found")) return { row: null };
-		return { row: null, unavailable: `checkout listing failed (rc ${String(done.rc)})` };
-	}
+	if (done.rc !== 0) return { row: null, unavailable: `checkout listing failed (rc ${String(done.rc)})` };
 	return parseListedRow(new TextDecoder().decode(done.stdout), name);
 }
 
@@ -230,11 +231,12 @@ function pipelineSettleDeps(input: {
 			if (read.unavailable !== undefined) return { unavailable: read.unavailable };
 			if (read.row === null) return { rows: [] };
 			const row = read.row;
-			return { rows: [{ name: row.name, path: row.path, source: row.source ?? resolve(input.repo), dirty: row.dirty ?? false, created: row.created ?? null, touched: row.touched, session: row.session ?? null }] };
+			return { rows: [{ name: row.name, id: row.id, path: row.path, source: row.source ?? resolve(input.repo), dirty: row.dirty ?? false, created: row.created ?? null, touched: row.touched, session: row.session ?? null }] };
 		},
-		exists: () => {
-			const read = readRow(true);
-			return read.unavailable !== undefined || read.row !== null;
+		exists: (name, instance) => {
+			if (instance !== undefined && instance !== null && instance !== input.ovnfsId) return "unknown";
+			const listed = listOvnfsCheckouts(input.repo, [], { executable: ovnfsBin(input.env), env: envText(input.env) });
+			return managedNativePresence(listed, name, instance ?? input.ovnfsId);
 		},
 		captureCustody: (): SettleCustody => {
 			const read = readRow(false);
@@ -268,7 +270,7 @@ function pipelineSettleDeps(input: {
 		},
 		remove: (name, fence) => {
 			const { row } = readRow(true);
-			if (name !== input.stamp.name || !fence.touched || row?.touched !== fence.touched) return false;
+			if (name !== input.stamp.name || !fence.instance || fence.instance !== input.ovnfsId || !fence.touched || row?.id !== fence.instance || row.touched !== fence.touched) return false;
 			const args = [ovnfsBin(input.env), "rm", name, "--if-id", input.ovnfsId, "--if-touched", fence.touched];
 			if (input.snapshot !== undefined) args.push("--sticky-snapshots");
 			const done = runSync(args, { cwd: input.repo, env: envText(input.env), deadline_s: OVNFS_DEADLINE_S, max_output_bytes: MAX_OUTPUT });

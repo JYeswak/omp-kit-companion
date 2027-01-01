@@ -32,6 +32,8 @@ export interface CheckoutListRow {
 	path: string;
 	source: string;
 	dirty: boolean;
+	/** The native checkout instance id from `ovnfs ls --json`; null when ovnfs recorded none. */
+	id?: string | null;
 	created: string | null;
 	touched: string | null;
 	/** The creating omp session id; null or absent when ovnfs recorded none. */
@@ -70,7 +72,7 @@ export function checkoutIdleHours(touched: string | null, now: number): number |
 }
 
 function toListRow(row: OvnfsCheckoutRow): CheckoutListRow {
-	return { name: row.name, path: row.path, source: row.source, dirty: row.dirty, created: row.created, touched: row.touched, session: row.session };
+	return { name: row.name, path: row.path, source: row.source, dirty: row.dirty, id: row.id ?? null, created: row.created, touched: row.touched, session: row.session };
 }
 
 function parseMs(text: string | null | undefined): number | null {
@@ -190,6 +192,7 @@ export interface CheckoutPlanRow extends CheckoutJudgment {
 	path: string;
 	source: string;
 	dirty: boolean;
+	id?: string | null;
 	created: string | null;
 	touched: string | null;
 	session: string | null;
@@ -232,7 +235,7 @@ export function planCheckoutReap(deps: CheckoutPlanDeps = {}): CheckoutPlan {
 		const recent = lastWriteMs !== null && now - lastWriteMs < idleMs;
 		const diffInput = recent ? (diffMemo ?? { available: false }) : getDiff();
 		const judged = judgeCheckoutRow(row, diffInput, now, idleMs, { lastWriteMs, owner: () => ownerState(row) });
-		rows.push({ ...judged, name: row.name, path: row.path, source: row.source, dirty: row.dirty, created: row.created,
+		rows.push({ ...judged, name: row.name, path: row.path, source: row.source, dirty: row.dirty, id: row.id ?? null, created: row.created,
 			touched: row.touched, session: row.session ?? null, diffEmpty: diffInput.available ? (diffInput.empty ?? null) : null, bytes: null });
 	}
 	rows.sort((a, b) => Number(b.eligible) - Number(a.eligible) || (b.idleHours ?? -1) - (a.idleHours ?? -1));
@@ -390,13 +393,40 @@ export interface CheckoutRemoveResult {
 	errno?: string;
 }
 
+export type NativePresence = "present" | "absent" | "unknown";
+
+/**
+ * Presence bound to one native instance: an exact id match is present; a same-name row with
+ * missing/invalid id cannot prove absence and is unknown; no row or a known other id is absent.
+ * An unavailable listing is unknown. Never collapses an unreadable identity into absence.
+ */
+export function managedNativePresence(
+	listed: { rows: ReadonlyArray<{ name: string; id?: string | null }>; malformed?: readonly string[] } | { unavailable: string },
+	name: string,
+	instance?: string | null,
+): NativePresence {
+	if ("unavailable" in listed) return "unknown";
+	if ((listed.malformed?.length ?? 0) > 0) return "unknown";
+	const named = listed.rows.filter((row) => row.name === name);
+	if (named.length === 0) return "absent";
+	const want = typeof instance === "string" && instance.trim() !== "" ? instance : null;
+	if (want !== null && named.some((row) => row.id === want)) return "present";
+	if (want === null) return "unknown";
+	if (named.some((row) => typeof row.id !== "string" || row.id.trim() === "")) return "unknown";
+	return "absent";
+}
+
 export type CheckoutRemove = (name: string, fence?: RemoveFence) => boolean | CheckoutRemoveResult;
+/** Post-rm identity readback; true/present means the same native instance is still there, unknown cannot prove absence. */
+export type CheckoutReadback = (name: string, instance: string) => NativePresence | boolean;
 
 export interface CheckoutApplyDeps extends CheckoutPlanDeps {
 	archiveRoot: string;
 	maxReaps?: number;
 	/** The one deleter. `fence.id` and `fence.touched` are re-checked by `ovnfs rm --if-id --if-touched`. */
 	rm?: CheckoutRemove;
+	/** Fresh native readback after an acknowledged rm; defaults to managedNativePresence(listOvnfsCheckouts(row.source), name, instance). */
+	readback?: CheckoutReadback;
 	/** Test seam: the patch to archive for one row, bypassing `ovnfs diff -p --binary`. Production never passes one. */
 	patchText?: (row: CheckoutPlanRow) => string | null;
 	/** Owned scratch root for the archive verify tree; defaults to the OS temp dir. */
@@ -511,10 +541,20 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 			kept.push({ name: row.name, reason: owner === "live" ? "owner-live" : "owner-unknown" });
 			continue;
 		}
+		const nativeInstance = typeof row.id === "string" && row.id.trim() !== "" ? row.id : null;
+		if (nativeInstance === null) {
+			kept.push({ name: row.name, reason: "native-instance-missing" });
+			continue;
+		}
+		const nativeGeneration = typeof row.touched === "string" && row.touched.trim() !== "" ? row.touched : null;
+		if (nativeGeneration === null) {
+			kept.push({ name: row.name, reason: "native-generation-missing" });
+			continue;
+		}
 		const remove = deps.rm ?? removeCheckoutOutcome;
 		let outcome: CheckoutRemoveResult;
 		try {
-			const result = remove(row.name, { touched: row.touched });
+			const result = remove(row.name, { id: nativeInstance, touched: nativeGeneration });
 			outcome = typeof result === "boolean" ? { ok: result } : result;
 		} catch (error) {
 			const code = rowErrorCode(error);
@@ -522,6 +562,22 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 		}
 		if (!outcome.ok) {
 			kept.push({ name: row.name, reason: "rm-failed", path: outcome.path ?? row.path, errno: outcome.errno ?? "EIO" });
+			continue;
+		}
+		const readback = deps.readback ?? ((name: string, instance: string) => managedNativePresence(listOvnfsCheckouts(row.source), name, instance));
+		let presence: NativePresence;
+		try {
+			const value = readback(row.name, nativeInstance);
+			presence = value === true || value === "present" ? "present" : value === false || value === "absent" ? "absent" : "unknown";
+		} catch {
+			presence = "unknown";
+		}
+		if (presence === "present") {
+			kept.push({ name: row.name, reason: "removal-unverified", path: row.path });
+			continue;
+		}
+		if (presence !== "absent") {
+			kept.push({ name: row.name, reason: "removal-readback-unknown", path: row.path });
 			continue;
 		}
 		reaped.push(row.name);
@@ -574,10 +630,11 @@ export function parseRemoveFailure(output: string): { path?: string; errno: stri
 }
 
 export function removeCheckoutOutcome(name: string, fence?: RemoveFence): CheckoutRemoveResult {
+	const id = typeof fence?.id === "string" && fence.id.trim() !== "" ? fence.id : null;
+	const touched = typeof fence?.touched === "string" && fence.touched.trim() !== "" ? fence.touched : null;
+	if (id === null || touched === null) return { ok: false, errno: "EINVAL" };
 	try {
-		const args = ["ovnfs", "rm", name,
-			...(fence?.id ? ["--if-id", fence.id] : []),
-			...(fence?.touched ? ["--if-touched", fence.touched] : [])];
+		const args = ["ovnfs", "rm", name, "--if-id", id, "--if-touched", touched];
 		const run = runSync(args, { cwd: process.cwd(), deadline_s: 60, max_output_bytes: 1 << 20 });
 		if (run.rc === 0) return { ok: true };
 		const text = `${new TextDecoder().decode(run.stderr)}\n${new TextDecoder().decode(run.stdout)}`;

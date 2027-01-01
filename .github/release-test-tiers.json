@@ -445,6 +445,7 @@
     "tests/cli/credits-derived.test.ts": 7,
     "tests/cli/credits-readme.test.ts": 9,
     "tests/cli/credits.test.ts": 421,
+    "tests/cli/custody-native-proof.test.ts": 358,
     "tests/cli/dcg-secret-listing.test.ts": 1,
     "tests/cli/deadline-auto.test.ts": 28,
     "tests/cli/declared-affected-gate-gitdir.test.ts": 648,
