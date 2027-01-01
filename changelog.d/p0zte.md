@@ -1,0 +1,1 @@
+- Fixed: `scripts/plant-parent.sh` refuses a planted copy that is byte-identical to the working-tree file instead of running a witness that cannot fail for the guarded reason; the refusal names `PLANT_IDENTICAL` and tells the caller which `PLANT_PARENT` commit to pass, while a planted copy that differs still runs and fails as designed. (`ompkit-p0zte`)

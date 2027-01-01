@@ -73,7 +73,13 @@ while :; do
 	esac
 done
 
-ref=${PLANT_PARENT:-HEAD~1}
+explicit_parent=0
+if [ -n "${PLANT_PARENT:-}" ]; then
+	ref=$PLANT_PARENT
+	explicit_parent=1
+else
+	ref=HEAD~1
+fi
 unreadable() {
 	printf 'PLANT_HISTORY_UNREADABLE: %s\n' "$1" >&2
 	exit 3
@@ -185,6 +191,14 @@ if [ "$(git cat-file -t "$psha:./$FILE" 2>/dev/null)" = blob ]; then
 	COPY=$copy
 	git cat-file blob "$psha:./$FILE" >"$COPY" 2>/dev/null ||
 		unreadable "blob of $FILE at $psha could not be read"
+	if cmp -s -- "$COPY" "$FILE" 2>/dev/null; then
+		if [ "$explicit_parent" = 1 ]; then
+			printf 'PLANT_IDENTICAL: %s at %s is byte-identical to the working-tree %s, so the planted copy cannot fail for the guarded reason; pass PLANT_PARENT=<the commit the change replaced> instead of %s\n' "$FILE" "$psha" "$FILE" "$ref" >&2
+			exit 3
+		fi
+		printf 'PLANT_IDENTICAL: %s at HEAD~1 (%s) is byte-identical to the working-tree %s, so the planted copy cannot fail for the guarded reason; pass PLANT_PARENT=<the commit the change replaced> (not HEAD~1) to name the tree the change replaces\n' "$FILE" "$psha" "$FILE" >&2
+		exit 2
+	fi
 	target=$copy
 else
 	# not a blob at the parent: absent (a new module) or an unreadable tree?
