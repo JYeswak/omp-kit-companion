@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { recordCandidateReview } from "./pr-review-state.ts";
 import { wipBranchFor } from "./wip-branch.ts";
-import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
+import { hooksDirHasTrustedKitMembers, installedHookRepos } from "./hook-refresh.ts";
 import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, isCiWorkflow, priorPolicyVerdict } from "./pr-dispatch.ts";
 import { resolveLiveSeat } from "./live-seat.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
@@ -71,7 +71,7 @@ function canonicalHookDirs(repo: string): { dir: string; repo: string }[] {
 		if (resolve(entry.repo) === resolve(repo)) continue;
 		if (originUrl(entry.repo) !== want) continue;
 		const dir = hooksDirFor(entry.repo);
-		if (dir === null || !dirHasKitMembers(dir)) continue;
+		if (dir === null || !hooksDirHasTrustedKitMembers(dir, repo)) continue;
 		if (found.some((row) => row.dir === dir)) continue;
 		found.push({ dir, repo: entry.repo });
 	}
@@ -723,7 +723,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	// the same member bytes the canonical chain runs judge the refspec. With no trusted chain anywhere, the
 	// verb refuses instead of publishing unjudged.
 	const ownDir = hooksDirFor(repo);
-	const trustedOwn = ownDir !== null && dirHasKitMembers(ownDir) ? ownDir : null;
+	const trustedOwn = ownDir !== null && hooksDirHasTrustedKitMembers(ownDir, repo) ? ownDir : null;
 	const canonical = trustedOwn === null ? canonicalHookDirs(repo) : [];
 	if (trustedOwn === null && canonical.length === 0) {
 		return refusal(2, {

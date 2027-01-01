@@ -7,6 +7,8 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git, scratch } from "./private-index-land.helpers.ts";
+import { kitManagedDispatcherBody } from "../../src/hook-trust.ts";
+import { installedHookRepos } from "../../src/hook-refresh.ts";
 
 // PR_MODULE is a runtime seam (the planted-negative form pr.test.ts uses): a static import cannot be
 // pointed at a mutated module, so this file keeps the dynamic form for the same reason.
@@ -87,6 +89,34 @@ function installPrePush(work: string, body: string): void {
 	chmodSync(path, 0o755);
 }
 
+function markerMember(marker: string): string {
+	return `#!/bin/sh\nprintf 'ran\\n' > ${JSON.stringify(marker)}\nexit 0\n`;
+}
+
+/** The KITHOOKDIRT1 layout: tracked .githooks chain with the managed dispatcher, members in .git/omp-kit-hooks. */
+function managedChain(work: string, options: { mirrorMember?: string; dispatcher?: string } = {}): string {
+	hookless(work);
+	git(work, ["config", "core.hooksPath", ".githooks"]);
+	const kindDir = join(work, ".githooks", "hooks.d", "pre-push");
+	mkdirSync(kindDir, { recursive: true });
+	const runner = "#!/bin/sh\nhere=$(CDPATH='' cd -- \"$(dirname -- \"$0\")\" && pwd -P)\n"
+		+ "for member in \"$here/hooks.d/pre-push\"/[0-9][0-9]-*; do\n"
+		+ "\t[ -x \"$member\" ] || continue\n\t\"$member\" \"$@\" || exit $?\ndone\n";
+	writeFileSync(join(work, ".githooks", "pre-push"), runner, { mode: 0o755 });
+	chmodSync(join(work, ".githooks", "pre-push"), 0o755);
+	const dispatcher = options.dispatcher ?? kitManagedDispatcherBody();
+	if (dispatcher === null) throw new Error("kit managed dispatcher body is unavailable");
+	writeFileSync(join(kindDir, "99-omp-kit-managed"), dispatcher, { mode: 0o755 });
+	chmodSync(join(kindDir, "99-omp-kit-managed"), 0o755);
+	const mirror = join(work, ".git", "omp-kit-hooks", "hooks.d", "pre-push");
+	if (options.mirrorMember !== undefined) {
+		mkdirSync(mirror, { recursive: true });
+		writeFileSync(join(mirror, "40-omp-kit-fixture"), options.mirrorMember, { mode: 0o755 });
+		chmodSync(join(mirror, "40-omp-kit-fixture"), 0o755);
+	}
+	return mirror;
+}
+
 test("PRHOOKGATE1: a checkout with kit members is judged by its own pre-push chain", async () => {
 	const { work, fakeBin } = fixture();
 	process.env.AGENT_NAME = "DarkFern";
@@ -135,6 +165,94 @@ test("PRHOOKGATE1: the canonical chain's refusal stops the push, so the member b
 	const errors = result.errors ?? [];
 	expect(errors[0]?.code).toBe("PR_PUSH_REFUSED");
 	expect(String(errors[0]?.message)).toContain("MEMBER_REFUSED");
+});
+
+test("PRHOOKGATE1: KITHOOKDIRT1 tracked hooks with the exact dispatcher and mirror are trusted and the member runs", async () => {
+	const { work, fakeBin } = fixture();
+	const bare = git(work, ["remote", "get-url", "origin"]).trim();
+	const marker = join(scratch, "hookgate-cfs-member-ran");
+	process.env.AGENT_NAME = "DarkFern";
+	fakeGh(fakeBin);
+	managedChain(work, { mirrorMember: markerMember(marker) });
+	fleetWatch(join(scratch, "hookgate-fleet-watch-cfs.json"), []);
+	const result = await open(work);
+	expect(result.code).toBe(0);
+	expect(hooksOf(result.data).source).toBe("own");
+	expect(readFileSync(marker, "utf8")).toBe("ran\n");
+	expect(git(bare, ["for-each-ref", "--format=%(refname)", "refs/heads/wip/"])).toContain("refs/heads/wip/");
+});
+
+test("PRHOOKGATE1: managed dispatcher without its resolved mirror is refused", async () => {
+	for (const emptyMirror of [false, true]) {
+		const { work, fakeBin } = fixture();
+		const bare = git(work, ["remote", "get-url", "origin"]).trim();
+		process.env.AGENT_NAME = "DarkFern";
+		fakeGh(fakeBin);
+		const mirror = managedChain(work);
+		if (emptyMirror) mkdirSync(mirror, { recursive: true });
+		fleetWatch(join(scratch, `hookgate-fleet-watch-nomirror-${String(emptyMirror)}.json`), []);
+		const result = await open(work);
+		expect(result.code).toBe(2);
+		expect(result.errors?.[0]?.code).toBe("PR_HOOKS_UNAVAILABLE");
+		expect(git(bare, ["for-each-ref", "--format=%(refname)", "refs/heads/wip/"]).trim()).toBe("");
+	}
+});
+
+test("PRHOOKGATE1: hook refresh recognizes the tracked mirror layout even with a stale dispatcher", () => {
+	const { work } = fixture();
+	managedChain(work, {
+		dispatcher: "#!/bin/sh\n# stale managed dispatcher from an older release\nexit 0\n",
+		mirrorMember: markerMember(join(scratch, "hookgate-refresh-stale-member-ran")),
+	});
+	fleetWatch(join(scratch, "hookgate-fleet-watch-stale.json"), [work]);
+	expect(installedHookRepos(scratch).some((entry) => entry.repo === work)).toBe(true);
+});
+
+test("PRHOOKGATE1: a changed or foreign managed dispatcher is refused", async () => {
+	const canonical = kitManagedDispatcherBody();
+	if (canonical === null) throw new Error("kit managed dispatcher body is unavailable");
+	const cases: [string, string][] = [
+		["changed", `${canonical}\n# changed dispatcher\n`],
+		["foreign", "#!/bin/sh\n# foreign dispatcher\nexit 0\n"],
+	];
+	for (const [label, dispatcher] of cases) {
+		const { work, fakeBin } = fixture();
+		process.env.AGENT_NAME = "DarkFern";
+		fakeGh(fakeBin);
+		const mirrorMember = markerMember(join(scratch, `hookgate-dispatcher-${label}-member-ran`));
+		managedChain(work, { dispatcher, mirrorMember });
+		fleetWatch(join(scratch, `hookgate-fleet-watch-dispatcher-${label}.json`), []);
+		const result = await open(work);
+		expect(result.code).toBe(2);
+		expect(result.errors?.[0]?.code).toBe("PR_HOOKS_UNAVAILABLE");
+	}
+});
+
+test("PRHOOKGATE1: an ovnfs checkout resolves the trusted mirror through the dispatcher's own source rules", async () => {
+	for (const mode of ["ovnfs.source", "alternates"] as const) {
+		const { work, fakeBin } = fixture();
+		const bare = git(work, ["remote", "get-url", "origin"]).trim();
+		const canonical = join(scratch, `hookgate-ovnfs-canonical-${mode.replaceAll(".", "-")}`);
+		git(scratch, ["clone", bare, canonical]);
+		const marker = join(scratch, `hookgate-ovnfs-member-${mode.replaceAll(".", "-")}`);
+		managedChain(canonical, { mirrorMember: markerMember(marker) });
+		process.env.AGENT_NAME = "DarkFern";
+		fakeGh(fakeBin);
+		hookless(work);
+		if (mode === "ovnfs.source") git(work, ["config", "--local", "ovnfs.source", canonical]);
+		else {
+			mkdirSync(join(work, ".git", "objects", "info"), { recursive: true });
+			writeFileSync(join(work, ".git", "objects", "info", "alternates"), `${join(canonical, ".git", "objects")}\n`);
+		}
+		fleetWatch(join(scratch, `hookgate-fleet-watch-ovnfs-${mode.replaceAll(".", "-")}.json`), [canonical]);
+		const result = await open(work);
+		expect(result.code).toBe(0);
+		const hooks = hooksOf(result.data);
+		expect(hooks.source).toBe("canonical");
+		expect(hooks.dir).toContain(canonical);
+		expect(readFileSync(marker, "utf8")).toBe("ran\n");
+		expect(git(bare, ["for-each-ref", "--format=%(refname)", "refs/heads/wip/"])).toContain("refs/heads/wip/");
+	}
 });
 
 test("PRHOOKGATE1: with no trusted chain anywhere the verb refuses and nothing is pushed", async () => {
