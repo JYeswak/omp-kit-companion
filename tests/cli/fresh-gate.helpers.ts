@@ -4,7 +4,7 @@
 // scripts/suite-hermetic-env.sh, scripts/kitlib_run.py, scripts/kitlib_tmp.py, scripts/pysafe.py,
 // scripts/kitlib-tmp.sh, src/cli.ts, src/kitlib/run.ts, src/kitlib/tmp.ts.
 import { expect } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statfsSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run.ts";
@@ -143,13 +143,25 @@ export function candidateRepo(fx: SaveFixture): string {
 	}
 	return repo;
 }
+export function validationReceipt(directory: string, archive: string): string {
+	const validationDir = join(directory, "validation");
+	mkdirSync(validationDir, { recursive: true, mode: 0o700 });
+	chmodSync(validationDir, 0o700);
+	const archiveReal = realpathSync(archive);
+	const archiveStat = statSync(archiveReal);
+	const receipt = join(validationDir, `receipt-${Math.random().toString(36).slice(2)}`);
+	writeFileSync(receipt, `${archiveReal}\n${archiveStat.dev}:${archiveStat.ino}\n`, { mode: 0o600 });
+	chmodSync(receipt, 0o600);
+	return receipt;
+}
 export function runFocused(fx: SaveFixture, source: string, archive: string, changed: string, scriptDir = gateTree(fx, MANIFEST_HEADER)) {
 	const probe = join(fx.dir, `focused-${Math.random().toString(36).slice(2)}.sh`);
 	writeFileSync(probe, `set -eu\ngate_defer_record=1\nlast_record_tests=0; last_record_files=0\n${gateFunctions(source, FOCUSED_FUNCTIONS)}rc=0\nrun_step focused gate_focused || rc=$?\ngate_defer_record=0\nrecord_run "$last_record_tests" "$last_record_files" "$rc"\nexit "$rc"\n`);
 	const repo = candidateRepo(fx);
+	const receipt = validationReceipt(fx.dir, archive);
 	const started = Date.now();
 	const result = runSync(["sh", probe], {
-		env: { ...process.env, ...fx.env, ROOT: repo, TMPDIR: join(fx.dir, "caller-tmp"), WORK: fx.dir, ...SKIP_BUDGET, ARCHIVE_DIR: archive, SCRIPT_DIR: scriptDir, CHANGED: changed, FRESH_GATE_LEDGER: join(fx.dir, "runs.jsonl") },
+		env: { ...process.env, ...fx.env, ROOT: repo, TMPDIR: join(fx.dir, "caller-tmp"), WORK: fx.dir, ...SKIP_BUDGET, ARCHIVE_DIR: archive, SCRIPT_DIR: scriptDir, CHANGED: changed, FRESH_GATE_LEDGER: join(fx.dir, "runs.jsonl"), OMP_KIT_ARCHIVE_VALIDATED: receipt },
 		deadline_s: 720, // The opt-in literal budget case runs a 300-second suite; normal cases retain their native deadlines.
 	});
 	return { code: result.rc ?? 1, out: Buffer.from(result.stdout).toString() + Buffer.from(result.stderr).toString(), seconds: (Date.now() - started) / 1000 };

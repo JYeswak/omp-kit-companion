@@ -57,7 +57,7 @@ test("runtime children inherit configured thread budgets and retain upstream def
 test("suite children get the fixed test budget in inherited and scrubbed environments", async () => {
 	for (const hermetic of ["0", "1"]) {
 		const child = await run(["sh", join(REPO_ROOT, "scripts/suite-hermetic-env.sh"),
-			"--archive", REPO_ROOT, "--scratch", scratch.path, "--suite", "tests/cli/child-thread-caps.test.ts",
+			"--working-tree", "--archive", REPO_ROOT, "--scratch", scratch.path, "--suite", "tests/cli/child-thread-caps.test.ts",
 			"--loopback-port", "18765", "--", process.execPath, "-e", observe], {
 			cwd: REPO_ROOT,
 			env: { ...environment, OMP_KIT_SUITE_HERMETIC_ENABLE: hermetic, OMP_KIT_SUITE_FENCE_ENABLE: "0",
@@ -74,7 +74,7 @@ test("suite children get the fixed test budget in inherited and scrubbed environ
 test("suite allowlisting cannot override the measured thread budget", async () => {
 	for (const key of CAPS) {
 		const child = await run(["sh", join(REPO_ROOT, "scripts/suite-hermetic-env.sh"),
-			"--archive", REPO_ROOT, "--scratch", scratch.path, "--suite", "tests/cli/child-thread-caps.test.ts",
+			"--working-tree", "--archive", REPO_ROOT, "--scratch", scratch.path, "--suite", "tests/cli/child-thread-caps.test.ts",
 			"--allow-env", key, "--", process.execPath, "-e", "process.exit(99)"], {
 			cwd: REPO_ROOT, env: { ...environment, [key]: "99" }, deadline_s: 30,
 		});
