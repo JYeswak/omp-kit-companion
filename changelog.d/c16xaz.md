@@ -1,1 +1,0 @@
-- Fixed: release retention now keeps any release targeted by a live prefix symlink (such as `scripts` or a link in `bin`), reports the protecting link instead of leaving it dangling, and fails closed when a prefix link cannot be inspected. Activation and install keep `prefix/scripts` pointing at the active release when it ships `scripts/`.

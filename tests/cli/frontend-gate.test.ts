@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type { FrontendGateLedger } from "../../src/frontend-gate.ts";
+import { gitFrontendTree } from "../../src/frontend-gate-tree.ts";
 // The planted-parent seam: scripts/plant-parent.sh rewrites this env var to the parent copy of
 // frontend-gate.ts, which does not exist there, so each planted box reddens with an assertion.
 // The catch keeps the failure inside a test (a top-level import error would leave no `(fail)` line
@@ -103,6 +104,75 @@ function commitNoStoryCandidate(setup: ExactParentSetup, branch: string): string
 function frontendHolds(paths: readonly string[]): { agent: string; path: string; exclusive: boolean; remaining_seconds: number }[] {
 	return paths.map((path) => ({ agent: "DarkFern", path, exclusive: true, remaining_seconds: 3600 }));
 }
+
+function gitFrontendFixture(root: string): { sha: string } {
+	const html = "<!doctype html><title>served</title><main><h1>The work got easy. The proof became the work.</h1></main>\n";
+	write(root, "dist/index.html", html);
+	write(root, "dist/assets/app.js", "console.log('front end');\n");
+	write(root, ".gitignore", "dist/local-*.js\n");
+	write(root, "frontend.foundations.json", foundations());
+	gitIn(root, ["init", "-q"]);
+	gitIn(root, ["add", "--", ".gitignore", "dist/index.html", "dist/assets/app.js", "frontend.foundations.json"]);
+	gitIn(root, ["commit", "-q", "-m", "feat(site): frontend fixture [test]\n\nBead: ompkit-iaqkfl"]);
+	return { sha: gitIn(root, ["rev-parse", "HEAD"]) };
+}
+
+function writeFrontendEvidence(root: string, evidencePath: string): { rc: number | null; text: string } {
+	const cli = join(import.meta.dir, "../../src/cli.ts");
+	const result = runFixture(["bun", "run", "--no-env-file", "--config=/dev/null", cli, "frontend", "check", "--in", join(root, "frontend.foundations.json"), "--write-evidence", evidencePath], {
+		cwd: root, floor_s: fixtureDeadlineS(60), label: "frontend-check-evidence",
+	});
+	const decoder = new TextDecoder();
+	return { rc: result.rc, text: decoder.decode(result.stdout) + "\n" + decoder.decode(result.stderr) };
+}
+
+test("evidence-tracked: write-evidence hashes the candidate's tracked build files and names git-ignored files as not covered", async () => {
+	const root = ownedTmp("fg-evidence-tracked").path;
+	const { sha } = gitFrontendFixture(root);
+	write(root, "dist/local-debug.js", "ignored on disk\n");
+	const evidencePath = join(root, "frontend.evidence.json");
+	const ran = writeFrontendEvidence(root, evidencePath);
+	expect(ran.rc, ran.text).toBe(0);
+	expect(ran.text).toContain("not covered:");
+	expect(ran.text).toContain("dist/local-debug.js");
+	expect(ran.text).toContain("git-ignored");
+	const evidence = JSON.parse(readFileSync(evidencePath, "utf8")) as { buildDigest: string; buildFiles: number; notCovered?: string[] };
+	const landSnapshot = await snapshotFrontend(gitFrontendTree(root, sha, process.env, 30));
+	const landDigest = digestFrontendBuild(landSnapshot.buildFiles ?? []);
+	expect(evidence.buildDigest).toBe(landDigest);
+	expect(evidence.buildFiles).toBe(2);
+	expect(evidence.notCovered ?? []).toEqual([expect.stringContaining("dist/local-debug.js")]);
+}, fixtureDeadlineS(180) * 1000);
+
+test("evidence-planted: an ignored file on disk does not change the digest while a changed tracked file does", () => {
+	const root = ownedTmp("fg-evidence-planted").path;
+	gitFrontendFixture(root);
+	const evidencePath = join(root, "frontend.evidence.json");
+	const readDigest = (): { digest: string; files: number; text: string; notCovered: string[] } => {
+		const ran = writeFrontendEvidence(root, evidencePath);
+		expect(ran.rc, ran.text).toBe(0);
+		const evidence = JSON.parse(readFileSync(evidencePath, "utf8")) as { buildDigest: string; buildFiles: number; notCovered?: string[] };
+		return { digest: evidence.buildDigest, files: evidence.buildFiles, text: ran.text, notCovered: evidence.notCovered ?? [] };
+	};
+	const before = readDigest();
+	write(root, "dist/local-debug.js", "first ignored\n");
+	const modified = readDigest();
+	expect(modified.digest).toBe(before.digest);
+	expect(modified.text).toContain("dist/local-debug.js");
+	write(root, "dist/local-debug.js", "changed ignored bytes\n");
+	write(root, "dist/local-extra.js", "new ignored\n");
+	const planted = readDigest();
+	expect(planted.digest).toBe(before.digest);
+	expect(planted.notCovered.some((line) => line.includes("dist/local-extra.js"))).toBe(true);
+	const changedHtml = "<!doctype html><title>served</title><main><h1>The work got easy. The proof became the work.</h1><p>changed</p></main>\n";
+	write(root, "dist/index.html", changedHtml);
+	const changed = readDigest();
+	expect(changed.digest).not.toBe(before.digest);
+	expect(changed.digest).toBe(digestFrontendBuild([
+		{ path: "index.html", bytes: Buffer.from(changedHtml) },
+		{ path: "assets/app.js", bytes: Buffer.from("console.log('front end');\n") },
+	]));
+}, fixtureDeadlineS(240) * 1000);
 
 test("admit refuses: missing steps are named, repo globs are honored, and the conveyor refuses before any spawn", async () => {
 	const root = ownedTmp("fg-admit").path;
