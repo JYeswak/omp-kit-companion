@@ -28,6 +28,15 @@ for (const failure of ["absent", "timeout", "malformed"] as const) test(`bounded
 	if (result.status === "UNKNOWN") expect(result.reason).toContain(failure === "malformed" ? "malformed JSON" : failure);
 });
 
+test("real pulse and sitrep adapters return UNKNOWN instead of throwing when the producer path check runs", async () => {
+	const adapters = nextMod.realNextAdapters();
+	for (const name of ["pulse", "sitrep"] as const) {
+		const result = await adapters[name]({ repo: process.cwd(), agent: null });
+		expect(result.status).toBe("UNKNOWN");
+		if (result.status === "UNKNOWN") expect(result.reason).toMatch(/producer writes scratch|optional fleet script absent/);
+	}
+});
+
 test("invalid role exits usage before adapters execute", async () => {
 	const adapters = fixtures();
 	for (const name of Object.keys(adapters) as (keyof Adapters)[]) adapters[name] = async () => { throw Error("must not run"); };
