@@ -3,6 +3,7 @@ import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { convergePublishedTip } from "../../src/converge.ts";
 import { canonicalCatchUpPrecheck } from "../../src/land-precheck.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { LAND_DEFAULT_TIMEOUT_MS, command, git, hunkSetup, patchHold, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
@@ -128,6 +129,77 @@ test("GATEPREORDER2 no canonical conflict precheck still leaves the shared folde
 	expect(data.pushed_sha).toBe(setup.reviewed);
 	expect(data.canonical_catch_up?.conflicts).toEqual([]);
 	expect(remoteHead(setup.work)).toBe(setup.reviewed);
+});
+
+test("LANDIDENT1 identical shared-checkout bytes publish untouched and differing bytes refuse by name untouched", async () => {
+	const identical = baseConflictSetup("new-conflict");
+	const sharedA = join(identical.setup.work, "local-only.txt");
+	writeFileSync(sharedA, "candidate local only\n");
+	const planted = lstatSync(sharedA);
+	const beforeA = canonicalFingerprint(identical.setup.work);
+	expect(canonicalCatchUpPrecheck(identical.setup.work, identical.candidate, identical.freshBase, precheckInput)).toBeNull();
+	expect(canonicalFingerprint(identical.setup.work)).toBe(beforeA);
+	const published = exactParentRun(identical.setup, identical.candidate);
+	expect(published.status, JSON.stringify(published.body)).toBe(0);
+	const data = published.body.data as { overall: string; pushed_sha: string; canonical_catch_up?: { state: string; conflicts: string[]; untouched?: string[] } };
+	expect(data.overall).toBe("PUSHED");
+	expect(data.pushed_sha).toBe(identical.candidate);
+	expect(remoteHead(identical.setup.work)).toBe(identical.candidate);
+	expect(readFileSync(sharedA, "utf8")).toBe("candidate local only\n");
+	expect(lstatSync(sharedA).ino).toBe(planted.ino);
+	expect(lstatSync(sharedA).mtimeMs).toBe(planted.mtimeMs);
+	expect(data.canonical_catch_up).toEqual({ state: "MERGED", conflicts: ["shared.txt"], untouched: ["local-only.txt"] });
+	expect(canonicalFingerprint(identical.setup.work)).toBe(beforeA);
+
+	const differing = baseConflictSetup("new-conflict");
+	const sharedB = join(differing.setup.work, "local-only.txt");
+	writeFileSync(sharedB, "different uncommitted bytes\n");
+	const plantedB = lstatSync(sharedB);
+	const beforeB = canonicalFingerprint(differing.setup.work);
+	const direct = canonicalCatchUpPrecheck(differing.setup.work, differing.candidate, differing.freshBase, precheckInput);
+	expect(direct?.code, JSON.stringify(direct)).toBe(1);
+	expect(direct?.errors?.[0]?.code).toBe("LAND_CANONICAL_MERGE_CONFLICT");
+	expect(String(direct?.errors?.[0]?.message)).toContain("local-only.txt");
+	const refused = exactParentRun(differing.setup, differing.candidate);
+	expect(refused.status, JSON.stringify(refused.body)).toBe(1);
+	expect(responseCode(refused.body)).toBe("LAND_CANONICAL_MERGE_CONFLICT");
+	const errors = refused.body.errors as readonly { message?: string }[] | undefined;
+	expect(String(errors?.[0]?.message)).toContain("local-only.txt");
+	expect(remoteHead(differing.setup.work)).toBe(differing.freshBase);
+	expectUnpublished(differing.setup, differing.candidate);
+	expect(readFileSync(sharedB, "utf8")).toBe("different uncommitted bytes\n");
+	expect(lstatSync(sharedB).ino).toBe(plantedB.ino);
+	expect(lstatSync(sharedB).mtimeMs).toBe(plantedB.mtimeMs);
+	expect(canonicalFingerprint(differing.setup.work)).toBe(beforeB);
+
+	const cleanIdentical = exactParentSetup();
+	const reviewedPath = join(cleanIdentical.work, "reviewed.txt");
+	writeFileSync(reviewedPath, "reviewed bytes\n");
+	const cleanStat = lstatSync(reviewedPath);
+	expect(canonicalCatchUpPrecheck(cleanIdentical.work, cleanIdentical.reviewed, cleanIdentical.base, precheckInput)).toBeNull();
+	const caught = await convergePublishedTip({ repo: cleanIdentical.work, sha: cleanIdentical.reviewed, lockWaitMs: 0 });
+	expect(caught.state).toBe("MERGED");
+	expect(caught.applied).toBe(true);
+	expect(caught.worktree_written).toBe(0);
+	expect(caught.worktree_untouched).toEqual(["reviewed.txt"]);
+	expect(caught.conflicts).toEqual([]);
+	expect(readFileSync(reviewedPath, "utf8")).toBe("reviewed bytes\n");
+	expect(lstatSync(reviewedPath).ino).toBe(cleanStat.ino);
+	expect(git(cleanIdentical.work, ["merge-base", "--is-ancestor", cleanIdentical.reviewed, "main"]).trim()).toBe("");
+	expect(git(cleanIdentical.work, ["status", "--porcelain", "--", "reviewed.txt"])).toBe("");
+
+	const cleanDiffering = exactParentSetup();
+	const differingPath = join(cleanDiffering.work, "reviewed.txt");
+	writeFileSync(differingPath, "different shared bytes\n");
+	const differingStat = lstatSync(differingPath);
+	const refusedClean = await convergePublishedTip({ repo: cleanDiffering.work, sha: cleanDiffering.reviewed, lockWaitMs: 0 });
+	expect(refusedClean.state).toBe("REFUSED");
+	expect(refusedClean.applied).toBe(false);
+	expect(refusedClean.reason).toBe("OVERLAP");
+	expect(refusedClean.conflicts).toEqual([{ path: "reviewed.txt", kind: "DIRTY_OVERLAP" }]);
+	expect(readFileSync(differingPath, "utf8")).toBe("different shared bytes\n");
+	expect(lstatSync(differingPath).ino).toBe(differingStat.ino);
+	expect(git(cleanDiffering.work, ["rev-parse", "refs/heads/main"]).trim()).toBe(cleanDiffering.held[1]);
 });
 
 test("precheck refusal reports the canonical conflicts", () => {

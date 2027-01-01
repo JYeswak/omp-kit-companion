@@ -459,7 +459,7 @@ const convergeData: DataSchema = { type: "object", required: ["repo", "state", "
 	} } },
 	old: { type: "string" }, up: { type: "string" }, new_head: { type: "string" },
 	paths: { type: "number" }, resolutions: { type: "object" }, elapsed_s: { type: "number" },
-	worktree_written: { type: "number" }, index_updated: { type: "number" },
+	worktree_written: { type: "number" }, worktree_untouched: { type: "array", items: { type: "string" } }, index_updated: { type: "number" },
 	races: { type: "array", items: { type: "string" } },
 	restore_skipped: { type: "array", items: { type: "string" } },
 	published_commits: { type: "number" }, remote_after: { type: "string" },
@@ -505,7 +505,7 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 	exact_parent_queue: { type: "object", required: ["approved_diff_sha256", "reviewed_diff_sha256", "root_candidate", "candidate", "base"], properties: {
 		approved_diff_sha256: { type: "string" }, reviewed_diff_sha256: { type: "string" },
 		root_candidate: { type: "string" }, candidate: { type: "string" }, base: { type: "string" } } },
-	local_reconcile: { type: "object", required: ["state", "applied", "new_head", "reason"], properties: { state: { type: ["string", "null"] }, applied: { type: "boolean" }, new_head: { type: ["string", "null"] }, reason: { type: ["string", "null"] } } },
+	local_reconcile: { type: "object", required: ["state", "applied", "new_head", "reason"], properties: { state: { type: ["string", "null"] }, applied: { type: "boolean" }, new_head: { type: ["string", "null"] }, reason: { type: ["string", "null"] }, conflicts: { type: "array" }, worktree_written: { type: "number" }, worktree_untouched: { type: "array", items: { type: "string" } } } }, canonical_catch_up: { type: "object", required: ["state", "conflicts"], properties: { state: { type: "string" }, conflicts: { type: "array", items: { type: "string" } }, untouched: { type: "array", items: { type: "string" } } } },
 }, allOf: [{
 	if: { properties: { overall: { const: "PUSHED" } } },
 	then: { required: ["commit", "candidate_sha", "pushed_sha", "owner", "paths", "base", "convergence"], properties: { commit: { type: "string" }, pushed_sha: { type: "string" } } },
