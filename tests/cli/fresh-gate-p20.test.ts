@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { cleanupAllOwnedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run";
 import { fixtureDeadlineS } from "./fixture-process";
-import { MANIFEST_HEADER, gateFunctions, gateTree, root, saveFixture } from "./fresh-gate.helpers";
+import { MANIFEST_HEADER, gateFunctions, gateTree, root, saveFixture, validationReceipt } from "./fresh-gate.helpers";
 
 afterAll(() => cleanupAllOwnedTmp());
 
@@ -91,6 +91,7 @@ function fixture() {
 		expect(runSync(["tar", "-xf", join(fx.dir, `archive-${serial}.tar`), "-C", archive], { env, deadline_s: fixtureDeadlineS(60) }).rc).toBe(0);
 		const work = join(fx.dir, `work-${serial}`);
 		mkdirSync(work);
+		const receipt = validationReceipt(work, archive);
 		const changedFiles = git(repo, ["diff", "--no-renames", "--name-only", base, commit], env).split("\n");
 		const ledger = join(fx.dir, `runs-${serial}.jsonl`);
 		const passed = join(fx.dir, `passed-${serial}.txt`);
@@ -110,7 +111,7 @@ exit "$rc"
 				...env,
 				ROOT: repo, WORK: work, ARCHIVE_DIR: archive, SCRIPT_DIR: scriptDir(options.manifest ?? MANIFEST_HEADER),
 				CHANGED: changedFiles.join("\n"), BASE: base, COMMIT: commit, FRESH_GATE_REPO: repo,
-				FRESH_GATE_LEDGER: ledger, FRESH_GATE_PASSED_OUT: passed,
+				FRESH_GATE_LEDGER: ledger, FRESH_GATE_PASSED_OUT: passed, OMP_KIT_ARCHIVE_VALIDATED: receipt,
 				...(options.env ?? {}),
 			},
 			deadline_s: fixtureDeadlineS(120),

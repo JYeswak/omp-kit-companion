@@ -2064,9 +2064,7 @@ fi
 }
 gate_required_cases() { REQUIRED_CASES_REPO="${FRESH_GATE_REPO:-$ROOT}" REQUIRED_CASES_BASE="${BASE:-}" REQUIRED_CASES_COMMIT="${COMMIT:-}" REQUIRED_CASES_CHANGED="${CHANGED:-}" REQUIRED_CASES_ARCHIVE="${ARCHIVE_DIR:-}" REQUIRED_CASES_METRICS="${metric_rows:-}" REQUIRED_CASES_REUSED="${reused_green:-}" REQUIRED_CASES_EXCLUDED="${WORK:-}/excluded" REQUIRED_CASES_ALLOW="${FRESH_GATE_ALLOW_CASE_REMOVAL:-}" REQUIRED_CASES_FROM_GIT="${CHANGED_FROM_GIT:-0}" python3 -B "$SCRIPT_DIR/fresh-gate-ledger.py" --required-cases; }
 cleanup() {
-	if [ "$OWN_WORK" = 1 ] && [ -n "$WORK" ]; then
-		rm -rf "$WORK" 2>/dev/null || true
-	fi
+	if [ "$OWN_WORK" = 1 ] && [ -n "$WORK" ]; then rm -rf "$WORK" 2>/dev/null || true; fi
 }
 # GATESCR1 (ompkit-fp72.40): HUP/INT/TERM stop every process this gate started (the descendants of
 # this shell, snapshotted before any signal, plus any process group one of them leads), KILL what
@@ -2147,12 +2145,12 @@ work_capable() {
 	return 0
 }
 work_parent() {
-	mkdir -p "$ROOT/var/agent-tmp" 2>/dev/null || true
 	# OVNFSWORK1 (ompkit-z0ck6): an ovnfs checkout's var/agent-tmp sits on the ovnfs mount, where the
 	# scratch admission probe refuses (no exclusive rename) even though br's atomic install passes. A
 	# suite exported there fails every mount-sensitive test (extensions/fleet-guard.test.ts 11/38), so a
-	# checkout's work root always relocates to the local fallback below. A checkout's .git is a file.
-	if [ ! -f "$ROOT/.git" ] && work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi
+	# checkout's work root always relocates to the local fallback below. A supplied archive is borrowed
+	# input, so its work root never lives inside the archive.
+	if [ "${ARCHIVE_SUPPLIED:-0}" = 0 ]; then mkdir -p "$ROOT/var/agent-tmp" 2>/dev/null || true; if [ ! -f "$ROOT/.git" ] && work_capable "$ROOT/var/agent-tmp"; then printf '%s\n' "$ROOT/var/agent-tmp"; return 0; fi; fi
 	# WORKROOTLEAK1: the fallback lives under the caller's state root, so the reaper and the gate name one canonical dir.
 	fallback=${OMP_KIT_GATE_WORK_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/omp-kit/gate-work}
 	# A new fallback is created private; an existing dir is never chmodded.
@@ -2195,7 +2193,6 @@ make_work() {
 		{ printf 'FRESH-GATE: RED: cannot write the owner record in %s\n' "$WORK" >&2; rm -rf "$WORK"; WORK=; return 1; }
 	return 0
 }
-
 selftest() (
 	require_gate_functions
 	make_work
@@ -2293,16 +2290,15 @@ if [ "$ADMISSION" = 1 ]; then
 		exit 1
 	fi
 fi
+# EXPORTVAR1 (ompkit-t6c6z): the export is the commit plus only the gate's own var/agent-tmp; checkout var/ never travels, and any other var/ path is refused.
 if [ -z "${FRESH_GATE_LIB:-}" ] && [ -z "$ARCHIVE_DIR" ]; then
 	make_work
-	ARCHIVE_DIR="$WORK/archive"
-	mkdir -p "$ARCHIVE_DIR"
-	archive_tar="$WORK/source.tar"
-	git -C "${FRESH_GATE_REPO:-$ROOT}" archive --format=tar "$COMMIT" >"$archive_tar"
-	tar -xf "$archive_tar" -C "$ARCHIVE_DIR"
+	ARCHIVE_DIR="$WORK/archive" && mkdir -p "$ARCHIVE_DIR/var/agent-tmp" && : >"$ARCHIVE_DIR/var/agent-tmp/.export-stamp" && git -C "${FRESH_GATE_REPO:-$ROOT}" archive --format=tar "$COMMIT" -- . ':(exclude)var' | tar -xf - -C "$ARCHIVE_DIR" || exit 1
+	export_predated=$(if [ -e "$ARCHIVE_DIR/var" ] || [ -L "$ARCHIVE_DIR/var" ]; then find "$ARCHIVE_DIR/var" -mindepth 1 ! -path "$ARCHIVE_DIR/var/agent-tmp" ! -path "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" -print -quit 2>/dev/null; fi) || export_predated=INSPECT_FAILED; [ -z "$export_predated" ] || { fail "export carries var/ that the gate did not create: $export_predated"; exit 1; }; python3 -c 'import os,sys; p=os.path.realpath(sys.argv[1]); s=os.stat(p); f=os.open(sys.argv[2], os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600); os.write(f, (p+"\n"+str(s.st_dev)+":"+str(s.st_ino)+"\n").encode()); os.close(f)' "$ARCHIVE_DIR" "$WORK/export-validated" || exit 1; export OMP_KIT_ARCHIVE_VALIDATED="$WORK/export-validated"
 else
 	make_work
-	ARCHIVE_DIR=$(CDPATH='' cd -- "$ARCHIVE_DIR" && pwd -P)
+	ARCHIVE_DIR=$(CDPATH='' cd -- "$ARCHIVE_DIR" && pwd -P) || exit 1
+	[ -n "${FRESH_GATE_LIB:-}" ] || { export_var_carried=$(if [ -e "$ARCHIVE_DIR/var" ] || [ -L "$ARCHIVE_DIR/var" ]; then find "$ARCHIVE_DIR/var" -mindepth 1 ! -path "$ARCHIVE_DIR/var/agent-tmp" ! -path "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" -print -quit 2>/dev/null; fi) || export_var_carried=INSPECT_FAILED; { [ -z "$export_var_carried" ] && { [ ! -e "$ARCHIVE_DIR/var" ] || { [ -d "$ARCHIVE_DIR/var" ] && [ ! -L "$ARCHIVE_DIR/var" ] && [ -d "$ARCHIVE_DIR/var/agent-tmp" ] && [ ! -L "$ARCHIVE_DIR/var/agent-tmp" ] && [ -f "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" ] && [ ! -L "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" ]; }; }; } || { fail "export carries var/ that the gate did not create: ${export_var_carried:-$ARCHIVE_DIR/var}"; exit 1; }; [ -e "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" ] || { mkdir -p "$ARCHIVE_DIR/var/agent-tmp" && : >"$ARCHIVE_DIR/var/agent-tmp/.export-stamp"; } || exit 1; python3 -c 'import os,sys; p=os.path.realpath(sys.argv[1]); s=os.stat(p); f=os.open(sys.argv[2], os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600); os.write(f, (p+"\n"+str(s.st_dev)+":"+str(s.st_ino)+"\n").encode()); os.close(f)' "$ARCHIVE_DIR" "$WORK/export-validated" || exit 1; export OMP_KIT_ARCHIVE_VALIDATED="$WORK/export-validated"; }
 fi
 if [ -z "${FRESH_GATE_LIB:-}" ] && { [ ! -f "$ARCHIVE_DIR/scripts/build-manifest.sh" ] || [ ! -f "$ARCHIVE_DIR/scripts/ttsr-harness.ts" ]; }; then
 	fail "archive is missing the gate scripts"
