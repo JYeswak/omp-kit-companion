@@ -1,0 +1,32 @@
+# HAZARDRULE1: companion provenance manifest for the external DCG fleet-hazard rule source.
+# Every active zeststream.fleet_hazards id is listed with the source path and owner.
+# pack: zeststream.fleet_hazards
+# version: 1.10.0
+# source: ~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml
+# owner: external: omp-kit-orchestration skill (josh-claude-config)
+# source_sha256: e469ca817f4184dd8f06f4d11b9de76653e1f8795c5c8e0595ae298297b5efb3
+id	source	owner	status
+zeststream.fleet_hazards:dcg-self-approval	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:dcg-bypass-env	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:dcg-bypass-inline-env	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:gh-pr-merge-admin	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:caut-usage-claude-cli-recursion	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:sqlite-open-beads-tracker	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:python-sqlite-connect-beads-tracker	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:keychain-secret-value-piped	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:cf-secret-list-emits-values	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:gh-auth-show-token	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:env-dump-printenv	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:env-dump-env	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:env-dump-shell-vars	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:git-config-value-dump	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:git-config-secret-single-key	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:gitconfig-file-read	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:secret-printenv-named	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:bv-bare-tui	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:double-quoted-substitution-in-tracker-or-commit-text	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:sbh-ballast-release	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:agent-mail-bulk-mark-read	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:cfs-deploy-carrier-worker-version-mutation	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:cfs-deploy-carrier-worker-deploy	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active
+zeststream.fleet_hazards:cfs-deploy-carrier-worker-api-mutation	~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml	external: omp-kit-orchestration skill (josh-claude-config)	active

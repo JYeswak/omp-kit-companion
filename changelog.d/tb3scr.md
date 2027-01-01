@@ -1,0 +1,1 @@
+- Pin the external `zeststream.fleet_hazards` DCG rule source in `policy/fleet-hazard-rules.tsv`: every active rule id, source path, owner, version and source digest is recorded, and `scripts/check-fleet-hazard-rules.py` refuses a missing manifest row, a fake or removed source rule, or source drift.
