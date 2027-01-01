@@ -230,7 +230,7 @@ function pipelineSettleDeps(input: {
 			if (read.unavailable !== undefined) return { unavailable: read.unavailable };
 			if (read.row === null) return { rows: [] };
 			const row = read.row;
-			return { rows: [{ name: row.name, path: row.path, source: row.source ?? resolve(input.repo), dirty: row.dirty ?? false, created: row.created ?? null, touched: row.touched, session: row.session ?? null }] };
+			return { rows: [{ name: row.name, id: row.id, path: row.path, source: row.source ?? resolve(input.repo), dirty: row.dirty ?? false, created: row.created ?? null, touched: row.touched, session: row.session ?? null }] };
 		},
 		exists: () => {
 			const read = readRow(true);
@@ -268,7 +268,7 @@ function pipelineSettleDeps(input: {
 		},
 		remove: (name, fence) => {
 			const { row } = readRow(true);
-			if (name !== input.stamp.name || !fence.touched || row?.touched !== fence.touched) return false;
+			if (name !== input.stamp.name || !fence.instance || fence.instance !== input.ovnfsId || !fence.touched || row?.id !== fence.instance || row.touched !== fence.touched) return false;
 			const args = [ovnfsBin(input.env), "rm", name, "--if-id", input.ovnfsId, "--if-touched", fence.touched];
 			if (input.snapshot !== undefined) args.push("--sticky-snapshots");
 			const done = runSync(args, { cwd: input.repo, env: envText(input.env), deadline_s: OVNFS_DEADLINE_S, max_output_bytes: MAX_OUTPUT });

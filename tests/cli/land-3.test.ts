@@ -115,6 +115,26 @@ test("LANDREAPDEFAULT1 late final deadline is TIMED_OUT with no rm", () => {
 	expect(rmLogNames(setup.rmLog)).toEqual([]);
 });
 
+test("CUSTODYNATIVE1 readback unknown after native rm reports removal-unverified, not a retained checkout", () => {
+	const { work, fakeBin } = fixture();
+	writeFileSync(join(work, "owned.txt"), "base owned\nowner change\n");
+	const setup = checkoutSetup(work, [
+		{ name: "co-unverified", files: { "owned.txt": "base owned\nowner change\n" }, diff: [{ path: "owned.txt", status: "M" }] },
+	]);
+	writeFakeOvnfs(fakeBin);
+	const hold = [{ agent: "DarkFern", path: "owned.txt", exclusive: true, remaining_seconds: 3600 }];
+	const run = command(work, landArgs("owned.txt"), hold, { amDir: fakeBin, gitEnv: { ...ovnfsEnv(setup), OVNFS_LS_FAIL_AFTER_RM: "1" } });
+	expect(run.status, JSON.stringify(run.body)).toBe(0);
+	const data = run.body.data as { checkoutsRemoved: string[]; checkoutsKept: unknown[]; checkoutsUnverified: { name: string; unappliedPaths: string[] }[]; checkout_text: string };
+	expectLandSchema(run.body.data);
+	expect(data.checkoutsRemoved).toEqual([]);
+	expect(data.checkoutsKept).toEqual([]);
+	expect(data.checkoutsUnverified).toEqual([{ name: "co-unverified", unappliedPaths: ["<removal-unverified>"] }]);
+	expect(data.checkout_text).not.toContain("Kept co-unverified");
+	expect(data.checkout_text).toContain("readback is unverified");
+	expect(rmLogNames(setup.rmLog)).toEqual(["co-unverified"]);
+});
+
 test("LANDREAPDEFAULT1 planted: the report-only default is gone from the reaper", () => {
 	const source = readFileSync(join(repoRoot, "src", "ovnfs-checkouts.ts"), "utf8");
 	expect(source).not.toContain("not removed without --checkout");
