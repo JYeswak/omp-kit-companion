@@ -1,9 +1,9 @@
 // Affected-test source dependencies: src/land.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { LAND_DEFAULT_TIMEOUT_MS, command, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
+import { LAND_DEFAULT_TIMEOUT_MS, command, git, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
 import { exactParentRun, exactParentSetup, expectUnpublished, writeExactParentGate } from "./land-exact-parent.helpers.ts";
 
 setDefaultTimeout(Math.max(LAND_DEFAULT_TIMEOUT_MS, Math.round(fixtureDeadlineS(90) * 1000)));
@@ -80,4 +80,36 @@ test("DISKADMIT1 exact-parent land refuses at forced low free before any ovnfs c
 	expect(readFileSync(setup.calls, "utf8")).toBe("");
 	expect(remoteHead(setup.work)).toBe(setup.base);
 	expectUnpublished(setup, setup.reviewed);
+}, fixtureDeadlineS(300) * 1000);
+
+// LANDADMIT-EARLY1 (ompkit-landadmit-early-wi705): below the floor, the parent export, candidate pin and
+// checkout are all refused before any of them is written; above it the control still exports, pins and lands.
+test("LANDADMIT-EARLY1 exact-parent below the floor creates no parent export, candidate ref or checkout and still refuses on disk", () => {
+	const gateLog = join(scratch, `landadmit-early-low-gate-${globalThis.fixtureNumber++}.log`);
+	const setup = exactParentSetup(null, `printf 'export=%s\\n' "$(pwd)" >> ${JSON.stringify(gateLog)}\nprintf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`);
+	const exportRoot = join(setup.work, "var", "agent-tmp");
+	const run = exactParentRun(setup, setup.reviewed, { OMP_KIT_DISK_BURST_BYTES: String(5 * 1024 ** 3), OMP_KIT_TEST_DISK_FREE_BYTES: "0" });
+	expect(run.status, JSON.stringify(run.body)).not.toBe(0);
+	expect(responseCode(run.body)).toBe("DISK_ADMISSION_REFUSED");
+	expect(existsSync(gateLog) ? readFileSync(gateLog, "utf8") : "").toBe("");
+	expect(existsSync(exportRoot) ? readdirSync(exportRoot).filter(name => name.startsWith("land-parent-gate.")) : []).toEqual([]);
+	expect(git(setup.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]).trim()).toBe("");
+	expect(readdirSync(setup.copyRoot)).toEqual([]);
+	expect(readFileSync(setup.calls, "utf8")).toBe("");
+	expect(remoteHead(setup.work)).toBe(setup.base);
+	expectUnpublished(setup, setup.reviewed);
+}, fixtureDeadlineS(300) * 1000);
+
+test("LANDADMIT-EARLY1 exact-parent above the floor still exports, pins and lands the candidate", () => {
+	const log = join(scratch, `landadmit-early-gate-${globalThis.fixtureNumber++}.log`);
+	const refLog = join(scratch, `landadmit-early-refs-${globalThis.fixtureNumber++}.log`);
+	const setup = exactParentSetup(null, `printf 'export=%s\\n' "$(pwd)" >> ${JSON.stringify(log)}\nprintf 'FRESH-GATE: GREEN commit=%s\\n' "$2"`);
+	const run = exactParentRun(setup, setup.reviewed, { OVNFS_REF_LOG: refLog });
+	expect(run.status, JSON.stringify(run.body)).toBe(0);
+	expect(remoteHead(setup.work)).toBe(setup.reviewed);
+	// The parent gate ran from a materialized export under owned scratch.
+	expect(readFileSync(log, "utf8").trim().startsWith(`export=${realpathSync(join(setup.work, "var", "agent-tmp"))}/land-parent-gate.`)).toBe(true);
+	// The candidate ref existed when the admitted checkout was requested, and remains pinned as today.
+	expect(readFileSync(refLog, "utf8").trim()).toBe(`refs/omp-kit/land-candidates/${setup.reviewed}`);
+	expect(git(setup.work, ["for-each-ref", "--format=%(refname)", "refs/omp-kit/land-candidates"]).trim()).toBe(`refs/omp-kit/land-candidates/${setup.reviewed}`);
 }, fixtureDeadlineS(300) * 1000);

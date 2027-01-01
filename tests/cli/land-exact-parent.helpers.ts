@@ -14,6 +14,7 @@ function writeExactParentOvnfs(fakeBin: string): void {
 		"  new)",
 		'    shift; name=""; rev=""',
 		'    while [ $# -gt 0 ]; do case "$1" in --name) name="$2"; shift 2 ;; --rev) rev="$2"; shift 2 ;; *) shift ;; esac; done',
+		'    if [ -n "$OVNFS_REF_LOG" ]; then git -C "$PWD" for-each-ref --format="%(refname)" refs/omp-kit/land-candidates > "$OVNFS_REF_LOG"; fi',
 		'    dest="$OVNFS_COPY_ROOT/$name"',
 		'    if [ -e "$dest" ]; then printf "checkout %s exists\\n" "$name" >&2; exit 1; fi',
 		'    cp -R "$PWD" "$dest" || exit 1',
@@ -113,8 +114,8 @@ export function exactParentSetup(secretIn: "reviewed" | "held" | null = null, ba
 	};
 }
 
-export function exactParentRun(setup: ExactParentSetup, sha: string) {
-	return command(setup.work, ["--exact-parent", sha, "--apply", "--yes"], setup.hold, { amDir: setup.fakeBin, gitEnv: setup.env });
+export function exactParentRun(setup: ExactParentSetup, sha: string, extraEnv: Record<string, string> = {}) {
+	return command(setup.work, ["--exact-parent", sha, "--apply", "--yes"], setup.hold, { amDir: setup.fakeBin, gitEnv: { ...setup.env, ...extraEnv } });
 }
 
 export function expectUnpublished(setup: ExactParentSetup, sha: string): void {

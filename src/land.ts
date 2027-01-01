@@ -3005,13 +3005,14 @@ function admissionRemaining(deadlineAt: number): number {
 }
 // LANDGATE2: export the trusted parent, not a potentially dirty working tree.
 // "absent" permits first-gate fallback; an unreadable parent export refuses.
-async function exportParentGate(repo: string, base: string, deadlineAt?: number): Promise<ParentGate | "absent" | null> {
+async function exportParentGate(repo: string, base: string, deadlineAt?: number): Promise<ParentGate | { admission: Extract<ReturnType<typeof admitTrackedTree>, { allowed: false }> } | "absent" | null> {
 	const deadline = (): number => deadlineAt === undefined ? 120 : admissionRemaining(deadlineAt);
 	const remaining = deadline();
 	if (remaining === 0) return null;
 	const tracked = git(repo, ["cat-file", "-e", `${base}:scripts/fresh-gate.sh`], undefined, remaining * 1000);
 	if (tracked.interrupted) return null;
 	if (tracked.code !== 0) return "absent";
+	const admission = admitTrackedTree(repo, base); if (!admission.allowed) return { admission };
 	let scratch: OwnedTmp;
 	try {
 		const root = join(repo, "var", "agent-tmp");
@@ -3134,9 +3135,10 @@ export async function exactParentCandidateGate(
 	const parent = await exportParentGate(repo, base, deadlineAt);
 	if (policy.timing !== undefined) policy.timing.parent_export = performance.now() - exportStarted;
 	if (deadlineAt !== undefined && admissionRemaining(deadlineAt) === 0) {
-		if (parent !== null && parent !== "absent") parent.cleanup();
+		if (parent !== null && parent !== "absent" && !("admission" in parent)) parent.cleanup();
 		return admissionDeadlineRefused(candidate, { step: "parent_export" });
 	}
+	if (parent !== null && parent !== "absent" && "admission" in parent) return refused(parent.admission.code, `The parent export for ${base} was not created: ${parent.admission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
 	if (parent === null)
 		return refused("LAND_PUBLICATION_REFUSED", `The parent's scripts/fresh-gate.sh could not be exported from ${base}, so the exact candidate ${candidate} was not gated`, "Restore the repository or the disk and retry; the canonical working tree's gate is never a substitute, and nothing was created or published.");
 	if (parent === "absent") {
@@ -3843,12 +3845,8 @@ async function publishExactParentAttempt(
 	const name = `exact-parent-${candidate.slice(0, 12)}`;
 	// LANDLEAK2: keep bytes reachable even if a private checkout is removed after refusal.
 	const pinned = "refs/omp-kit/land-candidates/" + candidate;
-	if (git(repo, ["update-ref", pinned, candidate]).code !== 0)
-		return refused("LAND_CANDIDATE_PIN_FAILED", `The candidate ${candidate} could not be pinned at ${pinned}`, "Repair the repository (git update-ref) and retry; nothing was published.");
-	// Admit disk before ovnfs copies the tracked tree.
-	const checkoutAdmission = admitTrackedTree(repo, candidate);
-	if (!checkoutAdmission.allowed)
-		return refused(checkoutAdmission.code, `The private checkout ${name} was not created: ${checkoutAdmission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
+	const checkoutAdmission = admitTrackedTree(repo, candidate); if (!checkoutAdmission.allowed) return refused(checkoutAdmission.code, `The candidate ${candidate} was not admitted: ${checkoutAdmission.detail}`, "Free disk (sbh) or land after freeing space; nothing was published.");
+	if (git(repo, ["update-ref", pinned, candidate]).code !== 0) return refused("LAND_CANDIDATE_PIN_FAILED", `The candidate ${candidate} could not be pinned at ${pinned}`, "Repair the repository (git update-ref) and retry; nothing was published.");
 	const ovnfsDeadlineS = landCheckoutDeadlineSeconds();
 	const ovnfs = (args: string[]) => kitlibRun(["ovnfs", ...args], { cwd: repo, env: gitEnvironment(), deadline_s: ovnfsDeadlineS, max_output_bytes: 64 * 1024 });
 	let checkout: string;
