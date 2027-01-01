@@ -409,6 +409,7 @@
     "tests/cli/ci-prep-parallel.test.ts": 3056,
     "tests/cli/ci-probe-unknown.test.ts": 297,
     "tests/cli/ci-wait.test.ts": 1771,
+    "tests/cli/claim-checker-stream.test.ts": 6910,
     "tests/cli/claim-dependency.test.ts": 476,
     "tests/cli/claim-pid-reuse.test.ts": 79,
     "tests/cli/claude-save.test.ts": 1494,
