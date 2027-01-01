@@ -13,7 +13,7 @@
  */
 import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSync } from "./kitlib/run.ts";
 import { releaseRoot } from "./paths.ts";
@@ -354,6 +354,22 @@ function checkoutEntryBody(kind: string): string {
 		+ `exec "$here/hooks.d/${kind}/99-omp-kit-managed" "$@"\n`;
 }
 
+/** A non-kit tracked plugin is allowed beside the dispatcher only when committed clean in its own repo. */
+function trackedCleanExtra(hooksDir: string, repo: string, file: string): boolean {
+	const owner = gitText(hooksDir, ["rev-parse", "--show-toplevel"]) ?? gitText(repo, ["rev-parse", "--show-toplevel"]);
+	if (owner === null || owner === "") return false;
+	let rel: string;
+	try {
+		rel = relative(realpathSync(owner), realpathSync(file));
+	} catch {
+		return false;
+	}
+	if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
+	const listed = gitText(owner, ["ls-files", "--error-unmatch", "--", rel]);
+	if (listed === null || listed === "") return false;
+	return gitText(owner, ["diff", "--quiet", "HEAD", "--", rel]) !== null;
+}
+
 function prePushEntryRunsDispatcher(entry: string, kind: string): boolean {
 	if (!isExecutableRegularFile(entry)) return false;
 	let text: string;
@@ -395,6 +411,20 @@ export function hooksDirHasTrustedKitMembers(hooksDir: string, repo: string, kin
 	if (pathExists(dispatcher)) {
 		const kindDir = safeChildDir(hooksDir, ["hooks.d", kind]);
 		if (kindDir === null || !isExecutableRegularFile(dispatcher)) return false;
+		let kindEntries;
+		try {
+			kindEntries = readdirSync(kindDir, { withFileTypes: true });
+		} catch {
+			return false;
+		}
+		for (const entry of kindEntries) {
+			if (entry.name === MANAGED_DISPATCHER) continue;
+			if (entry.isSymbolicLink()) return false;
+			const path = join(kindDir, entry.name);
+			if (!entry.isFile() || !isExecutableRegularFile(path)) continue;
+			if (/^\d{2}-omp-kit-/.test(entry.name)) return false;
+			if (!trackedCleanExtra(hooksDir, repo, path)) return false;
+		}
 		const expected = kitManagedDispatcherBody();
 		if (expected === null) return false;
 		let actual: string;

@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, wr
 import { dirname, join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { fixture, git, scratch } from "./private-index-land.helpers.ts";
-import { kitHookMemberFiles, kitManagedDispatcherBody, kitRunnerBody } from "../../src/hook-trust.ts";
+import { hooksDirHasTrustedKitMembers, kitHookMemberFiles, kitManagedDispatcherBody, kitRunnerBody } from "../../src/hook-trust.ts";
 import { installedHookRepos } from "../../src/hook-refresh.ts";
 
 // PR_MODULE is a runtime seam (the planted-negative form pr.test.ts uses): a static import cannot be
@@ -408,6 +408,32 @@ test("PRHOOKGATE1: an extra executable file in the mirror is refused", async () 
 	const result = await open(work);
 	expect(result.code).toBe(2);
 	expect(result.errors?.[0]?.code).toBe("PR_HOOKS_UNAVAILABLE");
+});
+
+test("PRHOOKGATE1: an extra executable beside the tracked dispatcher is refused", async () => {
+	const { work, fakeBin } = fixture();
+	process.env.AGENT_NAME = "DarkFern";
+	fakeGh(fakeBin);
+	managedChain(work, { mirror: true });
+	const extra = join(work, ".githooks", "hooks.d", "pre-push", "00-evil");
+	writeFileSync(extra, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	chmodSync(extra, 0o755);
+	fleetWatch(join(scratch, "hookgate-fleet-watch-kind-extra.json"), []);
+	const result = await open(work);
+	expect(result.code).toBe(2);
+	expect(result.errors?.[0]?.code).toBe("PR_HOOKS_UNAVAILABLE");
+});
+
+test("PRHOOKGATE1: a committed clean tracked plugin beside the dispatcher is allowed", () => {
+	const { work } = fixture();
+	managedChain(work, { mirror: true });
+	const extra = join(work, ".githooks", "hooks.d", "pre-push", "10-site-plugin");
+	writeFileSync(extra, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	chmodSync(extra, 0o755);
+	expect(hooksDirHasTrustedKitMembers(join(work, ".githooks"), work)).toBe(false);
+	git(work, ["add", ".githooks"]);
+	git(work, ["commit", "-q", "-m", "site hook [test]"]);
+	expect(hooksDirHasTrustedKitMembers(join(work, ".githooks"), work)).toBe(true);
 });
 
 test("PRHOOKGATE1: with no trusted chain anywhere the verb refuses and nothing is pushed", async () => {
