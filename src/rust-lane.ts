@@ -5,7 +5,7 @@
  * slice, the rch remote-proof test, land receipts and the nightly evidence
  * pack. Commands are the exact §7.3 forms from the rust-port plan.
  */
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, type Dirent } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { PacketRole } from "./bead-packet.ts";
@@ -301,6 +301,50 @@ export async function rustLandGateRefusal(repo: string, input: RustLandGateInput
 	}
 }
 
+/** The reviewed empty Rust scaffold manifest (rust/Cargo.toml); only byte-identical manifests are exempt. */
+const EMPTY_RUST_SCAFFOLD_MANIFEST = [
+	"[workspace]",
+	"resolver = \"2\"",
+	"# No members yet: the port consumes nothing, so the consumed set is empty and",
+	"# legitimate (docs/rust-port/SIBLING-SURFACE.md \"Consumed symbols\"). Add each",
+	"# pipeline-* crate here with its gate bead when written; never to work around",
+	"# Rule 1 (no [patch], no path edge, registry resolve only).",
+	"members = []",
+	"",
+	"[workspace.dependencies]",
+	"# Rule 1 / Rule 4: the single fleet edge, exact-pinned, default-features off.",
+	"# Bump only on a sibling release; the pin is the audit trail. A caret range",
+	"# (or any non-= requirement) fails scripts/check-sibling-discipline.sh.",
+	"asupersync = { version = \"=0.6.0\", default-features = false }",
+	"",
+].join("\n");
+
+function hasNestedCargoManifest(dir: string, rootManifest: string): boolean {
+	let entries: Dirent[];
+	try { entries = readdirSync(dir, { withFileTypes: true }); }
+	catch { return true; }
+	for (const entry of entries) {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			if (hasNestedCargoManifest(full, rootManifest)) return true;
+		} else if (entry.isSymbolicLink() || (entry.name === "Cargo.toml" && resolve(full) !== resolve(rootManifest))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** Only the exact reviewed scaffold manifest with no nested crate manifests has no Rust targets; anything else takes the gates. */
+export function rustWorkspaceIsEmpty(rustDir: string): boolean {
+	const manifestPath = join(rustDir, "Cargo.toml");
+	if (!existsSync(manifestPath)) return false;
+	let manifest: string;
+	try { manifest = readFileSync(manifestPath, "utf8"); }
+	catch { return false; }
+	if (manifest !== EMPTY_RUST_SCAFFOLD_MANIFEST) return false;
+	return !hasNestedCargoManifest(rustDir, manifestPath);
+}
+
 /** Verify's landed-export replay: G1, G2 and G8 through rch, never a local cargo verdict. */
 export async function rustVerifyGateOnExport(
 	exportDir: string, env: Record<string, string>, log: string[],
@@ -308,6 +352,10 @@ export async function rustVerifyGateOnExport(
 ): Promise<string | null> {
 	if (!existsSync(join(exportDir, "rust"))) return null;
 	const cwd = join(exportDir, "rust");
+	if (rustWorkspaceIsEmpty(cwd)) {
+		log.push("rust verify gates SKIPPED on the export: empty Cargo workspace (zero members and no crate manifests)");
+		return null;
+	}
 	const outcome = await runRustGateSet({
 		repo: exportDir, cwd, candidate: "landed-export", base: null, crate: "workspace",
 		stage: "verify", runner, env, record: true,
