@@ -21,6 +21,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 from typing import Optional
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -409,6 +410,45 @@ class Surface(unittest.TestCase):
                 os.kill(pid, signal.SIGKILL)
             self.assertEqual(status, 0)
             self.assertTrue(os.path.isdir(path))
+
+    def test_duplicate_mkdir_success_collision_keeps_live_owner_and_retries(self) -> None:
+        # NFSSCRATCHOWN1 (ompkit-ok8mp): on NFS/ovnfs duplicate mkdir success must not let a second
+        # allocator remove or overwrite the live owner; the O_EXCL .owner claim decides ownership.
+        root = kitlib_tmp.owned_tmp("kitlib-owner-collision-root", auto_cleanup=False)
+        try:
+            winner = os.path.join(root.path, f"dup.{os.getpid()}.aaaaaa")
+            os.mkdir(winner, 0o700)
+            with open(os.path.join(winner, ".owner"), "w", encoding="utf-8") as handle:
+                handle.write("pid=other\nlabel=dup\nrepo=/\ncreated=2000-01-01T00:00:00Z\n")
+            with open(os.path.join(winner, "live"), "w", encoding="utf-8") as handle:
+                handle.write("first owner bytes\n")
+            real_mkdir = os.mkdir
+
+            def duplicate_mkdir(path: str, mode: int = 0o777) -> None:
+                try:
+                    real_mkdir(path, mode)
+                except FileExistsError:
+                    if path == winner:
+                        return
+                    raise
+
+            choices = iter("aaaaaabbbbbb")
+            with mock.patch.object(kitlib_tmp.os, "mkdir", side_effect=duplicate_mkdir), \
+                 mock.patch.object(kitlib_tmp.secrets, "choice", side_effect=lambda alphabet: next(choices)):
+                loser = kitlib_tmp.owned_tmp("dup", root=root.path, auto_cleanup=False)
+            try:
+                self.assertNotEqual(loser.path, winner)
+                self.assertTrue(loser.path.endswith(f"dup.{os.getpid()}.bbbbbb"), loser.path)
+                with open(os.path.join(winner, "live"), encoding="utf-8") as handle:
+                    self.assertEqual(handle.read(), "first owner bytes\n")
+                with open(os.path.join(winner, ".owner"), encoding="utf-8") as handle:
+                    self.assertIn("pid=other", handle.read())
+                with open(os.path.join(loser.path, ".owner"), encoding="utf-8") as handle:
+                    self.assertIn(f"pid={os.getpid()}", handle.read())
+            finally:
+                loser.cleanup()
+        finally:
+            root.cleanup()
 
     def test_cleanup_and_cleanup_all_remove_a_tree_holding_0555_dirs(self) -> None:
         for remove in ("cleanup", "all"):

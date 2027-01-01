@@ -167,26 +167,6 @@ kitlib_tmp() {
 	if [ -n "$kitlib__tmp_auto" ]; then
 		kitlib__tmp_install_traps || return 2
 	fi
-	kitlib__tmp_path=
-	kitlib__tmp_try=0
-	while [ "$kitlib__tmp_try" -lt 16 ]; do
-		kitlib__tmp_try=$((kitlib__tmp_try + 1))
-		kitlib__tmp_suffix || continue
-		kitlib__tmp_candidate=$kitlib__tmp_root/$2.$$.$kitlib__tmp_out
-		if mkdir -m 0700 -- "$kitlib__tmp_candidate" 2>/dev/null; then
-			kitlib__tmp_path=$kitlib__tmp_candidate
-			break
-		fi
-	done
-	if [ -z "$kitlib__tmp_path" ]; then
-		printf "kitlib tmp: could not create a dir for label '%s' under '%s'\n" "$2" "$kitlib__tmp_root" >&2
-		return 1
-	fi
-	if [ -n "$kitlib__tmp_auto" ]; then
-		KITLIB__TMP_DIRS=$KITLIB__TMP_DIRS$kitlib__tmp_path$KITLIB__TMP_NL
-	else
-		KITLIB__TMP_KEPT=$KITLIB__TMP_KEPT$kitlib__tmp_path$KITLIB__TMP_NL
-	fi
 	kitlib__tmp_repo=$(pwd 2>/dev/null) || kitlib__tmp_repo=/
 	case $kitlib__tmp_repo in
 		/*) ;;
@@ -208,17 +188,60 @@ kitlib_tmp() {
 	else
 		kitlib__tmp_owner=$(printf 'pid=%s\nlabel=%s\nrepo=%s\ncreated=%s\n' "$$" "$2" "$kitlib__tmp_repo" "$kitlib__tmp_created")
 	fi
-	if ! (
-		umask 077 &&
-		set -C &&
-		{
-			printf '%s\n' "$kitlib__tmp_owner"
-			[ -z "${KITLIB_TMP_BEAD:-}" ] || printf 'bead=%s\n' "$KITLIB_TMP_BEAD"
-		} >"$kitlib__tmp_path/.owner"
-	); then
-		kitlib_tmp_cleanup "$kitlib__tmp_path"
-		printf "kitlib tmp: could not write '%s/.owner'\n" "$kitlib__tmp_path" >&2
+	kitlib__tmp_path=
+	kitlib__tmp_owner_failed=
+	kitlib__tmp_try=0
+	while [ "$kitlib__tmp_try" -lt 16 ]; do
+		kitlib__tmp_try=$((kitlib__tmp_try + 1))
+		kitlib__tmp_suffix || continue
+		kitlib__tmp_candidate=$kitlib__tmp_root/$2.$$.$kitlib__tmp_out
+		mkdir -m 0700 -- "$kitlib__tmp_candidate" 2>/dev/null || continue
+		# NFSSCRATCHOWN1 (ompkit-ok8mp): two concurrent mkdir calls can both succeed on NFS/ovnfs,
+		# so the exclusive .owner claim is the one ownership decision. A refused claim leaves the
+		# live owner's directory and bytes untouched and retries a fresh suffix.
+		if ! (
+			umask 077 &&
+			set -C &&
+			: >"$kitlib__tmp_candidate/.owner"
+		) 2>/dev/null; then
+			if [ -e "$kitlib__tmp_candidate/.owner" ] || [ -L "$kitlib__tmp_candidate/.owner" ]; then
+				continue
+			fi
+			kitlib__tmp_owner_failed=$kitlib__tmp_candidate
+			rmdir -- "$kitlib__tmp_candidate" 2>/dev/null || :
+			continue
+		fi
+		# The exclusive create succeeded, so this incomplete claim is ours: require both body
+		# writes and remove the empty/partial .owner and dir instead of publishing a dead owner.
+		if ! (
+			umask 077 &&
+			{
+				printf '%s\n' "$kitlib__tmp_owner" || exit 1
+				if [ -n "${KITLIB_TMP_BEAD:-}" ]; then
+					printf 'bead=%s\n' "$KITLIB_TMP_BEAD" || exit 1
+				fi
+			} >>"$kitlib__tmp_candidate/.owner"
+		) 2>/dev/null; then
+			rm -f -- "$kitlib__tmp_candidate/.owner" 2>/dev/null || :
+			rmdir -- "$kitlib__tmp_candidate" 2>/dev/null || :
+			kitlib__tmp_owner_failed=$kitlib__tmp_candidate
+			break
+		fi
+		kitlib__tmp_path=$kitlib__tmp_candidate
+		break
+	done
+	if [ -z "$kitlib__tmp_path" ]; then
+		if [ -n "$kitlib__tmp_owner_failed" ]; then
+			printf "kitlib tmp: could not write '%s/.owner'\n" "$kitlib__tmp_owner_failed" >&2
+		else
+			printf "kitlib tmp: could not create a dir for label '%s' under '%s'\n" "$2" "$kitlib__tmp_root" >&2
+		fi
 		return 1
+	fi
+	if [ -n "$kitlib__tmp_auto" ]; then
+		KITLIB__TMP_DIRS=$KITLIB__TMP_DIRS$kitlib__tmp_path$KITLIB__TMP_NL
+	else
+		KITLIB__TMP_KEPT=$KITLIB__TMP_KEPT$kitlib__tmp_path$KITLIB__TMP_NL
 	fi
 	chmod 0600 "$kitlib__tmp_path/.owner"
 	eval "$1=\$kitlib__tmp_path"

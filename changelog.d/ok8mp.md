@@ -1,0 +1,1 @@
+- Scratch allocation in the shell, Python and TypeScript allocators now treats the exclusive `.owner` claim as the single owner decision: when a network filesystem answers duplicate `mkdir` success, the losing caller retries a fresh path instead of deleting the live owner's directory.

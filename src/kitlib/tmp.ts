@@ -44,7 +44,7 @@
  * no open fds) like any other.
  */
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recursiveCopyFailureCode } from "./copy.ts";
@@ -266,31 +266,47 @@ export function ownedTmp(label: string, opts: { root?: string; bead?: string; au
 	if (!statSync(root).isDirectory()) throw new Error(`kitlib tmp: root '${root}' is not a directory`);
 	const autoCleanup = opts.autoCleanup !== false;
 	if (autoCleanup) installHooks();
-	let path = "";
-	for (let attempt = 0; path === ""; attempt++) {
-		const candidate = join(root, `${label}.${process.pid}.${suffix()}`);
-		try {
-			mkdirSync(candidate, { mode: 0o700 });
-			path = candidate;
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt + 1 >= CREATE_ATTEMPTS) throw error;
-		}
-	}
-	if (autoCleanup) liveDirs.add(path);
 	const created = new Date().toISOString();
 	const lines = [`pid=${process.pid}`, `label=${label}`, `repo=${ownerRepo()}`];
 	if (processStart === undefined || processStart === null) lines.push(`created=${created}`);
 	else lines.push(`process_start=${processStart}`, `created_at=${created}`, `argv0=${process.execPath}`);
 	if (opts.bead !== undefined) lines.push(`bead=${opts.bead}`);
-	try {
-		chmodSync(path, 0o700);
-		writeFileSync(join(path, ".owner"), `${lines.join("\n")}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
-		chmodSync(join(path, ".owner"), 0o600);
-	} catch (error) {
-		rmSync(path, { recursive: true, force: true });
-		liveDirs.delete(path);
-		throw error;
+	let path = "";
+	for (let attempt = 0; path === ""; attempt++) {
+		const candidate = join(root, `${label}.${process.pid}.${suffix()}`);
+		try {
+			mkdirSync(candidate, { mode: 0o700 });
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST" || attempt + 1 >= CREATE_ATTEMPTS) throw error;
+			continue;
+		}
+		// NFSSCRATCHOWN1 (ompkit-ok8mp): two concurrent mkdir calls can both succeed on NFS/ovnfs,
+		// so the exclusive .owner write is the one ownership claim. A refused claim leaves the live
+		// owner's directory and bytes untouched and retries a fresh suffix.
+		const owner = join(candidate, ".owner");
+		try {
+			writeFileSync(owner, `${lines.join("\n")}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "EEXIST") {
+				if (attempt + 1 >= CREATE_ATTEMPTS) throw error;
+				continue;
+			}
+			try {
+				rmdirSync(candidate);
+			} catch { /* not empty or already owned: leave it */ }
+			throw error;
+		}
+		try {
+			chmodSync(candidate, 0o700);
+			chmodSync(owner, 0o600);
+		} catch (error) {
+			rmSync(candidate, { recursive: true, force: true });
+			throw error;
+		}
+		path = candidate;
 	}
+	if (autoCleanup) liveDirs.add(path);
 	return {
 		path,
 		rootBasis: resolved.basis,
