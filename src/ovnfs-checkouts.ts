@@ -5,6 +5,7 @@ import { createConnection } from "node:net";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { runSync } from "./kitlib/run.ts";
 import type { RunResult } from "./kitlib/run.ts";
+import { fenceCustodyRemoval, removeNativeCheckout } from "./custody-native-proof.ts";
 
 /**
  * LANDREAPDEFAULT1 (ompkit-1ra0d.201): after a successful land publication,
@@ -29,6 +30,8 @@ export type OvnfsCheckoutRow = {
   touched: string | null;
   /** The creating omp session id from `ovnfs ls --json`; null when ovnfs recorded none. */
   session: string | null;
+  /** The native checkout instance id from `ovnfs ls --json`; null when ovnfs recorded none. */
+  id?: string | null;
 };
 
 export type OvnfsKept = { name: string; unappliedPaths: string[] };
@@ -55,7 +58,6 @@ export type BlobIdentity = { present: boolean; oid: string | null; mode: string 
 
 const LS_DEADLINE_S = 3;
 const DIFF_DEADLINE_S = 2;
-const RM_DEADLINE_S = 5;
 const GIT_DEADLINE_S = 3;
 const MAX_OUTPUT_BYTES = 1 << 20;
 // Wire generation emitted by ovnfs v0.7.0 in Status and admin Welcome, not its build version.
@@ -195,7 +197,7 @@ function readLsList(parsed: unknown): unknown {
 function toCheckoutRow(entry: unknown): OvnfsCheckoutRow | null {
   if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
   if (!("name" in entry) || !("path" in entry) || !("source" in entry) || !("dirty" in entry)) return null;
-  const record = entry as { name: unknown; path: unknown; source: unknown; dirty: unknown; created?: unknown; touched?: unknown; session?: unknown };
+  const record = entry as { name: unknown; path: unknown; source: unknown; dirty: unknown; created?: unknown; touched?: unknown; session?: unknown; id?: unknown };
   if (typeof record.name !== "string" || typeof record.path !== "string" || typeof record.source !== "string") return null;
   if (!isValidCheckoutName(record.name)) return null;
   if (typeof record.dirty !== "boolean") return null;
@@ -207,6 +209,7 @@ function toCheckoutRow(entry: unknown): OvnfsCheckoutRow | null {
     created: typeof record.created === "string" ? record.created : null,
     touched: typeof record.touched === "string" ? record.touched : null,
     session: typeof record.session === "string" && record.session !== "" ? record.session : null,
+    id: typeof record.id === "string" && record.id !== "" ? record.id : null,
   };
 }
 
@@ -486,16 +489,6 @@ function gitCheckIgnored(repo: string, path: string): boolean | null {
   return null;
 }
 
-function removeCheckout(cwd: string, name: string): boolean {
-  if (!isValidCheckoutName(name)) return false;
-  try {
-    const run = runSync(["ovnfs", "rm", name], { cwd, deadline_s: RM_DEADLINE_S, max_output_bytes: 256 * 1024 });
-    return !run.timed_out && !run.killed && !run.truncated && run.rc === 0;
-  } catch {
-    return false;
-  }
-}
-
 function sameDiff(a: OvnfsDiffChange[], b: OvnfsDiffChange[]): boolean {
   if (a.length !== b.length) return false;
   const key = (entry: OvnfsDiffChange): string => `${entry.status}\0${entry.path}`;
@@ -656,17 +649,21 @@ function judgeAndRemoveRow(args: {
   if (performance.now() - started > budgetMs) {
     return keep(["<rm-timeout>"], `Kept ${row.name}: sweep budget expired before rm.`, { overlaps: true, scan: "TIMED_OUT" });
   }
-  if (removeCheckout(repo, row.name)) {
-    return {
-      removed: [row.name],
-      kept: [],
-      matching: [row.name],
-      overlaps: true,
-      scan: "OK",
-      note: `Removed ovnfs checkout ${row.name}.`,
-    };
+  const fenced = fenceCustodyRemoval({
+    repo, name: row.name, checkoutRoot: row.path, listedInstance: row.id ?? null, touched: row.touched,
+    landedRev, changes: first.changes,
+    readNativeInstance: (name) => { const listed = listOvnfsCheckouts(repo); return "unavailable" in listed ? null : (listed.rows.find((candidate) => candidate.name === name)?.id ?? null); },
+    remove: (fence) => removeNativeCheckout(repo, row.name, fence),
+    readbackInstance: (name, instance) => { const listed = listOvnfsCheckouts(repo); return "unavailable" in listed ? "unknown" : listed.rows.some((candidate) => candidate.name === name && candidate.id === instance) ? "present" : "absent"; },
+  });
+  if (fenced.ok) {
+    return { removed: [row.name], kept: [], matching: [row.name], overlaps: true, scan: "OK", note: `Removed ovnfs checkout ${row.name}.` };
   }
-  return keep(["<rm-failed>"], `Kept ${row.name}: rm failed. Land stays PUSHED; remove it with \`ovnfs rm ${row.name}\`.`, { matching: [row.name], overlaps: true });
+  const tag = fenced.code === "CUSTODY_NATIVE_INSTANCE_MISMATCH" ? "<native-instance-mismatch>"
+    : fenced.code === "CUSTODY_BYTES_INCOMPLETE" || fenced.code === "CUSTODY_BYTES_MISMATCH" ? "<custody-bytes-unproven>"
+    : fenced.code === "CUSTODY_RETAINED_REF_UNRESOLVED" ? "<canonical-ref-unresolved>"
+    : fenced.code === "CUSTODY_READBACK_MISMATCH" ? "<readback-unverified>" : "<rm-failed>";
+  return keep([tag], `Kept ${row.name}: ${fenced.message}.`, { matching: [row.name], overlaps: true });
 }
 
 /**

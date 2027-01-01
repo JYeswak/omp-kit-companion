@@ -8,7 +8,11 @@ export function writeFakeOvnfs(fakeBin: string): void {
 		"case \"$1\" in",
 		"  ls)",
 		"    if [ \"$OVNFS_FAIL\" = \"ls\" ]; then printf 'ovnfs ls boom\\n' >&2; exit 1; fi",
-		"    printf '%s' \"$OVNFS_LS_JSON\"",
+		"    if [ -n \"$OVNFS_RM_LOG\" ] && [ -s \"$OVNFS_RM_LOG\" ]; then",
+		"      printf '%s' \"$OVNFS_LS_JSON\" | python3 -c 'import json,os,sys; d=json.load(sys.stdin); gone=set(open(os.environ[\"OVNFS_RM_LOG\"]).read().split()); d[\"checkouts\"]=[r for r in d.get(\"checkouts\",[]) if r.get(\"name\") not in gone]; json.dump(d,sys.stdout)'",
+		"    else",
+		"      printf '%s' \"$OVNFS_LS_JSON\"",
+		"    fi",
 		"    ;;",
 		"  diff)",
 		"    if [ \"$OVNFS_FAIL\" = \"diff\" ]; then printf 'ovnfs diff boom\\n' >&2; exit 1; fi",
@@ -45,7 +49,7 @@ export function checkoutSetup(work: string, names: { name: string; files: Record
 			if (parts.length > 1) mkdirSync(join(coDir, ...parts.slice(0, -1)), { recursive: true });
 			writeFileSync(join(coDir, rel), content);
 		}
-		rows.push({ name: entry.name, path: coDir, source: repo, dirty: true, created: new Date().toISOString(), touched: entry.touched ?? new Date().toISOString() });
+		rows.push({ name: entry.name, id: `instance-${entry.name}`, path: coDir, source: repo, dirty: true, created: new Date().toISOString(), touched: entry.touched ?? new Date().toISOString() });
 		writeFileSync(join(diffDir, `${entry.name}.json`), JSON.stringify({ changes: entry.diff }));
 	}
 	return { lsJson: JSON.stringify({ checkouts: rows }), diffDir, rmLog };

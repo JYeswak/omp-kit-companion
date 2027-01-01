@@ -156,8 +156,10 @@ export function removeManagedCheckout(cwd: string, name: string, fence: { instan
 	const listed = listOvnfsCheckouts(cwd);
 	if ("unavailable" in listed) return false;
 	const row = listed.rows.find((candidate) => candidate.name === name);
-	if (row === undefined || (row.touched ?? null) !== fence.touched) return false;
-	const run = runSync(["ovnfs", "rm", name, "--if-id", fence.instance], { cwd, deadline_s: OVNFS_DEADLINE_S, max_output_bytes: 256 * 1024 });
+	const nativeInstance = row !== undefined && typeof row.id === "string" && row.id !== "" ? row.id : null;
+	if (row === undefined || nativeInstance === null || (row.touched ?? null) !== fence.touched) return false;
+	const args = ["ovnfs", "rm", name, "--if-id", nativeInstance, ...(fence.touched ? ["--if-touched", fence.touched] : [])];
+	const run = runSync(args, { cwd, deadline_s: OVNFS_DEADLINE_S, max_output_bytes: 256 * 1024 });
 	return run.rc === 0 && !run.timed_out && !run.killed && !run.truncated;
 }
 
