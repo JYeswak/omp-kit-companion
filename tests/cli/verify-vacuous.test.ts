@@ -103,6 +103,8 @@ test("a box whose expectation is not met keeps its own detail, not a vacuous one
 // VACUOUSBOX2 (ompkit-2yhml). VERIFY_MODULE indirection means this same file fails
 // against the parent's src/verify.ts (no witness gate there) and passes with the fix.
 const witnessModule = await import(process.env.VERIFY_MODULE ?? "../../src/verify.ts");
+// MIXEDWITNESS1 (ompkit-doud3r): VERIFY_WITNESS_MODULE lets the planted-parent box load the parent's src/verify-witness.ts.
+const witnessPathModule = await import(process.env.VERIFY_WITNESS_MODULE ?? new URL("../../src/verify-witness.ts", import.meta.url).href);
 const { parseBoxes, boxRole, isPlantedWitness, isControlBox, witnessRunsAgainstParent, judgeWitness, parentShowsTestFailure, verifyBead: witnessVerifyBead } = witnessModule;
 
 async function expiredPageReplay(name: string, command: string) {
@@ -513,6 +515,144 @@ test("mixed-tree planted: added test passing on parent source is VACUOUS without
 	expect(res.acts).toEqual([]);
 	expect(res.log).toContain("mixed-tree replay VACUOUS");
 	expect(res.log).not.toContain("WITNESS_UNJUDGED");
+});
+
+const appClockTest = (expected: boolean) => `import { expect, test } from "bun:test";\nimport { reviewed } from "../src/clock-review.js";\ntest("clock review", () => expect(reviewed).toBe(${expected}));\n`;
+
+test("mixed-tree-paths unit: repo test layout and box-named paths select only changed A/M tests", () => {
+	const { mixedTreeTestPaths, isTestLayoutPath, witnessTestPaths, parentShowsOnlyLoadFailure } = witnessPathModule;
+	expect(typeof mixedTreeTestPaths).toBe("function");
+	expect(isTestLayoutPath("apps/cfs-time-clock-worker/test/clock-review.test.ts")).toBe(true);
+	expect(isTestLayoutPath("apps/cfs-time-clock-worker/test/helpers.ts")).toBe(true);
+	expect(isTestLayoutPath("scripts/sandbox/tests/case.sh")).toBe(true);
+	expect(isTestLayoutPath("tests/cli/verify-vacuous.test.ts")).toBe(true);
+	expect(isTestLayoutPath("src/feature.ts")).toBe(false);
+	expect(isTestLayoutPath("../escape.test.ts")).toBe(false);
+	expect(isTestLayoutPath("/abs/test.ts")).toBe(false);
+	const changed = [
+		{ status: "M", path: "apps/cfs-time-clock-worker/test/clock-review.test.ts" }, { status: "A", path: "scripts/sandbox/tests/case.sh" },
+		{ status: "M", path: "apps/cfs-time-clock-worker/checks/clock-review.ts" }, { status: "M", path: "tests/witness.test.ts" },
+		{ status: "D", path: "tests/deleted.test.ts" }, { status: "M", path: "../outside.test.ts" },
+		{ status: "M", path: "/absolute/test.ts" }, { status: "M", path: "src/product.ts" },
+	];
+	const commands = ["sh scripts/plant-parent.sh src/product.ts PRODUCT_MODULE -- bun test ./tests/witness.test.ts", "bun test ./apps/cfs-time-clock-worker/checks/clock-review.ts"];
+	expect(mixedTreeTestPaths(changed, commands)).toEqual([
+		"apps/cfs-time-clock-worker/test/clock-review.test.ts",
+		"scripts/sandbox/tests/case.sh",
+		"apps/cfs-time-clock-worker/checks/clock-review.ts",
+		"tests/witness.test.ts",
+	]);
+	expect(mixedTreeTestPaths([{ status: "M", path: "src/feature.ts" }], ["sh scripts/plant-parent.sh src/feature.ts FEATURE_MODULE -- bun test ./tests/x.test.ts"])).toEqual([]);
+	expect(witnessTestPaths("tests/a.test.ts\0apps/cfs-time-clock-worker/test/clock-review.test.ts\0../bad.test.ts\0/abs.test.ts\0src/c.ts\0")).toEqual([
+		"tests/a.test.ts",
+		"apps/cfs-time-clock-worker/test/clock-review.test.ts",
+	]);
+	expect(witnessModule.witnessTestPaths("tests/a.test.ts\0apps/cfs-time-clock-worker/test/clock-review.test.ts")).toEqual([
+		"tests/a.test.ts",
+		"apps/cfs-time-clock-worker/test/clock-review.test.ts",
+	]);
+	expect(parentShowsOnlyLoadFailure("error: Could not find file 'tests/missing.test.ts'")).toBe(true);
+	expect(parentShowsOnlyLoadFailure("error: code 'MODULE_NOT_FOUND'")).toBe(true);
+	expect(parentShowsOnlyLoadFailure("error: Cannot find module './missing.js'\n 0 pass\n 1 fail\n 1 error")).toBe(true);
+	expect(parentShowsOnlyLoadFailure('Test filter "./apps/x/test/a.test.ts" had no matches in --cwd')).toBe(true);
+	expect(parentShowsOnlyLoadFailure("error: expect(received).toBe(expected)\n(fail) t")).toBe(false);
+	expect(witnessModule.parentShowsTestFailure("error: Could not find file 'tests/missing.test.ts'")).toBe(false);
+	expect(witnessModule.parentShowsTestFailure("error: MODULE_NOT_FOUND")).toBe(false);
+	expect(witnessModule.parentShowsTestFailure("# Unhandled error between tests\nerror: Cannot find module './missing.js'\n\n 0 pass\n 1 fail\n 1 error")).toBe(false);
+	expect(witnessModule.parentShowsTestFailure("error: expect(received).toBe(expected)\n(fail) t")).toBe(true);
+});
+
+test("mixed-tree-paths CFS shape: changed apps test failing by assertion at parent discriminates and closes", async () => {
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const { dir, bound } = await twoCommitRepo(
+		"mixed-tree-paths-cfs",
+		{
+			"apps/cfs-time-clock-worker/src/clock-review.js": "export const reviewed = true;\n",
+			"apps/cfs-time-clock-worker/test/clock-review.test.ts": appClockTest(true),
+		},
+		false,
+		{ "apps/cfs-time-clock-worker/src/clock-review.js": "export const reviewed = false;\n" },
+	);
+	const command = "bun test ./apps/cfs-time-clock-worker/test/clock-review.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: clock review accepts at landed commit \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code, res.log).toBe("CLOSED");
+	expect(res.log).toContain("mixed-tree replay DISCRIMINATING");
+	expect(res.log).toContain("tests apps/cfs-time-clock-worker/test/clock-review.test.ts");
+	expect(res.acts.some((act) => act[0] === "br" && act[1] === "update" && act.includes("--check-acceptance"))).toBe(true);
+});
+
+test("mixed-tree-paths box-named changed test outside test layout is overlaid and closes", async () => {
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const { dir, bound } = await twoCommitRepo(
+		"mixed-tree-paths-named",
+		{
+			"apps/cfs-time-clock-worker/src/clock-review.js": "export const reviewed = true;\n",
+			"apps/cfs-time-clock-worker/checks/clock-review.ts": appClockTest(true),
+		},
+		false,
+		{ "apps/cfs-time-clock-worker/src/clock-review.js": "export const reviewed = false;\n" },
+	);
+	const command = "bun test ./apps/cfs-time-clock-worker/checks/clock-review.ts";
+	const acceptance = `- [ ] [a] [build] planted: box-named clock review fails at parent source \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code, res.log).toBe("CLOSED");
+	expect(res.log).toContain("mixed-tree replay DISCRIMINATING");
+	expect(res.log).toContain("tests apps/cfs-time-clock-worker/checks/clock-review.ts");
+	expect(res.acts.some((act) => act[0] === "br" && act[1] === "update" && act.includes("--check-acceptance"))).toBe(true);
+});
+
+test("mixed-tree-paths parent missing module stays UNJUDGED without tracker act", async () => {
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const missingImport = `import { expect, test } from "bun:test";\nimport { reviewed } from "../src/new-review.js";\ntest("new review", () => expect(reviewed).toBe(true));\n`;
+	const { dir, bound } = await twoCommitRepo(
+		"mixed-tree-paths-missing",
+		{
+			"apps/cfs-time-clock-worker/src/new-review.js": "export const reviewed = true;\n",
+			"apps/cfs-time-clock-worker/test/clock-review.test.ts": missingImport,
+		},
+		false,
+		{},
+	);
+	const command = "bun test ./apps/cfs-time-clock-worker/test/clock-review.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: new review module exists at landed commit \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code, res.log).toBe("WITNESS_UNJUDGED");
+	expect(res.log).toContain("mixed-tree replay UNJUDGED");
+	expect(res.log).toContain("WITNESS_UNJUDGED");
+	expect(res.log).toContain("no tracker act ran");
+	expect(res.acts).toEqual([]);
+});
+
+test("mixed-tree-paths passing at parent source stays VACUOUS without tracker act", async () => {
+	expect(typeof witnessVerifyBead).toBe("function");
+	if (typeof witnessVerifyBead !== "function") return;
+	const { dir, bound } = await twoCommitRepo(
+		"mixed-tree-paths-vacuous",
+		{
+			"apps/cfs-time-clock-worker/test/clock-review.test.ts": appClockTest(true),
+		},
+		false,
+		{ "apps/cfs-time-clock-worker/src/clock-review.js": "export const reviewed = true;\n" },
+	);
+	const command = "bun test ./apps/cfs-time-clock-worker/test/clock-review.test.ts";
+	const acceptance = `- [ ] [a] [build] planted: clock review passes on parent source too \`${command}\` -> rc 0`;
+	const br = fakeBr(inReview(acceptance));
+	approveFixture("kit-1", acceptance, dir, bound);
+	const res = await witnessVerifyBead({ bead: "kit-1", exportSha: bound, repo: dir, actor: "Peer", env: br.env, family: "same (bun)" });
+	expect(res.code, res.log).toBe("VACUOUS_WITNESS");
+	expect(res.log).toContain("mixed-tree replay VACUOUS");
+	expect(res.log).not.toContain("WITNESS_UNJUDGED");
+	expect(res.acts).toEqual([]);
 });
 
 test("grep-l witness: parent rc 1 with no matches stays VACUOUS", () => {

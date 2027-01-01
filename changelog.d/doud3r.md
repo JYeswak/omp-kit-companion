@@ -1,0 +1,1 @@
+- Fixed: `omp-kit verify` mixed-tree replay now recognises changed test files outside the root `tests/` directory (for example `apps/*/test` and `scripts/sandbox/tests`) and files a witness box names, while keeping parent product files, treating missing files or module-load errors as unjudged, and refusing a witness whose test passes at the parent.
