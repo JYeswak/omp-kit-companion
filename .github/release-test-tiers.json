@@ -412,6 +412,7 @@
     "tests/cli/claim-checker-stream.test.ts": 6910,
     "tests/cli/claim-dependency.test.ts": 476,
     "tests/cli/claim-pid-reuse.test.ts": 79,
+    "tests/cli/claim-witness.test.ts": 2010,
     "tests/cli/claude-save.test.ts": 1494,
     "tests/cli/clean-closes.test.ts": 5378,
     "tests/cli/cli-dispatch.test.ts": 2128,

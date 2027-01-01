@@ -760,6 +760,8 @@ export async function preflightBead(act: Exclude<PreflightAct, "commit" | "publi
 			if (others.length >= limit) push("SEAT_BUSY", `${actor} already holds ${others.length} in_progress bead(s) besides ${id} (limit ${limit}): ${others.slice(0, 8).join(", ")}`,
 				`finish or release one before claiming another; the limit is ${limit} per seat (wip_limit in .beads/policy.yaml, or OMP_KIT_WIP_LIMIT)`);
 		}
+		// CLAIMWITNESS1 (ompkit-jxgpxy): judge planted [build] witnesses against the current parent tree at claim.
+		if (/\bplanted\s*:/i.test(bead.acceptanceText)) f.push(...await (await import("./claim-witness.ts")).claimWitnessFindings(repo, bead.acceptanceText, env));
 	}
 	if (act === "in-review") {
 		if (bead.status !== "in_progress") push("NOT_IN_PROGRESS", `${id} is ${bead.status}`, "only an in_progress bead moves to in_review");
