@@ -1,0 +1,2 @@
+- `omp-kit land` break-glass records now carry the project's isolation `mode` (`ovnfs` or `shared`) and the bead's `labels`, so a break-glass land can be told apart from a shared-lane land in audits and digest output.
+- `omp-kit land --checkout NAME --bead ID --review auto --message MSG` now inserts a `Bead: ID` trailer when the message lacks one and refuses `BEAD_TRAILER_MISMATCH` with nothing published when the message names another bead; the `--paths` form still carries the trailer in `--message`.
