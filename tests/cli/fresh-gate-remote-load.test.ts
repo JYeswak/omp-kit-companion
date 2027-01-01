@@ -4,7 +4,7 @@
 // default scripts/fresh-gate.sh) and run on a tiny archive against a stub transport (FRESH_GATE_REMOTE_CMD).
 // Coverage: scripts/fresh-gate.sh
 import { expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run";
@@ -116,8 +116,14 @@ function gateRun(mode: Record<string, string>) {
 		const state = join(dir, "state");
 		mkdirSync(home, { recursive: true, mode: 0o700 });
 		mkdirSync(state, { recursive: true, mode: 0o700 });
+		const archiveReal = realpathSync(archive);
+		const archiveStat = statSync(archiveReal);
+		const validationReceipt = join(state, "export-validated");
+		writeFileSync(validationReceipt, `${archiveReal}\n${archiveStat.dev}:${archiveStat.ino}\n`, { mode: 0o600 });
+		chmodSync(validationReceipt, 0o600);
 		const run = sh(dir, ["sh", join(dir, "harness.sh"), A, B], {
 			HOME: home, XDG_STATE_HOME: state,
+			OMP_KIT_ARCHIVE_VALIDATED: validationReceipt,
 			ARCHIVE_SUPPLIED: "0", WORK: work, ARCHIVE_DIR: archive, ROOT: repo, COMMIT: commit, SCRIPT_DIR: join(root, "scripts"),
 			// Both suites are added by the candidate: the load step judges every changed selected file.
 			CHANGED: `${A}\n${B}`, KITROOT_DIR: root, FRESH_GATE_LEDGER: join(work, "runs.jsonl"), FRESH_GATE_REMOTE: "1",

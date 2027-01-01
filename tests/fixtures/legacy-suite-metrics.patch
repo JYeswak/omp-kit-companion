@@ -169,7 +169,7 @@
      before = resource.getrusage(resource.RUSAGE_CHILDREN)
      record = Path(args.record)
      record.parent.mkdir(parents=True, exist_ok=True)
-@@ -308,22 +351,46 @@
+@@ -308,22 +351,43 @@
      # The native process writes directly to a retained file, never through a
      # helper-owned pipe/sink thread: even SIGKILL of this helper cannot discard
      # bytes the native process already flushed. Exec preserves its PID/group.
@@ -181,14 +181,7 @@
 -            "os.dup2(fd,1); os.dup2(fd,2); os.close(fd); "
 -            "os.execvp(sys.argv[2],sys.argv[2:])",
 -            str(fd), *command,
-+    with owned_tmp("suite-hermetic") as scratch:
-+        helper = str(Path(__file__).resolve().with_name("suite-hermetic-env.sh"))
-+        exec_marker = Path(scratch) / "exec-boundary.ns"
-+        wrapped = [
-+            "sh", helper, "--archive", os.path.abspath(args.cwd),
-+            "--scratch", scratch, "--suite", args.path,
-+            "--exec-marker", str(exec_marker),
-         ]
+-        ]
 -        result = run(launcher, cwd=args.cwd, deadline_s=args.deadline,
 -                     inherit_fds=(fd,), max_output_bytes=1 << 20)
 -    # Legacy helperless judge: no exec marker exists, so setup is not separable from run.
@@ -196,6 +189,11 @@
 -    finished_ns = time.time_ns()
 -    finished_ms = finished_ns // 1_000_000
 -    load_1m_end = sample_load()
++    with owned_tmp("suite-hermetic") as scratch:
++        helper = str(Path(__file__).resolve().with_name("suite-hermetic-env.sh"))
++        exec_marker = Path(scratch) / "exec-boundary.ns"
++        archive_path = os.path.abspath(args.cwd)
++        wrapped = ["sh", helper, "--archive", archive_path, *(["--working-tree"] if getattr(args, "working_tree", False) else []), "--scratch", scratch, "--suite", args.path, "--exec-marker", str(exec_marker)]
 +        # Tern-backed tests need their OMP source cache despite the isolated suite HOME.
 +        # The suite fence still denies writes outside its scratch and archive.
 +        if os.environ.get("OMP_KIT_OMP_SRC_CACHE"):
@@ -231,7 +229,7 @@
      after = resource.getrusage(resource.RUSAGE_CHILDREN)
      # Cross-process phase markers use wall time; elapsed_ms remains supervisor-measured.
      digest = hashlib.sha256()
-@@ -355,10 +422,11 @@
+@@ -355,10 +419,11 @@
             "output_sha256": digest.hexdigest(),
             "closure": {"kind": "whole-source-tree", "tree": args.tree},
             "timed_out": result.timed_out, "killed": result.killed}
@@ -244,7 +242,7 @@
              tokens = line.split()
              if len(tokens) >= 5 and tokens[0] == "Ran" and tokens[1].isdigit() and tokens[2] in ("test", "tests") and tokens[3] == "across":
                  summaries.append(int(tokens[1]))
-@@ -382,6 +450,8 @@
+@@ -382,6 +447,8 @@
      if not complete:
          print("SUITE_TIMING_INCOMPLETE: " + args.path, file=sys.stderr)
          return 125
@@ -253,7 +251,16 @@
      return result.rc if result.rc >= 0 else 128 - result.rc
  
  
-@@ -533,28 +603,66 @@
+@@ -469,7 +536,7 @@
+         child = [sys.executable, str(Path(__file__).resolve()), "run", "--record", str(record),
+                  "--path", path, "--runner", runner, "--tree", args.tree,
+                  "--cwd", args.cwd, "--deadline", str(args.deadline), "--workers", str(workers),
+-                 "--parent-fd", str(parent_reader)]
++                 "--parent-fd", str(parent_reader), *(["--working-tree"] if getattr(args, "working_tree", False) else [])]
+         wait_ms = max(0, time.monotonic_ns() - queued_ns) / 1_000_000
+         child.extend(["--wait-ms", repr(wait_ms)])
+         if args.loopback_port is not None:
+@@ -533,28 +600,66 @@
      return code
  
  
@@ -328,13 +335,12 @@
      for index, path in enumerate(selected):
          ceiling = policy["grandfathered"].get(path, policy["cap_s"])
          directory = Path(args.records) / str(index)
-@@ -562,11 +670,11 @@
-             cwd=args.cwd, tree=args.tree, records=str(directory), summary=str(directory / "wave.json"),
+@@ -563,10 +668,11 @@
              runner="bun" if path.endswith((".ts", ".tsx", ".js", ".mts", ".cts")) else "scripts",
              paths=[path] * args.workers, workers=args.workers, deadline=ceiling * allowance,
--            bun_config=str(Path(args.cwd) / "bunfig.toml"), loopback_port=None, load_wave=True,
+             bun_config=str(Path(args.cwd) / "bunfig.toml"), loopback_port=None, load_wave=True,
 -        )
-+            bun_config=str(Path(args.cwd) / "bunfig.toml"), loopback_port=None, load_wave=True)
++            working_tree=getattr(args, "working_tree", False))
          started = time.monotonic()
          load1 = os.getloadavg()[0]
 -        with owned_tmp("loadgate-wave", root=str(Path(args.cwd).resolve() / "var" / "agent-tmp")) as scratch:
@@ -343,7 +349,7 @@
              inherited_tmp = os.environ.get("TMPDIR")
              os.environ["TMPDIR"] = scratch
              try:
-@@ -575,18 +683,19 @@
+@@ -575,18 +681,19 @@
                  print("LOADGATE1: " + str(error), file=sys.stderr)
                  code = 1
              finally:
@@ -373,7 +379,7 @@
      return 0
  
  
-@@ -612,11 +721,7 @@
+@@ -612,11 +719,7 @@
      identity.add_argument("--root", required=True)
      identity.add_argument("--scope", choices=("full", "focused"), required=True)
      subs.add_parser("runtime")
@@ -386,24 +392,33 @@
      subs.add_parser("runtime-environment", help="Print the judged runtime and its admitted environment")
      subs.add_parser("judging-files", help="Print the canonical judged-file closure, one repository-relative path per line")
      subs.add_parser("shell-environment", help="Print a shell-quoted allowlisted env invocation")
-@@ -633,6 +738,8 @@
+@@ -633,6 +736,9 @@
      child.add_argument("--wait-ms", type=float, default=0)
      child.add_argument("--loopback-port", type=int)
      child.add_argument("--parent-fd", type=int)
++    child.add_argument("--working-tree", action="store_true")
 +    # Only the trusted full-suite supervisor supplies context and opens fd 9.
 +    child.add_argument("--failure-context", nargs=5, metavar=("COMMIT", "ROLE", "CHECKS", "ORIGIN", "RUN_ID"))
      child.add_argument("command", nargs=argparse.REMAINDER)
      bundle = subs.add_parser("collect")
      for option in ("records", "declared", "output", "csv", "cwd"):
-@@ -650,7 +757,7 @@
+@@ -645,13 +751,14 @@
+     batch.add_argument("--runner", choices=("bun", "sh", "python3", "scripts"), required=True)
+     batch.add_argument("--deadline", type=float, required=True)
+     batch.add_argument("--workers", type=int, required=True)
+-    batch.add_argument("--loopback-port", type=int)
++    batch.add_argument("--loopback-port", type=int); batch.add_argument("--working-tree", action="store_true")
+     batch.add_argument("paths", nargs="+")
      batch.add_argument("--bun-config", default="/dev/null")
      stress = subs.add_parser("load")
      for option in ("records", "cwd", "tree", "changed-files", "policy-root"):
 -        stress.add_argument("--" + option, required=True)
 +        stress.add_argument("--" + option)
      stress.add_argument("--workers", type=int, default=max(2, min(6, (os.cpu_count() or 4) // 4)))
++    stress.add_argument("--working-tree", action="store_true")
      stress.add_argument("paths", nargs="*")
      args = parser.parse_args()
+     try:
 @@ -674,11 +781,10 @@
              pin_runtime()
              print(runtime_identity())

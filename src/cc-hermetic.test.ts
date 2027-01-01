@@ -23,7 +23,7 @@ test("suite wrapper leaves run-scoped CC sentinel empty; unwrapped CLI is the pl
 	const env = { ...process.env, CC_STATE: store, OMP_KIT_CC: "1", OMP_KIT_SUITE_HERMETIC_ENABLE: "0" };
 	const cli = [process.execPath, resolve("src/cli.ts"), "--help"];
 	for (const enabled of ["0", "1"]) {
-		const wrapped = await run(["sh", "scripts/suite-hermetic-env.sh", "--archive", process.cwd(), "--scratch", root, "--suite", "ccleak", "--", ...cli], {
+		const wrapped = await run(["sh", "scripts/suite-hermetic-env.sh", "--working-tree", "--archive", process.cwd(), "--scratch", root, "--suite", "ccleak", "--", ...cli], {
 			env: { ...env, OMP_KIT_SUITE_HERMETIC_ENABLE: enabled }, deadline_s: 10,
 		});
 		expect(wrapped.rc).toBe(0);
