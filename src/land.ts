@@ -33,7 +33,7 @@ import { insertLandTrailers, parseLandMessageTrailers } from "./land-trailers.ts
 export { PIPELINE_LAND_ENV, readBreakGlassRows, type BreakGlassRow };
 import { previewText, scrubText } from "../extensions/secret-output-guard.ts"; import { runLandFreshGate } from "./land-receipt.ts";
 import { appendReapReceipt, defaultGitLockLedgerPath, reapStaleAfterMs, reapStaleIndexLock } from "./index-lock.ts";
-import { releaseRoot } from "./paths.ts"; import { preflightLandNotesCandidate, preflightLandNotesPaths } from "./preflight.ts";
+import { releaseRoot } from "./paths.ts"; import { preflightLandNotesCandidate, preflightLandNotesPaths } from "./preflight.ts"; import { LAND_CHECK_RECEIPT_ENV, landCheckReceiptPath, writeLandCheckReceipt } from "./land-check-receipt.ts"; export { LAND_CHECK_RECEIPT_ENV, landCheckReceiptPath, writeLandCheckReceipt }; // LAND_CHECK_RECEIPT_MODULE test import override.
 import { landAndonGuard } from "./land-andon.ts";
 import { landRuntimeRefusal } from "./runtime-contract-gates.ts"; import { frontendLandRefusal, frontendLandWorktreeRefusal } from "./frontend-gate.ts"; import { rustLandGateRefusal } from "./rust-lane.ts";
 import { probeReleaseOrNull } from "./land-probes.ts";
@@ -2065,7 +2065,7 @@ async function publishQualifiedCandidate(
 			return { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, check: checkResult, phases: landPhaseEvidence(repo, candidate, convergenceStarted) }, errors: [{ code: gate.outcome === "intent-failed" ? "PRE_TRANSPORT_INTENT_PERSIST_FAILED" : "LAND_UNRESOLVED_POST_TRANSPORT", message: gate.outcome === "intent-failed" ? "The transport-intent row could not be durably recorded before any push, so no transport was attempted." : gate.message, remediation: gate.outcome === "intent-failed" ? "Restore the land-tip-events journal and retry; nothing was pushed." : gate.remediation }], verification: "UNVERIFIED" };
 		}
 		const convergence = await convergeRepository({
-			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS, verifiedCopy: input.pushRepo === undefined ? undefined : exactParentCopyProof(repo, input.pushRepo), pushEnv: { OMP_LAND_REPOSITORY: repo, get OMP_LAND_CANDIDATE_SHA() { return checkedCandidateSha ?? candidate; } },
+			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS, verifiedCopy: input.pushRepo === undefined ? undefined : exactParentCopyProof(repo, input.pushRepo), pushEnv: { OMP_LAND_REPOSITORY: repo, ...(landCheckReceiptPath(repo) === null ? {} : { [LAND_CHECK_RECEIPT_ENV]: landCheckReceiptPath(repo)! }), get OMP_LAND_CANDIDATE_SHA() { return checkedCandidateSha ?? candidate; } },
 			beforePush: async (candidateSha, baseSha) => {
 				// The approved range cannot absorb a convergence merge.
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))
@@ -2095,7 +2095,7 @@ async function publishQualifiedCandidate(
 					else if (!observeServiceForLand(repo, service)) serviceBoundary.error = serviceOwnerUnknown().errors;
 					if (serviceBoundary.error) return { allow: false, reason: serviceBoundary.error[0]?.code ?? "OWNER_UNKNOWN" };
 				}
-				return admission;
+				writeLandCheckReceipt(repo, input.pushRepo ?? repo, candidateSha, checkResult, input.pushRepo === undefined ? "patch" : "exact-parent"); return admission;
 			},
 		});
 		convergenceResult = convergence;

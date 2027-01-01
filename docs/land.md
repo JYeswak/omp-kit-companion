@@ -17,7 +17,15 @@ The file needs a #! line whose interpreter resolves on the machine; the file is
 executed directly, so any shebang works (#!/bin/sh, #!/bin/bash,
 #!/usr/bin/env bash) and the recorded version is `unknown`.
 `OMP_LAND_REPOSITORY`, `OMP_LAND_CANDIDATE_SHA`, `OMP_LAND_CHECK_PATH`, and
-`OMP_LAND_CHECK_SHA256` for candidate inspection. Exit 0 is `PASS`, exit 77 is
+`OMP_LAND_CHECK_SHA256` for candidate inspection. When a registered check passes
+and the candidate carries the repository's scoped pre-push checker and scope baseline, land writes
+`<git-dir>/omp-kit/push-check-receipt.json` before the publication push and passes
+its absolute path as `OMP_LAND_CHECK_RECEIPT`. A cooperating pre-push hook must
+recompute the commit, tree, changed paths, check/runner/baseline hashes and suite
+selection from the pushed commit and accept only an exact match; a missing or
+mismatched receipt runs the normal suites. The receipt can be written by any
+agent, so it prevents duplicate test work, not malicious intent; CI remains an
+independent check. Exit 0 is `PASS`, exit 77 is
 `SKIP`, and other nonzero exits are `FAIL`. If the base has no registered check
 or the candidate changes its bytes, status is `SKIP`; unavailable registered
 execution is `UNRUN`. When no registered check ran (`checked_sha` is null), land
