@@ -51,7 +51,7 @@ printf '%s\\n' "$1" > "$FAKE_STATE"
 	const env: Record<string, string> = {};
 	for (const [k, v] of Object.entries(process.env)) if (v !== undefined) env[k] = v;
 	Object.assign(env, {
-		HOME: repo, TMPDIR: repo, AUTOCUT_NO_FETCH: "1", AUTOCUT_RELEASES_JSON: join(repo, "releases.json"),
+		HOME: repo, TMPDIR: repo, AUTOCUT_NO_FETCH: "1", OMP_KIT_AUTOCUT_DEV: "1", AUTOCUT_RELEASES_JSON: join(repo, "releases.json"),
 		PATH: `${bin}:${process.env.PATH ?? ""}`, FAKE_STATE: state, FAKE_CALLS: calls,
 		GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: join(repo, ".gitconfig"),
 		GIT_AUTHOR_NAME: "F", GIT_AUTHOR_EMAIL: "f@x.invalid",
