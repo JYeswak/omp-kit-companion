@@ -32,6 +32,8 @@ export interface CheckoutListRow {
 	path: string;
 	source: string;
 	dirty: boolean;
+	/** The native checkout instance id from `ovnfs ls --json`; null when ovnfs recorded none. */
+	id?: string | null;
 	created: string | null;
 	touched: string | null;
 	/** The creating omp session id; null or absent when ovnfs recorded none. */
@@ -70,7 +72,7 @@ export function checkoutIdleHours(touched: string | null, now: number): number |
 }
 
 function toListRow(row: OvnfsCheckoutRow): CheckoutListRow {
-	return { name: row.name, path: row.path, source: row.source, dirty: row.dirty, created: row.created, touched: row.touched, session: row.session };
+	return { name: row.name, path: row.path, source: row.source, dirty: row.dirty, id: row.id ?? null, created: row.created, touched: row.touched, session: row.session };
 }
 
 function parseMs(text: string | null | undefined): number | null {
@@ -190,6 +192,7 @@ export interface CheckoutPlanRow extends CheckoutJudgment {
 	path: string;
 	source: string;
 	dirty: boolean;
+	id?: string | null;
 	created: string | null;
 	touched: string | null;
 	session: string | null;
@@ -232,7 +235,7 @@ export function planCheckoutReap(deps: CheckoutPlanDeps = {}): CheckoutPlan {
 		const recent = lastWriteMs !== null && now - lastWriteMs < idleMs;
 		const diffInput = recent ? (diffMemo ?? { available: false }) : getDiff();
 		const judged = judgeCheckoutRow(row, diffInput, now, idleMs, { lastWriteMs, owner: () => ownerState(row) });
-		rows.push({ ...judged, name: row.name, path: row.path, source: row.source, dirty: row.dirty, created: row.created,
+		rows.push({ ...judged, name: row.name, path: row.path, source: row.source, dirty: row.dirty, id: row.id ?? null, created: row.created,
 			touched: row.touched, session: row.session ?? null, diffEmpty: diffInput.available ? (diffInput.empty ?? null) : null, bytes: null });
 	}
 	rows.sort((a, b) => Number(b.eligible) - Number(a.eligible) || (b.idleHours ?? -1) - (a.idleHours ?? -1));
@@ -511,10 +514,15 @@ export function applyCheckoutReap(deps: CheckoutApplyDeps): CheckoutApplyResult 
 			kept.push({ name: row.name, reason: owner === "live" ? "owner-live" : "owner-unknown" });
 			continue;
 		}
+		const nativeInstance = typeof row.id === "string" && row.id !== "" ? row.id : null;
+		if (nativeInstance === null) {
+			kept.push({ name: row.name, reason: "native-instance-missing" });
+			continue;
+		}
 		const remove = deps.rm ?? removeCheckoutOutcome;
 		let outcome: CheckoutRemoveResult;
 		try {
-			const result = remove(row.name, { touched: row.touched });
+			const result = remove(row.name, { id: nativeInstance, touched: row.touched });
 			outcome = typeof result === "boolean" ? { ok: result } : result;
 		} catch (error) {
 			const code = rowErrorCode(error);

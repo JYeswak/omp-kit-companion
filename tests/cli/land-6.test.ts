@@ -189,7 +189,7 @@ test("CHECKOUTRETAIN1 land --patch inside a checkout names it", () => {
 	mkdirSync(diffDir, { recursive: true });
 	const rmLog = join(scratch, `co-rm-${globalThis.fixtureNumber++}.log`);
 	writeFileSync(rmLog, "");
-	const lsJson = JSON.stringify({ checkouts: [{ name: "co-patch", path: coDir, source: repo, dirty: true, created: new Date().toISOString(), touched: new Date().toISOString() }] });
+	const lsJson = JSON.stringify({ checkouts: [{ name: "co-patch", id: "instance-co-patch", path: coDir, source: repo, dirty: true, created: new Date().toISOString(), touched: new Date().toISOString() }] });
 	writeFileSync(join(diffDir, "co-patch.json"), JSON.stringify({ changes: [{ path: "service.txt", status: "M" }, { path: "feature/added.txt", status: "A" }] }));
 	writeFakeOvnfs(fakeBin);
 	const run = command(work, ["--patch", innerPatch, "-m", "feat(land): patch names checkout [test]", "--apply", "--yes"], patchHold(), {

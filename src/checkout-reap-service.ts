@@ -589,6 +589,12 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 			kept.push({ name, reason: fence.reason });
 			continue;
 		}
+		const nativeInstance = typeof row.id === "string" && row.id !== "" ? row.id : null;
+		if (!__testing.skipFenceIdOnRemove && nativeInstance === null) {
+			refusals.push({ name, reason: "native-instance-missing" });
+			kept.push({ name, reason: "native-instance-missing" });
+			continue;
+		}
 
 		let preserveResult: PreserveCheckoutResult | null = null;
 		const wrappedPreserve = (target: CheckoutPlanRow): PreserveCheckoutResult => {
@@ -640,7 +646,7 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 				preserve: wrappedPreserve,
 				rm: (target: string, rmFence?: RemoveFence): boolean | CheckoutRemoveResult => {
 					const fenced: RemoveFence = {
-						id: __testing.skipFenceIdOnRemove ? null : (fence.id ?? stamp?.instance ?? null),
+						id: __testing.skipFenceIdOnRemove ? null : nativeInstance,
 						touched: rmFence?.touched ?? row.touched,
 					};
 					if (input.remove) return input.remove(target, fenced);

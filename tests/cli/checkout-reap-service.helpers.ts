@@ -102,7 +102,7 @@ export function reapFixture(names: string[]): ReapFx {
 		const path = join(root, "checkouts", name);
 		mkdirSync(path, { recursive: true, mode: 0o700 });
 		writeGitRepo(path, "fixture\n");
-		return { name, path, source, dirty: false,
+		return { name, id: `native-${name}`, path, source, dirty: false,
 			created: new Date(REAP_NOW - 20 * DAY).toISOString(), touched: new Date(REAP_NOW - 8 * DAY).toISOString(), session: null };
 	});
 	return { root, home, xdg, statePath: reapService.reapStatePath(home, xdg), archiveRoot, source, names, rows, mainTip };
@@ -196,7 +196,7 @@ export function leaseControl(): boolean {
 	if (r.receipt.removed.join(",") !== "lease-expired") return false;
 	if (!r.receipt.kept.some((k) => k.name === "lease-live" && k.reason === "lease-live")) return false;
 	const call = run.removed.find((c) => c.name === "lease-expired");
-	return call !== undefined && call.fence.id === expired.instance && call.fence.touched !== null;
+	return call !== undefined && call.fence.id === "native-lease-expired" && call.fence.touched !== null;
 }
 
 export function ownerLiveControl(): boolean {
@@ -222,7 +222,7 @@ export function fingerprintControl(): boolean {
 	return r.receipt.removed.join(",") === "same-row"
 		&& r.receipt.kept.some((k) => k.name === "reused-name" && k.reason === "fingerprint-changed")
 		&& r.receipt.kept.some((k) => k.name === "other-source" && k.reason === "owner-mismatch")
-		&& run.removed.every((c) => c.name === "same-row" && c.fence.id === same.instance);
+		&& run.removed.every((c) => c.name === "same-row" && c.fence.id === "native-same-row");
 }
 
 export function enxioControl(): boolean {
