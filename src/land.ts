@@ -2156,10 +2156,10 @@ async function publishQualifiedCandidate(
 			const withPostPush = (checkoutText: string) => postPushText === null ? checkoutText : `${postPushText} ${checkoutText}`;
 			try {
 				const reap = reapLandedCheckouts({ repo, landedPaths: paths, landedRev: pushedSha, landedBaseTimeMs: landedBaseTimeMs(repo, base), namedCheckout: input.namedCheckout ?? null, patchFile: input.patchFile ?? null, keepCheckout: input.keepCheckout === true });
-				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, ...(input.namedCheckout && input.keepCheckout !== true ? { checkout_settle: settleLandCheckout({ repo, name: input.namedCheckout }) } : {}), text: withPostPush(reap.checkout_text), ...probeReleaseOrNull(repo, pushedSha, repo) };
+				checkoutFields = { ovnfs: reap.ovnfs, checkoutScan: reap.checkoutScan, checkoutsRemoved: reap.checkoutsRemoved, checkoutsKept: reap.checkoutsKept, checkoutsUnverified: reap.checkoutsUnverified, checkoutsMatching: reap.checkoutsMatching, checkout_text: reap.checkout_text, ...(input.namedCheckout && input.keepCheckout !== true ? { checkout_settle: settleLandCheckout({ repo, name: input.namedCheckout }) } : {}), text: withPostPush(reap.checkout_text), ...probeReleaseOrNull(repo, pushedSha, repo) };
 			} catch {
 				const unavailableCheckoutText = withPostPush("Checkout scan unavailable; land published, nothing removed.");
-				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsMatching: [], checkout_text: unavailableCheckoutText, text: unavailableCheckoutText, ...probeReleaseOrNull(repo, pushedSha, repo) };
+				checkoutFields = { ovnfs: "unavailable", checkoutScan: "UNAVAILABLE", checkoutsRemoved: [], checkoutsKept: [], checkoutsUnverified: [], checkoutsMatching: [], checkout_text: unavailableCheckoutText, text: unavailableCheckoutText, ...probeReleaseOrNull(repo, pushedSha, repo) };
 			}
 		}
 		// AUTOCUTVERDICT1 (ompkit-hbt6q): a private-checkout publication never reaches the repository's pre-push hook chain.

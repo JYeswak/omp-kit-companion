@@ -22,7 +22,7 @@ import { preserveCheckout } from "./checkout-preservation.ts";
 import type { PreserveCheckoutResult } from "./checkout-preservation.ts";
 import type { PreservedManifest } from "./checkout-reap-schema.ts";
 import * as reaperModule from "./checkout-reap.ts";
-import type { AllocatedSize, CheckoutApplyResult, CheckoutDiffInput, CheckoutListRow, CheckoutPlanDeps, CheckoutPlanRow, CheckoutRemove, CheckoutRemoveResult, OwnerState, RemoveFence } from "./checkout-reap.ts";
+import type { AllocatedSize, CheckoutApplyResult, CheckoutDiffInput, CheckoutListRow, CheckoutPlanDeps, CheckoutPlanRow, CheckoutReadback, CheckoutRemove, CheckoutRemoveResult, OwnerState, RemoveFence } from "./checkout-reap.ts";
 import { REAP_BATCH_SIZE_DEFAULT, REAP_BATCH_SIZE_MAX } from "./release-assets.ts";
 import { runSync } from "./kitlib/run.ts";
 import { REAP_IDLE_DAYS_FLOOR, REAP_IDLE_DAYS_MAX, REAP_RECEIPT_KIND, REAP_RECEIPT_SCHEMA, validateReapReceipt } from "./checkout-reap-receipt.ts";
@@ -336,6 +336,7 @@ export interface ReapServiceInput {
 	size?: (path: string) => AllocatedSize;
 	preserve?: (row: CheckoutPlanRow) => PreserveCheckoutResult;
 	remove?: CheckoutRemove;
+	readback?: CheckoutReadback;
 	lastWriteMs?: CheckoutPlanDeps["lastWriteMs"];
 	ownerState?: (row: CheckoutListRow) => OwnerState;
 	probe?: (row: CheckoutListRow) => OwnerState;
@@ -589,6 +590,18 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 			kept.push({ name, reason: fence.reason });
 			continue;
 		}
+		const nativeInstance = typeof row.id === "string" && row.id.trim() !== "" ? row.id : null;
+		if (!__testing.skipFenceIdOnRemove && nativeInstance === null) {
+			refusals.push({ name, reason: "native-instance-missing" });
+			kept.push({ name, reason: "native-instance-missing" });
+			continue;
+		}
+		const nativeGeneration = typeof row.touched === "string" && row.touched.trim() !== "" ? row.touched : null;
+		if (nativeGeneration === null) {
+			refusals.push({ name, reason: "native-generation-missing" });
+			kept.push({ name, reason: "native-generation-missing" });
+			continue;
+		}
 
 		let preserveResult: PreserveCheckoutResult | null = null;
 		const wrappedPreserve = (target: CheckoutPlanRow): PreserveCheckoutResult => {
@@ -638,10 +651,11 @@ export function runCheckoutReapService(input: ReapServiceInput): ReapServiceResu
 				...(input.lastWriteMs === undefined ? {} : { lastWriteMs: input.lastWriteMs }),
 				ownerState: () => probeState,
 				preserve: wrappedPreserve,
+				...(input.readback === undefined ? {} : { readback: input.readback }),
 				rm: (target: string, rmFence?: RemoveFence): boolean | CheckoutRemoveResult => {
 					const fenced: RemoveFence = {
-						id: __testing.skipFenceIdOnRemove ? null : (fence.id ?? stamp?.instance ?? null),
-						touched: rmFence?.touched ?? row.touched,
+						id: __testing.skipFenceIdOnRemove ? null : nativeInstance,
+						touched: rmFence?.touched ?? nativeGeneration,
 					};
 					if (input.remove) return input.remove(target, fenced);
 					const removeOutcome: typeof reaperModule.removeCheckoutOutcome | undefined = module.removeCheckoutOutcome;

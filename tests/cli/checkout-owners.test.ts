@@ -40,7 +40,7 @@ let rows = existsSync(rowsFile) ? JSON.parse(readFileSync(rowsFile, "utf8")) : [
 const args = process.argv.slice(2);
 if (args[0] === "new") {
 	const name = args[args.indexOf("--name") + 1];
-	rows.push({ name, path: "/checkouts/" + name, source: process.cwd(), dirty: true });
+	rows.push({ name, id: "instance-" + name, path: "/checkouts/" + name, source: process.cwd(), dirty: true });
 	writeFileSync(rowsFile, JSON.stringify(rows));
 	console.log(JSON.stringify({ ok: true, name }));
 	process.exit(0);
