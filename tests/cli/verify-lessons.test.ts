@@ -5,7 +5,7 @@ import { delimiter, join } from "node:path";
 import { readLessonsLog } from "../../src/lessons.ts";
 import { LIVE_READBACK_LABEL, liveReadback } from "../../src/verify.ts";
 import { verifyBead } from "../../src/verify.ts";
-import { verifyFixture, brun, createBead, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
+import { approveFixture, verifyFixture, brun, createBead, fakeBr, inReview, installFixtureIdentity, repo, restoreFixtureIdentity, row, sharedTracker, stateHash, tracker, trackerEnv } from "./verify-fixture.ts";
 import { fixtureDeadlineS, runFixture } from "./fixture-process.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
@@ -149,7 +149,7 @@ test("LESSONOPTIONAL1 no lesson replays green boxes and closes with a warning", 
 
 test("LESSONOPTIONAL1 newest author lesson reaches the real close-policy consumer", async () => {
 	const { dir, sha } = await repo("lesson-author");
-	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"), { comments: [
+	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail; planted: fixture control"), { comments: [
 		{ id: 3, author: "AnotherReviewer", text: "Lesson: not the author's lesson", created_at: "2026-03-01T00:00:00Z" },
 		{ id: 2, author: "Author", text: "Review notes\nLesson: preserve the committed frontier", created_at: "2026-02-01T00:00:00Z" },
 		{ id: 1, author: "Author", text: "Lesson: old lesson", created_at: "2026-01-01T00:00:00Z" },
@@ -160,7 +160,10 @@ test("LESSONOPTIONAL1 newest author lesson reaches the real close-policy consume
 	expect(closed.status).toBe("closed");
 	expect(closed.closed_transition).toContain("Lesson: preserve the committed frontier");
 	expect(closed.closed_transition).not.toContain("not the author's lesson");
-	const guardEnv = { ...process.env, ...br.env, AGENT_NAME: "Peer" };
+	// REPLAYGATE1: the guard close-policy consumer reads a canonical planted [build] witness; the
+	// verified bead's own acceptance above stays a single non-witness box so verify's lesson path is the subject.
+	const guardBr = fakeBr(inReview("- [ ] [a] [build] control: `sh scripts/t.sh` -> 0 fail\n- [ ] [b] [build] planted: `sh scripts/missing.sh` -> rc 1"), { comments: [] });
+	const guardEnv = { ...process.env, ...guardBr.env, AGENT_NAME: "Peer" };
 	// CLOSEGUARDRECEIPT1: the guard admits a close only with verify's single-use permit; this test is about the lesson policy.
 	await issueClosePermit(guardEnv, "kit-1", guardEnv.BEADS_DB ?? join(dir, ".beads", "beads.db"), "Peer");
 	const guarded = await run(["sh", join(import.meta.dir, "..", "..", "scripts", "close-guard.sh"), "kit-1", "--sub", "close", "--reason", String(closed.closed_transition)], {
@@ -173,7 +176,10 @@ test("LESSONOPTIONAL1 newest author lesson reaches the real close-policy consume
 
 test("LESSONOPTIONAL1 CLI supplied lesson is recorded on the close", async () => {
 	const { dir, sha } = await repo("lesson-cli");
-	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"));
+	const acceptance = "- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail; planted: fixture control";
+	const br = fakeBr(inReview(acceptance));
+	// AUTHORVERIFY1: a close needs the reviewer's approval binding this acceptance and export.
+	approveFixture("kit-1", acceptance, dir, sha);
 	const r = await run(["bun", "run", "--silent", cliPath, "verify", "kit-1", "--export", sha, "--project", dir, "--actor", "Peer", "--lesson", "explicit reviewer finding", "--lesson-class", "UNPROVEN_GUARD", "--lesson-target", "NONE: fixture lesson records no code target", "--json"], {
 		cwd: dir, deadline_s: fixtureDeadlineS(30), env: { ...process.env, ...br.env } as Record<string, string>,
 	});

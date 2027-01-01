@@ -260,7 +260,14 @@ test("ALLLIVE1: an open bead whose every open box is live is read back directly;
 	const live = await make("alllive pass", "- [ ] [a] [live] on the installed kit `sh scripts/t.sh` -> 16 pass");
 	const mixed = await make("alllive mixed", "- [ ] [a] [build] built `sh scripts/t.sh` -> 16 pass\n- [ ] [b] [live] live `sh scripts/t.sh` -> 16 pass");
 	const failing = await make("alllive fail", "- [ ] [a] [live] on the installed kit `sh scripts/bad.sh` -> prints PASS");
+	const malformed = await make("alllive malformed", "- [ ] [a] [live] prose-only live box with no replay command");
 	expect((await liveReadback({ bead: mixed, repo: code.dir, trackerRepo: t.dir, actor: "Peer", env, lesson: "mixed fixture" })).code).toBe("NOT_LIVE_READBACK");
+	// AmberHeron: a protected malformed live box fails before any tick or close, so the bead is left
+	// untouched and its first installed close needs no recovery.
+	const badShape = await liveReadback({ bead: malformed, repo: code.dir, trackerRepo: t.dir, actor: "Peer", env, lesson: "malformed fixture" });
+	expect(badShape.code, badShape.log).toBe("ACCEPTANCE_NOT_REPLAYABLE");
+	expect(badShape.acts).toEqual([]);
+	expect(await row(t, malformed)).toMatchObject({ status: "open", acceptance_criteria: "- [ ] [a] [live] prose-only live box with no replay command" });
 	const res = await liveReadback({ bead: live, repo: code.dir, trackerRepo: t.dir, actor: "Peer", env, family: "same (bun)", lesson: "all-live fixture" });
 	expect(res.code).toBe("CLOSED");
 	expect(await row(t, live)).toMatchObject({ status: "closed", acceptance_criteria: "- [x] [a] [live] on the installed kit `sh scripts/t.sh` -> 16 pass" });

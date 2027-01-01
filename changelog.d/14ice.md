@@ -2,3 +2,14 @@
 - Fix: a `- [ ]` line inside a code fence is an example. It is no longer run, and no longer blocks a close.
 - Fix: the `br update --check-acceptance` command that `omp-kit preflight close` prints now names the right boxes.
 - Changed: the in_review check and bead lint read the same boxes, so an unticked or untagged `*` or `+` box is now refused there too.
+- Added: `scripts/check-bead-replayable.py` (REPLAYGATE1) refuses a bead whose acceptance is prose. Every checkbox box needs a backticked replay command and a named expected outcome, at least one box must be a planted negative, and a close reason must cite the export sha; `--bead`, `--json`, `--audit-history` and `--root DIR` are supported.
+- Changed: `scripts/close-guard.sh` runs the replay gate on every close (`--sub close`) and refuses prose acceptance, a missing planted negative, or a close reason with no export sha with `REPLAYGATE1` before the close reaches br.
+- Added: `--audit-history` reports the 2026-12-09 ratchet baseline (1,093 of 1,617 closed beads non-replayable, with its four reason counts) beside the live count.
+- Added: `docs/bead-acceptance-grammar.md` documents the replayable acceptance grammar, the expected-outcome predicates, the close reason sha rule and the checker modes.
+- Fix: the replay gate skips `[v]` judgement boxes and untagged items, counts a planted negative only for a `[build]` box starting `planted:`, and binds the cited close sha to the verify permit export; `close-guard.sh` refuses a close when the checker or python3 is missing.
+- Fix: `scripts/check-bead-replayable.py --bead` accepts a single-bead `br show` object as well as an issue list.
+- Fix: under a live-readback permit (`installed`), a bead whose every open replayable box is a deferred `[live]`/`[after]` box (a checked `[build]` box was already verified; moved LIVEREADBACK child or unlabeled all-live bead) closes without a planted `[build]` negative; an unchecked `[build]` obligation, malformed deferred boxes and ordinary closes still require the planted negative.
+- Fix: the replay gate recognises verify's dotted JSON path predicates (`data.overall OK`, `data.overall = OK`, `==`, `:`), matching `src/verify.ts` `JSON_PATH_PREDICATE` and the documented grammar.
+- Fix: `scripts/close-guard.sh` invokes `scripts/check-bead-replayable.py` through `python3`, so the packaged `0644` checker closes without an executable bit.
+- Fix: an invalid `expect.json` value (`--root`) now fails closed with an error instead of silently passing.
+- Test: `tests/cli/br-shim.test.sh` close-success fixtures now carry replayable acceptance with a planted negative instead of an empty acceptance.

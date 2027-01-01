@@ -51,7 +51,9 @@ test("CLOSEGUARDRECEIPT1: native close and update --status closed need a begun v
 		const guard = join(scripts, "close-guard.sh");
 		writeFileSync(shim, readFileSync(join(root, "scripts/br-shim.sh"), "utf8"), { mode: 0o755 });
 		writeFileSync(guard, readFileSync(join(root, "scripts/close-guard.sh"), "utf8"), { mode: 0o755 });
-		copyFileSync(join(root, "scripts", "pysafe.py"), join(scripts, "pysafe.py"));
+		for (const module of ["check-bead-replayable.py", "ac_phase.py", "kitlib_run.py", "pysafe.py"]) {
+			copyFileSync(join(root, "scripts", module), join(scripts, module));
+		}
 		writeFileSync(join(scripts, "br-update-lint.py"), `#!/usr/bin/env python3
 import os, runpy, sys
 real = ${JSON.stringify(join(root, "scripts/br-update-lint.py"))}
@@ -68,7 +70,7 @@ import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
 if (args[0] === "--db") args.splice(0, 2);
 if (args[0] === "show" && typeof args[1] === "string") {
-  console.log(JSON.stringify({ id: args[1], assignee: "Builder", updated_at: "2026-11-01T00:00:00Z", labels: [] }));
+  console.log(JSON.stringify({ id: args[1], assignee: "Builder", updated_at: "2026-11-01T00:00:00Z", labels: [], acceptance_criteria: "- [ ] [a] [build] control: prints ok \`printf ok\` -> rc 0\\n- [ ] [b] [build] planted: fails \`false\` -> rc 1" }));
 } else if (args[0] === "update" || args[0] === "close") {
   appendFileSync(process.env.PUBLISH_MUTATIONS, JSON.stringify(args) + "\\n");
 } else {
