@@ -74,7 +74,7 @@ test("next stops with explicit UNKNOWN reason on installed .239 tracker truncati
 	} finally { f.tmp.cleanup(); }
 });
 
-test("next stops with explicit UNKNOWN reason on no-plan 50-row ready fallback", async () => {
+test("next stops with explicit UNKNOWN reason on legacy 50-row ready fallback", async () => {
 	const f = fixture();
 	try {
 		const reason = "partial native ready response: legacy array hit 50 rows; bounded continuation required before concluding readiness";

@@ -1,0 +1,1 @@
+- Fix `omp-kit next` on large real trackers: page the full inventory for plans without scope labels, keep legacy capped `br ready` pages partial/UNKNOWN, keep the planning review action when Board settlement is exhausted, and avoid treating missing kickoff or Board completion as fatal incomplete-producer errors.

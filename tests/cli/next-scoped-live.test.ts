@@ -230,20 +230,19 @@ test("live native fixture: nonempty scope ready adapter witnesses strict candida
 		expect(ready.source).toContain("--label-any");
 		expect(ready.source).toContain("'mission:demo'");
 
-		// With no plan labels the fallback is a legacy capped ready page;
-		// a full capped page is continuation/UNKNOWN, never a KNOWN complete list.
+		// With no plan labels the inventory pages all list rows; a >50-row
+		// tracker is complete once has_more is false, not a partial ready page.
 		writeFileSync(join(dir, ".omp", "plan.toml"),
 			'[plan]\nname = "demo"\npath = "plan/PLAN.md"\nreviews = "plan/reviews"\n');
 		const fallback = await realNextAdapters().issues({ repo: dir, agent: "DemoSeat" });
-		expect(fallback.status).toBe("UNKNOWN");
-		if (fallback.status === "UNKNOWN") expect(fallback.reason).toMatch(/partial native ready response/);
-		const stopped = await next({ role: "worker", repo: dir, agent: "DemoSeat", kitVersion: "fixture" },
+		expect(fallback.status).toBe("KNOWN");
+		if (fallback.status !== "KNOWN") throw Error(`paged no-label inventory unavailable: ${fallback.reason}`);
+		expect((fallback.value as { id: string }[]).map(row => row.id)).toContain(strict);
+		expect(fallback.source).toContain("(paged, 2 page(s), exhausted)");
+		const continued = await next({ role: "worker", repo: dir, agent: "DemoSeat", kitVersion: "fixture" },
 			realNextAdapters(), { run: (argv, opts) => run(argv, { ...opts, cwd: dir }), now: () => 1_000_000, scratchRoot: join(tmp.path, "scratch") });
-		expect(stopped.code).toBe(3);
-		if (stopped.code !== 3) throw Error("no-plan 50-row fallback did not stop");
-		expect(stopped.errors[0]?.code).toBe("UNKNOWN");
-		expect(stopped.errors[0]?.message).toMatch(/partial native ready response/);
-		expect("actions" in stopped.data).toBe(false);
-		expect(stopped.commands).toEqual([]);
+		expect(continued.code).toBe(0);
+		if (continued.code !== 0) throw Error("no-plan paged inventory did not continue");
+		expect(continued.commands).toEqual([]);
 	} finally { tmp.cleanup(); }
 }, fixtureDeadlineS() * 1000);
