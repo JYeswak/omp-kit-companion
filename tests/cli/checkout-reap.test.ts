@@ -53,7 +53,7 @@ function sourceRepo(root: string): string {
 
 // What an ovnfs daemon restart leaves behind: `touched` an hour old on a checkout nobody has written in weeks.
 function dirtyRow(name: string, source: string, session: string | null, extra: Partial<Row> = {}): Row {
-	return { name, path: join("/checkouts", name), source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
+	return { name, id: `native-${name}`, path: join("/checkouts", name), source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
 		touched: new Date(NOW - 3_600_000).toISOString(), session, ...extra };
 }
 
@@ -241,7 +241,7 @@ function committed(repo: string, message: string): string {
 	return git(repo, "rev-parse", "HEAD");
 }
 function realRow(name: string, path: string, source: string): Row {
-	return { name, path, source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
+	return { name, id: `native-${name}`, path, source, dirty: true, created: new Date(NOW - 20 * DAY).toISOString(),
 		touched: new Date(NOW - 8 * DAY).toISOString(), session: null };
 }
 

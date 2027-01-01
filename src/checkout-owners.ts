@@ -36,6 +36,8 @@ export type CheckoutOwnerStampV1 = {
 	created_at: string;
 	expires_at: string;
 	expected_end: string;
+	/** Native ovnfs checkout instance id bound at creation; required to settle custody. */
+	ovnfs_instance?: string;
 };
 export type CheckoutOwnerReceipt = {
 	schema_version: 1;
@@ -77,6 +79,7 @@ export function validateOwnerStamp(value: unknown): string[] {
 	const stamp = value as Record<string, unknown>;
 	if (stamp.schema_version !== CHECKOUT_OWNER_SCHEMA_VERSION) errors.push("schema_version must be 1");
 	if (typeof stamp.instance !== "string" || !INSTANCE_PATTERN.test(stamp.instance)) errors.push("instance must be a lowercase UUID");
+	if (stamp.ovnfs_instance !== undefined && (typeof stamp.ovnfs_instance !== "string" || stamp.ovnfs_instance.length === 0)) errors.push("ovnfs_instance must be a nonempty native checkout instance id when present");
 	if (typeof stamp.name !== "string" || !isValidOwnerStampName(stamp.name)) errors.push("name must be a valid ovnfs checkout name");
 	if (typeof stamp.source !== "string" || !isAbsolute(stamp.source) || resolve(stamp.source) !== stamp.source) errors.push("source must be an absolute normalized path");
 	if (stamp.base !== null && (typeof stamp.base !== "string" || !OWNER_REV_PATTERN.test(stamp.base))) errors.push("base must be null or a commit SHA");

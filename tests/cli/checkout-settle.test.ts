@@ -47,23 +47,23 @@ type WorldOpts = {
 
 type World = {
 	deps: SettleDeps;
-	rows: Array<{ name: string; touched: string | null; path?: string; source?: string; created?: string | null }>;
+	rows: Array<{ name: string; id?: string | null; touched: string | null; path?: string; source?: string; created?: string | null }>;
 	stamp: CheckoutOwnerStamp;
 	removed: () => boolean;
 	archived: () => boolean;
 	archiveCalls: () => number;
-	removedCalls: () => Array<{ name: string; touched: string | null }>;
+	removedCalls: () => Array<{ name: string; touched: string | null; instance: string }>;
 	receipts: () => number;
 };
 
 function makeWorld(opts: WorldOpts = {}): World {
-	const rows = [{ name: NAME, touched: "2026-12-23T00:00:00Z", path: join(scratch.path, NAME), source: scratch.path, created: "2026-12-23T00:00:00.000Z" }];
-	const stamp: CheckoutOwnerStamp = { schema_version: 1, instance: INSTANCE, name: NAME, seat: "SeatA", session: "sess-1", pid: 2147483646, process_start: "start-1", expires_at: "2026-12-23T08:00:00Z" };
+	const rows = [{ name: NAME, id: INSTANCE, touched: "2026-12-23T00:00:00Z", path: join(scratch.path, NAME), source: scratch.path, created: "2026-12-23T00:00:00.000Z" }];
+	const stamp: CheckoutOwnerStamp = { schema_version: 1, instance: INSTANCE, ovnfs_instance: INSTANCE, name: NAME, seat: "SeatA", session: "sess-1", pid: 2147483646, process_start: "start-1", expires_at: "2026-12-23T08:00:00Z" };
 	let removed = false;
 	let archived = false;
 	let archiveCalls = 0;
 	let receiptCount = 0;
-	let removals: Array<{ name: string; touched: string | null }> = [];
+	let removals: Array<{ name: string; touched: string | null; instance: string }> = [];
 	const deps: SettleDeps = {
 		ownerRoot,
 		now: () => Date.parse("2026-12-23T04:00:00Z"),
@@ -79,7 +79,7 @@ function makeWorld(opts: WorldOpts = {}): World {
 		isAncestor: (oid, tip) => oid === tip || (oid === WIP && tip === MAIN),
 		...(opts.preserve === "none" ? {} : { preserve: () => { archiveCalls += 1; archived = true; return { ok: opts.preserve !== "fail", archive_dir: "/fixtures/archive", reason: opts.preserve === "fail" ? "verify-failed" : "" }; } }),
 		remove: (name, fence) => {
-			removals.push({ name, touched: fence.touched });
+			removals.push({ name, touched: fence.touched, instance: fence.instance });
 			if (opts.touchChanged === true) return false;
 			if (fence.touched !== rows[0]?.touched) return false;
 			removed = true;
@@ -406,3 +406,24 @@ esac
 		}
 	}, fixtureDeadlineS(45) * 1000);
 }
+
+test("CUSTODYSETTLE1 settlement binds the validated stamp to the native instance and write generation", () => {
+	const cleanWorld = makeWorld({ preserve: "none" });
+	const settled = settleCheckout({ name: NAME, instance: INSTANCE, result: "abandoned", deps: cleanWorld.deps });
+	expect(settled.ok).toBe(true);
+	expect(cleanWorld.removedCalls()).toEqual([{ name: NAME, touched: "2026-12-23T00:00:00Z", instance: INSTANCE }]);
+
+	const unboundWorld = makeWorld({ preserve: "none", readStamp: () => ({ schema_version: 1, instance: INSTANCE, name: NAME }) });
+	expectRefusal(settleCheckout({ name: NAME, instance: INSTANCE, result: "abandoned", deps: unboundWorld.deps }), "OWNER_STAMP_NATIVE_INSTANCE_MISSING");
+	expect(unboundWorld.removedCalls()).toHaveLength(0);
+
+	const successorWorld = makeWorld({ preserve: "none" });
+	successorWorld.rows[0]!.id = "successor-instance";
+	expectRefusal(settleCheckout({ name: NAME, instance: INSTANCE, result: "abandoned", deps: successorWorld.deps }), "CHECKOUT_NATIVE_INSTANCE_MISMATCH");
+	expect(successorWorld.removedCalls()).toHaveLength(0);
+
+	const noGenerationWorld = makeWorld({ preserve: "none" });
+	noGenerationWorld.rows[0]!.touched = null;
+	expectRefusal(settleCheckout({ name: NAME, instance: INSTANCE, result: "abandoned", deps: noGenerationWorld.deps }), "CHECKOUT_GENERATION_UNPROVEN");
+	expect(noGenerationWorld.removedCalls()).toHaveLength(0);
+});

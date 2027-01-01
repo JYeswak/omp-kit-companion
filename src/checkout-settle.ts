@@ -24,6 +24,8 @@ export type CheckoutOwnerStamp = {
 	schema_version?: number;
 	instance: string;
 	name: string;
+	/** Native ovnfs checkout instance id bound at creation; settlement refuses without it. */
+	ovnfs_instance?: string;
 	seat?: string;
 	session?: string | null;
 	purpose?: string;
@@ -90,7 +92,7 @@ export type SettleDeps = {
 	ownerRoot?: string;
 	readStamp?: (name: string) => CheckoutOwnerStamp | null;
 	writeStamp?: (stamp: CheckoutOwnerStamp) => boolean;
-	list?: () => { rows: Array<{ name: string; touched?: string | null; path?: string; source?: string; created?: string | null }> } | { unavailable: string };
+	list?: () => { rows: Array<{ name: string; touched?: string | null; path?: string; source?: string; created?: string | null; id?: string | null }> } | { unavailable: string };
 	/** ovnfs-visible diff. Unavailable fails custody closed. */
 	diff?: (name: string) => { available: boolean; changes?: Array<{ path: string; status: string }> };
 	/** Filesystem/Git inventory: untracked, ignored, staged-only and private refs. Null is unknown. */
@@ -298,6 +300,8 @@ export function settleCheckout(input: SettleInput): SettleOutcome {
 	const stamp = parseOwnerStamp(stampRead);
 	if (stamp === null) return refusal("OWNER_STAMP_MISSING", `no schema-1 owner stamp resolves ${name}`, { name, instance });
 	if (stamp.name !== name || stamp.instance !== instance) return refusal("OWNER_STAMP_MISMATCH", `stamp names ${stamp.name}/${stamp.instance}, request names ${name}/${instance}`, { name, instance });
+	const boundInstance = typeof stamp.ovnfs_instance === "string" ? stamp.ovnfs_instance.trim() : "";
+	if (boundInstance === "") return refusal("OWNER_STAMP_NATIVE_INSTANCE_MISSING", `checkout ${name}/${instance} owner stamp has no bound native checkout instance; retained`, { name, instance });
 
 	const listed = deps.list?.();
 	if (listed !== undefined && "unavailable" in listed) return refusal("CHECKOUT_STATE_UNREADABLE", listed.unavailable, { name, instance });
@@ -308,6 +312,11 @@ export function settleCheckout(input: SettleInput): SettleOutcome {
 		appendReceipt(deps, receipt, now);
 		return { ok: true, code: "SETTLED_ALREADY", result: input.result, name, instance, removed: false, archived: false, archive_dir: null, custody: null, own_work_list: [] };
 	}
+	if (row === null) return refusal("CHECKOUT_STATE_UNREADABLE", `checkout ${name}/${instance} exists without a native listing row; retained`, { name, instance });
+	const nativeId = typeof row.id === "string" ? row.id.trim() : "";
+	if (nativeId === "" || nativeId !== boundInstance) return refusal("CHECKOUT_NATIVE_INSTANCE_MISMATCH", `checkout ${name}/${instance} native instance ${JSON.stringify(nativeId || null)} does not match bound instance ${boundInstance}; retained`, { name, instance });
+	const writeGeneration = typeof row.touched === "string" ? row.touched.trim() : "";
+	if (writeGeneration === "") return refusal("CHECKOUT_GENERATION_UNPROVEN", `checkout ${name}/${instance} native write generation is missing; retained`, { name, instance });
 
 	if (input.session && stamp.session && input.session !== stamp.session) {
 		return refusal("CHECKOUT_DIFFERENT_SESSION", `checkout ${name}/${instance} belongs to session ${stamp.session}, not ${input.session}; it remains in custody`, { name, instance });
@@ -360,7 +369,7 @@ export function settleCheckout(input: SettleInput): SettleOutcome {
 	const reverdict = deps.ownerVerdict?.(stamp, now) ?? (deps.ownerLive === undefined ? ownerVerdictOf(stamp, now) : deps.ownerLive(stamp) ? "live" : "dead");
 	if (reverdict === "live" || reverdict === "unknown") return refusal(reverdict === "live" ? "CHECKOUT_OWNER_ACTIVE" : "OWNER_STATE_UNPROVEN", `owner state changed before removal of ${name}/${instance}; retained`, { name, instance, archived, archive_dir: archiveDir, custody });
 	if (deps.remove === undefined) return refusal("REMOVE_UNAVAILABLE", "no in-process removal route was supplied; checkout retained", { name, instance, archived, archive_dir: archiveDir, custody });
-	const removed = deps.remove(name, { instance, touched: row?.touched ?? null });
+	const removed = deps.remove(name, { instance: boundInstance, touched: writeGeneration });
 	if (!removed) return refusal("REMOVE_REFUSED", `removal refused for ${name}/${instance} (fence or identity changed)`, { name, instance, archived, archive_dir: archiveDir, custody });
 	if (deps.exists?.(name) === true) return refusal("REMOVAL_UNVERIFIED", `readback still finds ${name} after removal`, { name, instance, archived, archive_dir: archiveDir, custody });
 
