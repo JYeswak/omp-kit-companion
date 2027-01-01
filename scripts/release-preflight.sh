@@ -229,24 +229,42 @@ release_preflight_ci() (
 	[ "${#sha}" = 40 ] || { printf 'CI_NOT_GREEN sha=%s reason=invalid-source\n' "$sha"; exit 1; }
 	overall=0
 	for workflow in ci.yml ci-long.yml; do
-		if ! runs=$(gh run list --repo "$repository" --workflow "$workflow" --commit "$sha" --branch main --event push \
-			--limit 20 --json databaseId,headSha,headBranch,status,conclusion,event); then
-			printf 'CI_NOT_GREEN sha=%s workflow=%s: could not read GitHub\n' "$sha" "$workflow"
-			overall=1
-			continue
-		fi
-		# A dispatch may test inputs other than the run's commit. Only actual main pushes count.
-		record=$(printf '%s\n' "$runs" | jq -er --arg sha "$sha" '
-			[.[] | select(.headSha == $sha and .headBranch == "main" and .event == "push")]
-			| max_by(.databaseId)
-			| select((.databaseId | type) == "number" and .databaseId > 0 and (.status | type) == "string")
-			| [.databaseId, .status, (if (.conclusion // "") == "" then "none" else .conclusion end)]
-			| @tsv
-		' 2>/dev/null) || {
-			printf 'CI_NOT_GREEN sha=%s workflow=%s: no exact main run\n' "$sha" "$workflow"
-			overall=1
-			continue
-		}
+		attempt=1
+		unreadable=0
+		while :; do
+			record=
+			if runs=$(gh run list --repo "$repository" --workflow "$workflow" --commit "$sha" --branch main --event push \
+				--limit 20 --json databaseId,headSha,headBranch,status,conclusion,event); then
+				unreadable=0
+				# A dispatch may test inputs other than the run's commit. Only actual main pushes count.
+				record=$(printf '%s\n' "$runs" | jq -er --arg sha "$sha" '
+					[.[] | select(.headSha == $sha and .headBranch == "main" and .event == "push")]
+					| max_by(.databaseId)
+					| select((.databaseId | type) == "number" and .databaseId > 0 and (.status | type) == "string")
+					| [.databaseId, .status, (if (.conclusion // "") == "" then "none" else .conclusion end)]
+					| @tsv
+				' 2>/dev/null) && [ -n "$record" ] && break
+			else
+				unreadable=1
+			fi
+			if [ "$attempt" -ge 5 ]; then
+				if [ "$unreadable" = 1 ]; then
+					printf 'CI_NOT_GREEN sha=%s workflow=%s: could not read GitHub\n' "$sha" "$workflow"
+				else
+					printf 'CI_NOT_GREEN sha=%s workflow=%s: no exact main run\n' "$sha" "$workflow"
+				fi
+				overall=1
+				continue 2
+			fi
+			case "$attempt" in
+				1) delay=5 ;;
+				2) delay=10 ;;
+				3) delay=15 ;;
+				*) delay=20 ;;
+			esac
+			sleep "$delay"
+			attempt=$((attempt + 1))
+		done
 		IFS="$(printf '\t')" read -r id status conclusion <<EOF
 $record
 EOF
