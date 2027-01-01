@@ -341,7 +341,7 @@ cleanup_archive() {
 	if [ "$OWN_ARCHIVE" = 1 ]; then kitlib_tmp_cleanup "$ARCHIVE_DIR" 2>/dev/null || :; fi
 	return 0
 }
-if [ "$OWN_ARCHIVE" = 1 ] && ! git -C "$ROOT" archive "$COMMIT" | tar -xf - -C "$ARCHIVE_DIR"; then
+if [ "$OWN_ARCHIVE" = 1 ] && ! { mkdir -p "$ARCHIVE_DIR/var/agent-tmp" && : >"$ARCHIVE_DIR/var/agent-tmp/.export-stamp" && git -C "$ROOT" archive "$COMMIT" -- . ':(exclude)var' | tar -xf - -C "$ARCHIVE_DIR"; }; then
 	cleanup_archive
 	fail "cannot export candidate $COMMIT"
 	exit 1
