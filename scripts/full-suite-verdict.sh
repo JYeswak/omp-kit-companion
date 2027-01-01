@@ -1211,12 +1211,12 @@ if [ "$JUDGE_ROLE" = main ] && [ "$verdict" = FAIL ]; then
 	python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); [print("FULL-SUITE: twice-failing file: " + p, file=sys.stderr) for p in r["twice_failing_files"]]' "$FLAKE_RESULT"
 fi
 end_omp=$(cd "$SCRIPT_DIR" && python3 -B -m suite-metrics omp) || end_omp=unreadable
-echo "FULL-SUITE: OMP $end_omp (evidence only; never part of the verdict)" >&2
-finish_logs "$log_entry"
-TIER_MANIFEST_SHA="$tier_manifest_sha"
-export TIER_MANIFEST_SHA
+echo "FULL-SUITE: OMP $end_omp (evidence only; never part of the verdict)" >&2; finish_logs "$log_entry"
+TIER_MANIFEST_SHA="$tier_manifest_sha"; export TIER_MANIFEST_SHA
+# shellcheck source=scripts/release-k-producer.sh
+. "$SCRIPT_DIR/release-k-producer.sh"
 write_complete_verdict() {
-FLAKE_RESULT="$FLAKE_RESULT" METRICS_ROWS="$METRICS_ROWS" METRICS_DECLARED="$METRICS_DECLARED" RUN_START="$run_started_ms" RUN_END="$run_finished_ms" LOAD_START="$load_start" LOAD_END="$load_end" WORKERS_SHELL="$SHELL_JOBS" RERUN_FLAG=$RERUN RERUN_WHY="$RERUN_REASON" RERUN_WHO=${RERUN_ACTOR:-} RERUN_SUP_DIGEST=${SUPERSEDED_DIGEST:-} RERUN_SUP_FILE=${SUPERSEDED_FILE:-} TREE=$tree ROLE=$JUDGE_ROLE CHECKS=$checks RUNTIME=$runtime VERDICT=$verdict CODE=$code BUNF=$bun_count BUNRAN=$bun_ran BUNFAIL=$bun_fail SHC=$shell_count SHR=$shell_red PYC=$py_count PYR=$py_red EXCL="$excluded" COVB="$covered_bun" COVS="$covered_shell" COVP="$covered_py" COVI="$covered_ignored" FJOIN="$focused_join" ENTRY="$entry" LOG="$log_entry" REMOTE_EVIDENCE="$REMOTE_EVIDENCE" python3 - <<'PYEOF'
+FLAKE_RESULT="$FLAKE_RESULT" METRICS_ROWS="$METRICS_ROWS" METRICS_DECLARED="$METRICS_DECLARED" RUN_START="$run_started_ms" RUN_END="$run_finished_ms" LOAD_START="$load_start" LOAD_END="$load_end" WORKERS_SHELL="$SHELL_JOBS" RERUN_FLAG=$RERUN RERUN_WHY="$RERUN_REASON" RERUN_WHO=${RERUN_ACTOR:-} RERUN_SUP_DIGEST=${SUPERSEDED_DIGEST:-} RERUN_SUP_FILE=${SUPERSEDED_FILE:-} TREE=$tree ROLE=$JUDGE_ROLE CHECKS=$checks RUNTIME=$runtime VERDICT=$verdict CODE=$code BUNF=$bun_count BUNRAN=$bun_ran BUNFAIL=$bun_fail SHC=$shell_count SHR=$shell_red PYC=$py_count PYR=$py_red EXCL="$excluded" COVB="$covered_bun" COVS="$covered_shell" COVP="$covered_py" COVI="$covered_ignored" FJOIN="$focused_join" ENTRY="$entry" LOG="$log_entry" REMOTE_EVIDENCE="$REMOTE_EVIDENCE" K_EVIDENCE="$K_EVIDENCE" python3 - <<'PYEOF'
 import hashlib, json, math, os
 environment = json.loads(os.environ["RUNTIME_ENVIRONMENT"])["environment"]
 log_digest = hashlib.sha256()
@@ -1294,6 +1294,7 @@ if os.environ.get("TIER_MANIFEST_SHA"):
 if os.environ.get("REMOTE_EVIDENCE"):
     with open(os.environ["REMOTE_EVIDENCE"]) as handle:
         entry["evidence"]["remote"] = json.load(handle)
+if (k_evidence := os.environ.get("K_EVIDENCE")): entry["evidence"]["k"] = json.load(open(k_evidence))
 # RELFLAKE1: preserve schema-3 records without this optional evidence unchanged.
 # culprit is FAIL-only historical attribution, so it cannot represent a flake-qualified PASS.
 if os.environ.get("FLAKE_RESULT"):
@@ -1338,9 +1339,8 @@ case "$recorded_verdict" in
 	*) cleanup_archive; fail "recorded verdict is invalid"; exit 1 ;;
 esac
 [ -z "$complete_red_dir" ] || clear_red_checkpoint "$complete_red_dir"
-rm -f "$METRICS_ROWS" "$METRICS_DECLARED"
-[ -z "$REMOTE_EVIDENCE" ] || rm -f "$REMOTE_EVIDENCE"
-[ -z "$FLAKE_RESULT" ] || rm -f "$FLAKE_RESULT"
+rm -f "$METRICS_ROWS" "$METRICS_DECLARED"; [ -z "$REMOTE_EVIDENCE" ] || rm -f "$REMOTE_EVIDENCE"
+[ -z "$FLAKE_RESULT" ] || rm -f "$FLAKE_RESULT"; [ -z "$K_EVIDENCE" ] || rm -f "$K_EVIDENCE"
 cleanup_archive
 if [ "$verdict" = "PASS" ]; then
 	set -- $covered_bun $covered_shell $covered_py; covered_count=$#

@@ -1,0 +1,3 @@
+### Changed
+
+- Exact main-role qualification records now carry authenticated K-copy load evidence bound to the candidate commit, tree, actual parent, trusted judge and required changed-file selection, including pending release-qualification batch obligations. Linux copies stay on Contabo workers, Darwin copies stay local, and an explicit trusted empty selection records "no copies owed". Enrolled release readers refuse missing, mismatched, duplicated, batched-away, RED or incomplete K proof; legacy/unenrolled readers keep validating historical records unchanged. (`ompkit-release-k-proof-xblfu`)
