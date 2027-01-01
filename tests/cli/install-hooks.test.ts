@@ -10,6 +10,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { kitManagedDispatcherBody } from "../../src/hook-trust.ts";
 import { fixtureDeadlineS, runFixture, runFixtureAsync } from "./fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -100,10 +101,13 @@ test("KITHOOKDIRT1 tracked hooks dir: install twice stays clean and the mirror m
 		expect(existsSync(mirrorGate)).toBe(true);
 		expect(readFileSync(mirrorGate, "utf8")).toBe(readFileSync(join(root, "scripts/check-commit-gate.sh"), "utf8"));
 
-		// The dispatchers are executable and ignored (the clean status above proves it).
+		// The dispatchers are executable, ignored (the clean status above proves it), and byte-identical to the generator.
+		const managedBody = kitManagedDispatcherBody();
+		expect(managedBody).not.toBeNull();
 		for (const kind of KINDS) {
 			const dispatcher = join(repo, ".githooks/hooks.d", kind, "99-omp-kit-managed");
 			expect(existsSync(dispatcher)).toBe(true);
+			expect(readFileSync(dispatcher, "utf8")).toBe(managedBody);
 		}
 
 		// A second install is still clean.

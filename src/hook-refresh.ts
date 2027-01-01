@@ -29,12 +29,14 @@
 //   installed is never planted one (its MISSING lines are not drift).
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, lstatSync, readFileSync, realpathSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { run, runSync } from "./kitlib/run.ts";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Finding } from "./diagnostics.ts";
 import { fleetWatchRepos } from "./scratch.ts";
+import { dirHasKitMembers, hooksDirHasInstalledKitMembers, hooksDirHasTrustedKitMembers } from "./hook-trust.ts";
+export { dirHasKitMembers, hooksDirHasTrustedKitMembers };
 
 /**
  * One member an installer's --check names. The installers are the member
@@ -161,8 +163,8 @@ export interface HookFreshnessIo {
 	hooksDir(repo: string): { dir: string | null; config: string | null; tracked: boolean };
 	/** Active release's installers --check <repo>, bead plus pre-push gate (bounded). */
 	check(repo: string): Promise<HookCheckResult>;
-	/** True when the hooks dir holds at least one installed kit member. */
-	hasKitMembers(dir: string): boolean;
+	/** True when the hooks dir holds at least one installed kit member (its repo lets the managed mirror resolve). */
+	hasKitMembers(dir: string, repo?: string): boolean;
 }
 
 export function digestBytes(bytes: Uint8Array): string {
@@ -174,29 +176,6 @@ function resolveHooksDir(repo: string): string | null {
 	const gitPath = gitOut(repo, ["rev-parse", "--git-path", "hooks"])?.trim() || null;
 	if (!gitPath) return null;
 	return isAbsolute(gitPath) ? gitPath : resolve(repo, gitPath);
-}
-/** True when dir holds a 40-/41-omp-kit-* member: proof the installer ran here. */
-export function dirHasKitMembers(dir: string): boolean {
-	const stack: string[] = [dir];
-	let seen = 0;
-	while (stack.length > 0) {
-		const cur = stack.pop() as string;
-		let entries;
-		try {
-			entries = readdirSync(cur, { withFileTypes: true });
-		} catch {
-			return false;
-		}
-		for (const entry of entries) {
-			seen += 1;
-			if (seen > 2000) return false;
-			if (entry.name === ".git") continue;
-			if (entry.isSymbolicLink()) continue;
-			if (entry.isFile() && (entry.name.startsWith("40-omp-kit-") || entry.name.startsWith("41-omp-kit-"))) return true;
-			if (entry.isDirectory() && stack.length < 64) stack.push(join(cur, entry.name));
-		}
-	}
-	return false;
 }
 /**
  * sessions[].repo (absolute, existing) that already has kit hook members
@@ -228,7 +207,7 @@ export function installedHookRepos(home: string): { repo: string; source: string
 		if (dir === null) continue;
 		let present = false;
 		try {
-			present = dirHasKitMembers(dir);
+			present = hooksDirHasInstalledKitMembers(dir, record.repo);
 		} catch {
 			continue;
 		}
@@ -446,9 +425,9 @@ async function liveCheck(kitRoot: string, repo: string): Promise<HookCheckResult
 function liveFreshnessExtras(kitRoot: string): Pick<HookFreshnessIo, "check" | "hasKitMembers"> {
 	return {
 		check: (repo) => liveCheck(kitRoot, repo),
-		hasKitMembers: (dir) => {
+		hasKitMembers: (dir, repo) => {
 			try {
-				return dirHasKitMembers(dir);
+				return hooksDirHasInstalledKitMembers(dir, repo ?? "");
 			} catch {
 				return false;
 			}
@@ -547,7 +526,7 @@ export async function refreshFleetHooks(io: HookRefreshIo): Promise<HookRefreshR
 		}
 		let present = false;
 		try {
-			present = io.hasKitMembers(located.dir);
+			present = io.hasKitMembers(located.dir, repo);
 		} catch {
 			present = false;
 		}

@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { recordCandidateReview } from "./pr-review-state.ts";
 import { wipBranchFor } from "./wip-branch.ts";
-import { dirHasKitMembers, installedHookRepos } from "./hook-refresh.ts";
+import { hooksDirHasTrustedKitMembers, installedHookRepos } from "./hook-refresh.ts";
 import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, isCiWorkflow, priorPolicyVerdict } from "./pr-dispatch.ts";
 import { resolveLiveSeat } from "./live-seat.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
@@ -71,7 +71,7 @@ function canonicalHookDirs(repo: string): { dir: string; repo: string }[] {
 		if (resolve(entry.repo) === resolve(repo)) continue;
 		if (originUrl(entry.repo) !== want) continue;
 		const dir = hooksDirFor(entry.repo);
-		if (dir === null || !dirHasKitMembers(dir)) continue;
+		if (dir === null || !hooksDirHasTrustedKitMembers(dir, repo)) continue;
 		if (found.some((row) => row.dir === dir)) continue;
 		found.push({ dir, repo: entry.repo });
 	}
@@ -723,7 +723,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	// the same member bytes the canonical chain runs judge the refspec. With no trusted chain anywhere, the
 	// verb refuses instead of publishing unjudged.
 	const ownDir = hooksDirFor(repo);
-	const trustedOwn = ownDir !== null && dirHasKitMembers(ownDir) ? ownDir : null;
+	const trustedOwn = ownDir !== null && hooksDirHasTrustedKitMembers(ownDir, repo) ? ownDir : null;
 	const canonical = trustedOwn === null ? canonicalHookDirs(repo) : [];
 	if (trustedOwn === null && canonical.length === 0) {
 		return refusal(2, {
@@ -741,7 +741,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const candidateGate = await exactCandidatePrepushGate(repo, sha, base);
 	if (candidateGate !== null) return candidateGate;
 	const hooksPrefix = hooks.source === "own" ? [] : ["-c", `core.hooksPath=${hooks.dir}`];
-	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
+	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, env: inheritedEnv(), deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
 	// PRBRANCH1: bind the digest to the hosted base tip, not the checkout's possibly stale origin/<base>.
 	const baseCommit = hostedBaseCommit(repo, base);
