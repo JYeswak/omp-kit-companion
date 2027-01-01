@@ -34,7 +34,8 @@ export type PageFixture = {
 	diagPath: string;
 	vbDir: string;
 	env: Record<string, string>;
-	cleanup(): void;
+		cleanup(): void;
+		verdictCache: string;
 	runAutocut(args?: string[], extraEnv?: Record<string, string>): Promise<RunResult>;
 	dispatchRow(row: Record<string, unknown>, extraEnv?: Record<string, string>): Promise<RunResult>;
 	rows(): Array<Record<string, unknown>>;
@@ -49,7 +50,7 @@ export type PageFixture = {
 
 const verdictStore = `#!/usr/bin/env python3
 import sys
-if sys.argv[1:2] == ["require-pass"]:
+if sys.argv[1:2] in (["require-pass"], ["qualification-state"]):
     print("PASS")
     sys.exit(0)
 print("MISS")
@@ -104,8 +105,9 @@ export function createFixture(label: string, options: { releases?: string; gitHo
 	const diagPath = join(work.path, "disposition.json");
 	const releasesJson = join(work.path, "releases.json");
 	const prsJson = join(work.path, "prs.json");
+	const verdictCache = join(work.path, "verdict-cache");
 	const logPath = join(repo, ".git", "omp-kit", "autocut.log");
-	for (const dir of [bin, home, tmp, vbDir]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+	for (const dir of [bin, home, tmp, vbDir, verdictCache]) mkdirSync(dir, { recursive: true, mode: 0o700 });
 	writeFileSync(join(bin, "gh"), fakeGh, { mode: 0o755 });
 	writeFileSync(join(bin, "vb"), fakeVb, { mode: 0o755 });
 	const releaseLocal = join(bin, "release-local-fixture");
@@ -135,12 +137,14 @@ export function createFixture(label: string, options: { releases?: string; gitHo
 		OMP_KIT_REPO: "fixture/repo",
 		OMP_KIT_AUTOCUT_PAGE_DISPOSITION: diagPath,
 		AUTOCUT_NO_FETCH: "1",
+		OMP_KIT_AUTOCUT_DEV: "1",
 		AUTOCUT_RELEASES_JSON: releasesJson,
 		AUTOCUT_PRS_JSON: prsJson,
 		AUTOCUT_RELEASE_LOCAL: releaseLocal,
 		AUTOCUT_INSTALL: "true",
 		AUTOCUT_ADVANCE: "true",
 		AUTOCUT_PREFLIGHT_TIMEOUT_S: "30",
+		FULL_SUITE_VERDICT_CACHE_DIR: verdictCache,
 		GIT_CONFIG_NOSYSTEM: "1",
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_CEILING_DIRECTORIES: work.path,
@@ -187,6 +191,7 @@ export function createFixture(label: string, options: { releases?: string; gitHo
 	git(["-C", repo, "push", "-q", "origin", "main"]);
 	git(["-C", repo, "fetch", "-q", "origin"]);
 	mkdirSync(join(repo, ".git", "omp-kit"), { recursive: true });
+	writeFileSync(join(verdictCache, `${git(["-C", repo, "rev-parse", `${candidate}^{tree}`])}.main.fixture.json`), "{}\n");
 
 	const vbCalls = (): VbCall[] => {
 		const callsFile = join(vbDir, "calls");
@@ -224,6 +229,7 @@ export function createFixture(label: string, options: { releases?: string; gitHo
 		releasesJson,
 		diagPath,
 		vbDir,
+		verdictCache,
 		env,
 		cleanup: () => work.cleanup(),
 		async runAutocut(args = ["run", "--now"], extraEnv = {}) {
