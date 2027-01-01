@@ -7,7 +7,7 @@ import { createFixture, fixtureDeadlineS, type PageFixture } from "./lib/autocut
 const CHIEF = "@[local:user:josh+peachleopard]";
 
 function storeScript(rc: number, sleepSeconds = 0): string {
-	return `#!/usr/bin/env python3\nimport sys\n${sleepSeconds > 0 ? `import time\ntime.sleep(${sleepSeconds})\n` : ""}sys.exit(${rc})\n`;
+	return `#!/usr/bin/env python3\n# qualification-state\nimport sys\n${sleepSeconds > 0 ? `import time\ntime.sleep(${sleepSeconds})\n` : ""}sys.exit(${rc})\n`;
 }
 
 function addStallCommit(f: PageFixture, version: string, store: string, label: string): string {
@@ -17,7 +17,10 @@ function addStallCommit(f: PageFixture, version: string, store: string, label: s
 	writeFileSync(join(f.repo, "note.txt"), `stall ${label}\n`);
 	f.git(["-C", f.repo, "add", "-A"]);
 	f.git(["-C", f.repo, "commit", "-q", "-m", `stall fixture ${label}`, "-m", `Bead: ompkit-stall-${label}`, "--no-verify"]);
-	return f.git(["-C", f.repo, "rev-parse", "HEAD"]);
+	const sha = f.git(["-C", f.repo, "rev-parse", "HEAD"]);
+	const tree = f.git(["-C", f.repo, "rev-parse", `${sha}^{tree}`]);
+	writeFileSync(join(f.verdictCache, `${tree}.main.fixture.json`), "{}\n");
+	return sha;
 }
 
 function publishMain(f: PageFixture): string {
