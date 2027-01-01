@@ -204,6 +204,36 @@ test("isolated attestation accepts JSON-lines policy control, rejects invalid/mi
 	} finally { f.scratch.cleanup(); }
 });
 
+test("legacy tag lookup falls back to anonymous git when the REST commit API is rate-limited", async () => {
+	const f = fixture();
+	try {
+		const a = archive(f);
+		writeFileSync(`${a.path}.sigstore.json`, '{"fixture":true}\n');
+		const tagRef = `refs/tags/v${version}`;
+		const source = "a".repeat(40);
+		const writeGit = (print: string, rc = 0) => writeFileSync(join(f.work, "bin", "git"), `#!/bin/sh
+set -eu
+[ "$#" -eq 10 ] && [ "$1" = -c ] && [ "$2" = credential.helper= ] && [ "$3" = -c ] &&
+  [ "$4" = http.followRedirects=false ] && [ "$5" = ls-remote ] && [ "$6" = --exit-code ] &&
+  [ "$7" = --tags ] && [ "$8" = https://github.com/JYeswak/omp-kit-companion.git ] &&
+  [ "$9" = ${tagRef} ] && [ "\${10}" = '${tagRef}^{}' ] || exit 64
+[ -z "\${GH_TOKEN:-}" ] && [ -z "\${GIT_CONFIG_COUNT:-}" ] &&
+  [ "\${GIT_CONFIG_NOSYSTEM:-}" = 1 ] && [ "\${GIT_TERMINAL_PROMPT:-}" = 0 ] &&
+  [ "\${GIT_CONFIG_GLOBAL:-}" = /dev/null ] && [ "\${HOME:-}" = "$PWD" ] || exit 65
+${print}
+exit ${rc}
+`, { mode: 0o700 });
+		f.api.mode = "source-rate-limit";
+		writeGit(`printf '%s\\t%s\\n%s\\t%s\\n' ${"b".repeat(40)} ${tagRef} ${source} '${tagRef}^{}'`);
+		expectSuccess(await invoke(f, ["attestation", a.path, version, platform]));
+		// The fallback stays strict: a zero/ambiguous or absent tag is refused before verifier.
+		writeGit(`printf '%s\\t%s\\n' ${"0".repeat(40)} ${tagRef}`);
+		expectRefusal(await invoke(f, ["attestation", a.path, version, platform]), "KIT_ATTESTATION_SOURCE_UNVERIFIED");
+		writeGit("", 2);
+		expectRefusal(await invoke(f, ["attestation", a.path, version, platform]), "KIT_ATTESTATION_SOURCE_UNVERIFIED");
+	} finally { f.scratch.cleanup(); }
+});
+
 test("download keeps a complete 16 MiB valid answer, refuses overflow, an empty store and a checked API failure without writing", async () => {
 	const f = fixture();
 	try {
