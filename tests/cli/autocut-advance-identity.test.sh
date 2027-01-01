@@ -49,7 +49,7 @@ done
 c5=$(commit 0.1.2 "work five")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
-export AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
+export AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true OMP_KIT_AUTOCUT_DEV=1
 printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z"}]]\n' > "$TMP/releases.json"
 export AUTOCUT_RELEASES_JSON="$TMP/releases.json"
 field() { printf '%s\n' "$1" | jq -Rr 'fromjson? | select(.action and .action != "ADVANCE_OK" and .action != "ADVANCE_FAILED" and .action != "ADVANCE_PENDING") | .'"$2" | tail -n 1; }
