@@ -123,8 +123,11 @@ test("stock compaction: a git repo without AGENTS.md or br remains editable and 
 		expect(await callAs(h, cwd, tool, tool, input)).toEqual([undefined]);
 	}
 	expect(h.sent).toHaveLength(1);
-	expect(h.sent[0]!.message.content).toContain("none found");
-	expect(h.sent[0]!.message.content).toContain("none held");
+	const content = h.sent[0]!.message.content;
+	expect(content).toContain(`Checkout: ${cwd}`);
+	expect(content).toContain("Last command: none observed");
+	expect(content).toContain("none held");
+	expect(content).not.toContain("AGENTS.md");
 });
 
 test("EXPORTINDEX1 quiet control: own git stays allowed inside nested hermetic scratch with a gitless export root", async () => {
@@ -139,7 +142,7 @@ test("EXPORTINDEX1 quiet control: own git stays allowed inside nested hermetic s
 	expect(h.execs.some(call => call.command === "env" && call.args.includes("--git-common-dir"))).toBe(true);
 });
 
-test("COMPACTION_REREAD: session_compact summarizes the nearest AGENTS.md", async () => {
+test("COMPACTION_REREAD: session_compact names the checkout instead of a redundant AGENTS.md reread", async () => {
 	const root = freshDir(base, "proj-");
 	const repo = join(root, "repo");
 	const cwd = join(repo, "pkg", "deep");
@@ -151,8 +154,10 @@ test("COMPACTION_REREAD: session_compact summarizes the nearest AGENTS.md", asyn
 	await h.emit("session_compact", { compactionEntry: { type: "compaction", id: "e1" }, fromExtension: false }, h.ctx(cwd));
 	expect(h.sent.length).toBe(1);
 	const { message, options } = h.sent[0]!;
-	expect(message.content).toContain(join(repo, "AGENTS.md"));
+	expect(message.content).toContain(`Checkout: ${cwd}`);
+	expect(message.content).not.toContain(join(repo, "AGENTS.md"));
 	expect(message.content).not.toContain(join(root, "AGENTS.md"));
+	expect(message.content).not.toContain("re-read");
 	expect(message.content).toContain("none held");
 	expect(h.execs).toEqual([]);
 	expect(message.details).toEqual({ behavior: "COMPACTION_REREAD" });
@@ -183,7 +188,7 @@ function ownerRulesHome(withProducer: boolean, prefix = "home-"): { home: string
 	return { home, script };
 }
 
-test("COMPACTION_REREAD: with the operator digest producer installed the reminder names the runnable 72 h digest after AGENTS.md and blocks nothing", async () => {
+test("COMPACTION_REREAD: with the operator digest producer installed the reminder names the runnable 72 h digest before the next mutation and blocks nothing", async () => {
 	const repo = freshDir(base, "proj-");
 	writeFileSync(join(repo, "AGENTS.md"), "rules\n");
 	mkdirSync(join(repo, ".beads"));
@@ -194,12 +199,13 @@ test("COMPACTION_REREAD: with the operator digest producer installed the reminde
 	const content = h.sent[0]!.message.content;
 	expect(content).toContain(`python3 '${script}' rules --days 3`);
 	expect(content).toContain("last 72 h");
-	expect(content.indexOf("AGENTS.md:")).toBeLessThan(content.indexOf("Owner rules"));
+	expect(content).toContain("before your next mutation");
+	expect(content).not.toContain("after AGENTS.md");
 	expect(h.execs).toEqual([]);
 	expect(await toolCall(h, repo, "ls -la")).toBeUndefined();
 });
 
-test("COMPACTION_REREAD: without the digest producer the reminder is the stock AGENTS and held-bead reminder", async () => {
+test("COMPACTION_REREAD: without the digest producer the reminder is the stock held-bead and checkout reminder", async () => {
 	const repo = freshDir(base, "proj-");
 	writeFileSync(join(repo, "AGENTS.md"), "rules\n");
 	mkdirSync(join(repo, ".beads"));
@@ -208,7 +214,8 @@ test("COMPACTION_REREAD: without the digest producer the reminder is the stock A
 	await h.emit("session_compact", { compactionEntry: {}, fromExtension: false }, h.ctx(repo));
 	expect(h.sent).toHaveLength(1);
 	const content = h.sent[0]!.message.content;
-	expect(content).toContain(join(repo, "AGENTS.md"));
+	expect(content).toContain(`Checkout: ${repo}`);
+	expect(content).not.toContain("AGENTS.md");
 	expect(content).toContain("none held");
 	expect(content).not.toContain("Owner rules");
 	expect(content).not.toContain("chief_tick");
@@ -1009,9 +1016,10 @@ function listResponder(lists: (call: Parameters<Responder>[0]) => FlywheelExecRe
 }
 
 test("COMPACTION_REREAD: no tool call is blocked after compaction", async () => {
-	const { h, cwd, agents } = await rereadHost();
+	const { h, cwd } = await rereadHost();
 	expect(h.sent).toHaveLength(1);
-	expect(h.sent[0]!.message.content).toContain(agents);
+	expect(h.sent[0]!.message.content).toContain(`Checkout: ${cwd}`);
+	expect(h.sent[0]!.message.content).not.toContain(join(cwd, "AGENTS.md"));
 	for (const [tool, input] of [
 		["edit", { path: "f.ts", diff: "+x" }],
 		["write", { path: "f.ts", content: "x" }],
@@ -1090,11 +1098,11 @@ test("COMPACTION_REREAD planted negative: rows come only from the guard's own li
 	expect(h.execs.some(call => call.command === "br" && call.args[0] === "show")).toBe(false);
 });
 
-test("COMPACTION_REREAD: the reminder names the user contract", async () => {
+test("COMPACTION_REREAD: the reminder drops prompt-carried AGENTS.md and names checkout and last command", async () => {
 	// PLANTHELPER1: the module under test comes from the planted parent copy when
 	// scripts/plant-parent.sh runs this test, so the parent guard must fail it.
 	const guard = await import(process.env.KIT_FLYWHEEL_GUARD_UNDER_TEST ?? "./kit-flywheel-guard.ts");
-	async function compactMessage(home: string, cwd: string): Promise<string> {
+	async function compactMessage(home: string, cwd: string, command: string): Promise<string> {
 		const sent: string[] = [];
 		const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 		await guard.default(
@@ -1105,6 +1113,8 @@ test("COMPACTION_REREAD: the reminder names the user contract", async () => {
 			} as unknown as FlywheelGuardApi,
 			{ env: { BR_ACTOR: "TestWorker" }, home },
 		);
+		const call = handlers.get("tool_call"); expect(call).toBeDefined();
+		await call!({ toolCallId: "b1", toolName: "bash", input: { command } }, { cwd });
 		const compact = handlers.get("session_compact");
 		expect(compact).toBeDefined();
 		await compact!({ type: "session_compact" }, { cwd });
@@ -1112,25 +1122,15 @@ test("COMPACTION_REREAD: the reminder names the user contract", async () => {
 		return sent[0]!;
 	}
 	const home = freshDir(base, "contract-home-");
-	mkdirSync(join(home, ".agents"), { recursive: true });
-	const contract = join(home, ".agents", "AGENTS.md");
-	writeFileSync(contract, "fleet rules\n");
-	const cwd = stockRepo();
-	writeFileSync(join(cwd, "AGENTS.md"), "rules\n");
-	const content = await compactMessage(home, cwd);
-	const userAt = content.indexOf("User contract:");
-	const agentsAt = content.indexOf("AGENTS.md:");
-	expect(userAt).toBeGreaterThan(-1);
-	expect(agentsAt).toBeGreaterThan(-1);
-	expect(userAt).toBeLessThan(agentsAt);
-	expect(content).toContain(`User contract: ${contract} (loaded in every session; re-read it before continuing).`);
-	expect(content).toContain("read the files above");
-	expect(content).not.toContain("read the AGENTS.md above");
-	// Stock install: no contract file, so no line and the stock final line.
-	const bareHome = freshDir(base, "contract-bare-");
-	const bare = await compactMessage(bareHome, cwd);
-	expect(bare).not.toContain("User contract:");
-	expect(bare).toContain("read the AGENTS.md above");
+	mkdirSync(join(home, ".agents"), { recursive: true }); writeFileSync(join(home, ".agents", "AGENTS.md"), "fleet rules\n");
+	const cwd = stockRepo(); writeFileSync(join(cwd, "AGENTS.md"), "rules\n");
+	const content = await compactMessage(home, cwd, "git status --short");
+	expect(content).not.toContain("User contract:");
+	expect(content).not.toContain("AGENTS.md");
+	expect(content).not.toContain("re-read");
+	expect(content).toContain(`Checkout: ${cwd}`);
+	expect(content).toContain("Last command: git status --short");
+	expect(content).toContain("Before continuing: confirm each held bead");
 });
 
 test("REREAD: without compaction nothing is blocked", async () => {
