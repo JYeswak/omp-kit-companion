@@ -3489,7 +3489,7 @@ async function serviceCommand(request: ParsedCommand): Promise<CliResult> {
 	try {
 		for (const name of names) {
 			const def = KNOWN_JOBS[name]!;
-			const command = def.commandConfigKey === undefined ? null : resolveOperatorCommand(home, def.commandConfigKey);
+			const command = def.commandConfigKey === undefined ? null : resolveOperatorCommand(home, def.commandConfigKey, undefined, name === "autocut" ? kitIdentity().release.root : null);
 			if (command !== null && command.status !== "CONFIGURED") operator[name] = command;
 			scoped[name] = { ...def, label: serviceLabel(name), ...(command?.status === "CONFIGURED" ? { program: command.program } : {}) };
 		}
