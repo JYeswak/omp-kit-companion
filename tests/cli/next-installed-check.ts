@@ -139,6 +139,7 @@ async function installCappedContinuationBr(binary: string, work: string, home: s
 	const wrapperSource = join(work, "br-wrapper.c");
 	const wrapperBinary = join(fakeBin, "br");
 	writeFileSync(wrapperSource, `#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #define REAL_BR "${realBr}"
@@ -149,8 +150,13 @@ int main(int argc, char **argv) {
 	for (int i = 1; i < argc; i++) if (strcmp(argv[i], "ready") == 0) is_ready = 1;
 	if (is_ready) {
 		for (int i = 1; i < argc; i++) {
-			if (strcmp(argv[i], "--limit") == 0 && i + 1 < argc && strcmp(argv[i + 1], "0") == 0) argv[i + 1] = fifty;
-			else if (strcmp(argv[i], "--limit=0") == 0) argv[i] = limit50;
+			if (strcmp(argv[i], "--limit") == 0 && i + 1 < argc) {
+				int requested = atoi(argv[i + 1]);
+				if (requested == 0 || requested > 50) argv[i + 1] = fifty;
+			} else if (strncmp(argv[i], "--limit=", 8) == 0) {
+				int requested = atoi(argv[i] + 8);
+				if (requested == 0 || requested > 50) argv[i] = limit50;
+			}
 		}
 	}
 	execv(REAL_BR, argv);
