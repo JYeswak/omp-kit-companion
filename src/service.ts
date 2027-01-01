@@ -8,7 +8,7 @@ import { checkPlistContract, checkSystemdContract, KIT_UPDATE_REPO_PATTERN, plis
 import { classifyScratchPressure, fleetWatchRepos, quarantineDir, reapLogPath, type ScratchPressure } from "./scratch.ts";
 import { CACHE_NAME } from "./ci-cache.ts";
 import { agentMailRetentionRoot } from "./am-retain.ts";
-import { acquireRunLock, RUN_TIME_CAPS_MS } from "./service-run.ts";
+import { acquireRunLock, RUN_TIME_CAPS_MS } from "./service-run.ts"; import { isAutocutProgram, migrateAutocutCommand, requireAutocutServiceProgram } from "./service-autocut.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { DEFAULT_TIMEOUT_S } from "./bead-pipeline.ts";
 import { CLAUDE_SAVE_RECEIPT_PATTERN, type ReceiptArchive } from "./ledger-retain.ts";
@@ -154,9 +154,6 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// command is operator data (fleet-watch.json `gateRationalize`: python3 gate_registry.py rationalize --out ...),
 	// so the kit never hardcodes a repo path; UNCONFIGURED until the operator sets it.
 	"gate-rationalize": { name: "gate-rationalize", label: "com.omp-kit.gate-rationalize", kind: "interval", intervalSeconds: 604800, runAtLoad: false, commandConfigKey: "gateRationalize" },
-	// AUTOCUT1 (ompkit-2uubn): hourly, cut a release from the newest origin/main commit with a full-suite PASS once
-	// the 12 h floor has passed, then install and read it back (scripts/autocut.sh run). Its command is operator
-	// data (fleet-watch.json `autocut`: sh <companion>/scripts/autocut.sh run --repo <companion>); UNCONFIGURED until set.
 	"autocut": { name: "autocut", label: "com.omp-kit.autocut", kind: "interval", intervalSeconds: 3600, runAtLoad: false, commandConfigKey: "autocut" },
 	// AUTOVERIFY1 (ompkit-hqn0r): every 5 min, the native close pass serially replays landed in_review beads under
 	// runHeavy admission with an independent verifier identity. No operator closePass argv is needed, so the ordinary
@@ -263,7 +260,7 @@ function cleanArg(value: unknown): value is string {
  * INVALID with the reason. argv[0] must be absolute (launchd does not search PATH for it); cwd
  * defaults to HOME. Never throws.
  */
-export function resolveOperatorCommand(home: string, key: string, configPath = fleetWatchConfigPath(home)): OperatorCommand {
+export function resolveOperatorCommand(home: string, key: string, configPath = fleetWatchConfigPath(home), installedRoot: string | null = null): OperatorCommand {
 	let text: string;
 	try {
 		text = readFileSync(configPath, "utf8");
@@ -295,6 +292,7 @@ export function resolveOperatorCommand(home: string, key: string, configPath = f
 	if (cwd !== undefined && (!cleanArg(cwd) || !isAbsolute(cwd))) {
 		return { status: "INVALID", reason: `${key}.cwd must be an absolute path`, configPath };
 	}
+	if (key === "autocut") return migrateAutocutCommand(home, configPath, { argv: [...argv], cwd: typeof cwd === "string" ? cwd : home }, installedRoot);
 	return { status: "CONFIGURED", program: { argv: [...argv], cwd: typeof cwd === "string" ? cwd : home }, configPath };
 }
 
@@ -781,6 +779,7 @@ export interface RenderedPlist { label: string; text: string; launcher: string; 
 function configuredProgram(job: ServiceJobDef): ServiceProgram | null {
 	if (job.commandConfigKey === undefined) return null;
 	if (job.program === undefined) throw new Error(`${jobCodePrefix(job.name)}_UNCONFIGURED: ${job.name} has no ${job.commandConfigKey} command to render`);
+	if (job.name === "autocut" && isAutocutProgram(job.program)) requireAutocutServiceProgram(job.program);
 	return job.program;
 }
 
