@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { delimiter, join, resolve } from "node:path";
 import type { ReleaseAsset, ReleasePlatform } from "../../src/kit-release.ts";
 import { ompSourceCacheRoot } from "../../src/omp-source-cache.ts";
-import { cleanupAllOwnedTmp, ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
+import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { runSync } from "../../src/kitlib/run.ts";
 import { releaseProcess } from "./release-process.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
@@ -15,6 +15,9 @@ const repo = resolve(import.meta.dir, "../..");
 const caseCwd = repo;
 const sourceCacheRoot = ompSourceCacheRoot(process.env);
 const nativeCacheEnv = sourceCacheRoot ? { OMP_KIT_OMP_SRC_CACHE: resolve(sourceCacheRoot) } : {};
+const stableSearchPath = [process.env.PATH, "/usr/bin", "/bin", "/usr/local/bin"].filter((entry): entry is string => Boolean(entry)).join(delimiter);
+const gitExecutable = Bun.which("git", { PATH: stableSearchPath });
+if (!gitExecutable) throw new Error("PACKAGE_RELEASE_GIT_UNAVAILABLE");
 function fixtureEnvironment(extra: Record<string, string | undefined>, options: { excludeGit?: boolean } = {}): Record<string, string> {
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) {
@@ -22,6 +25,7 @@ function fixtureEnvironment(extra: Record<string, string | undefined>, options: 
 			|| (options.excludeGit && key.startsWith("GIT_"))) continue;
 		env[key] = value;
 	}
+	env.PATH = stableSearchPath;
 	for (const [key, value] of Object.entries(extra)) if (value !== undefined) env[key] = value;
 	return env;
 }
@@ -29,7 +33,7 @@ const scratch = join(caseCwd, "var", "agent-tmp");
 let outputTmp: OwnedTmp;
 try {
 	mkdirSync(scratch, { recursive: true, mode: 0o700 });
-	outputTmp = ownedTmp("p21-release", { root: scratch });
+	outputTmp = ownedTmp("p21-release", { root: scratch, autoCleanup: false });
 } catch (error) {
 	throw new Error(`PACKAGE_RELEASE_SCRATCH_UNAVAILABLE: ${error instanceof Error ? error.message : String(error)}`);
 }
@@ -47,9 +51,19 @@ const stubBin = join(output, "stub-bin");
 mkdirSync(stubBin, { recursive: true });
 writeFileSync(join(stubBin, "omp"), "#!/bin/sh\nprintf 'omp stub\\n'\n");
 chmodSync(join(stubBin, "omp"), 0o755);
-const stubFirstPath = [stubBin, process.env.PATH ?? ""].join(delimiter);
+const gitShimDir = join(output, ".git-bin");
+mkdirSync(gitShimDir, { recursive: true });
+symlinkSync(gitExecutable, join(gitShimDir, "git"));
+async function withStableGitPath<T>(callback: () => Promise<T>): Promise<T> {
+	const previous = process.env.PATH;
+	const next = [gitShimDir, previous].filter((entry): entry is string => Boolean(entry)).join(delimiter);
+	process.env.PATH = next;
+	try { return await callback(); }
+	finally { if (process.env.PATH === next) { if (previous === undefined) delete process.env.PATH; else process.env.PATH = previous; } }
+}
+const stubFirstPath = [stubBin, stableSearchPath].join(delimiter);
 // Explicitly synthetic authority-policy double, not real signature evidence.
-const authorityPath = [join(repo, "tests/fixtures/kit-release"), process.env.PATH ?? ""].join(delimiter);
+const authorityPath = [join(repo, "tests/fixtures/kit-release"), stableSearchPath].join(delimiter);
 const platform: ReleasePlatform = { os: process.platform as "darwin" | "linux", arch: process.arch as "arm64" | "x64", libc: process.platform === "darwin" ? "none" : "gnu" };
 const key = `${platform.os}-${platform.arch}-${platform.libc}`;
 const indexPath = join(output, "release-index.json");
@@ -61,7 +75,7 @@ let sourceRevision: string;
 function sourceGit(directory: string, args: string[]): Buffer {
 	const env = fixtureEnvironment({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "SourceStamp",
 		GIT_AUTHOR_EMAIL: "source@example.invalid", GIT_COMMITTER_NAME: "SourceStamp", GIT_COMMITTER_EMAIL: "source@example.invalid" }, { excludeGit: true });
-	const result = runSync(["git", "-C", directory, ...args], { cwd: directory, deadline_s: fixtureDeadlineS(15), env });
+	const result = runSync([gitExecutable, "-C", directory, ...args], { cwd: directory, deadline_s: fixtureDeadlineS(15), env });
 	expect(result.rc, Buffer.from(result.stderr).toString()).toBe(0);
 	return Buffer.from(result.stdout);
 }
@@ -160,7 +174,7 @@ beforeAll(async () => {
 		const sourceArchive = join(output, "selected-source.tar");
 		sourceGit(repo, ["archive", "--format=tar", `--output=${sourceArchive}`, sourceRevision]);
 		mkdirSync(archived);
-		const extracted = await releaseProcess(["tar", "-xf", sourceArchive, "-C", archived], { stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
+		const extracted = await releaseProcess(["tar", "-xf", sourceArchive, "-C", archived], { env: fixtureEnvironment({}), stdout: "pipe", stderr: "pipe", deadline_s: fixtureDeadlineS(120) });
 		expect(extracted.exitCode, extracted.stderr.toString()).toBe(0);
 	}
 	// plant-parent.sh selects the immutable parent module. Substitute it only in
@@ -196,13 +210,12 @@ afterAll(() => {
 	try {
 		if (existsSync(archived)) sourceTree(archived, "release");
 	} finally {
-		try { outputTmp.cleanup(); }
-		finally { cleanupAllOwnedTmp(); }
+		outputTmp.cleanup();
 	}
 }, fixtureDeadlineS(120) * 1_000);
 
 export { repo, caseCwd, nativeCacheEnv, output, stubFirstPath, authorityPath, platform, key,
- indexPath, asset, bytes, index, sourceRevision, sourceGit, sourceTree, installArgs, installCandidate, run, candidateEnv };
+ indexPath, asset, bytes, index, sourceRevision, sourceGit, sourceTree, installArgs, installCandidate, run, candidateEnv, gitExecutable, stableSearchPath, withStableGitPath };
 export type { Candidate };
 type Candidate = { home: string; installedRoot: string; installedBinary: string };
 function installArgs(name: string): { home: string; prefix: string; command: string[]; options: { cwd: string; env: Record<string, string | undefined> } } {
