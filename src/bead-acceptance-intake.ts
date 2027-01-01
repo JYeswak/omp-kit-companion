@@ -12,6 +12,7 @@
 // be verified, so publishing its change makes an unverifiable claim.
 import { runSync, type RunResult } from "./kitlib/run.ts";
 import { readOnlyBrArgs } from "./kitlib/br-read.ts";
+import { candidateBoxExistenceRefusal } from "./box-existence.ts";
 import { parseBoxes, unreplayableReason } from "./verify.ts";
 
 /** The tracker read is one leaf `br show`; it must not hold a land open for long. */
@@ -68,16 +69,20 @@ export function readBeadAcceptance(repo: string, bead: string): BeadAcceptanceRe
  * A bead the tracker cannot be read for is not refused here: zero boxes is a
  * proven fact, and the tracker move reports an unreadable bead on its own.
  */
-export function landAcceptanceRefusal(repo: string, bead: string | null, message: string): LandAcceptanceRefusal | null {
+export function landAcceptanceRefusal(repo: string, bead: string | null, message: string, candidate?: string | null): LandAcceptanceRefusal | null {
 	const named = bead?.trim() || beadFromMessage(message);
 	if (named === null || named === "") return null;
 	const read = readBeadAcceptance(repo, named);
-	if (!read.ok || runnableBoxCount(read.acceptance) > 0) return null;
-	return {
-		code: "LAND_ACCEPTANCE_EMPTY",
-		message: `Bead ${named} carries zero runnable acceptance boxes, so nothing this candidate does can be verified; no commit or publication was attempted`,
-		remediation: `Run \`${ACCEPTANCE_REMEDY} '<command>'\` on this checkout to get a box from a real run, paste it into ${named}'s acceptance, then land again.`,
-	};
+	if (!read.ok) return null;
+	if (runnableBoxCount(read.acceptance) === 0) {
+		return {
+			code: "LAND_ACCEPTANCE_EMPTY",
+			message: `Bead ${named} carries zero runnable acceptance boxes, so nothing this candidate does can be verified; no commit or publication was attempted`,
+			remediation: `Run \`${ACCEPTANCE_REMEDY} '<command>'\` on this checkout to get a box from a real run, paste it into ${named}'s acceptance, then land again.`,
+		};
+	}
+	if (candidate === undefined || candidate === null || candidate.trim() === "") return null;
+	return candidateBoxExistenceRefusal(repo, named, read.acceptance, candidate.trim());
 }
 
 /**
