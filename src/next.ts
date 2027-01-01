@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { run } from "./kitlib/run.ts";
-import { incompleteProducers, nativeReadyRows, readyList, type AdapterName, type Observation } from "./next-completeness.ts";
+import { incompleteProducers, nativeReadyRows, READY_INCOMPLETE_SENTENCE, READY_SUSPICIOUS_ROWS, readyList, type AdapterName, type Observation } from "./next-completeness.ts";
 export { NEXT_DATA_SCHEMA, NEXT_UNAVAILABLE_DATA_SCHEMA, NEXT_RESULT_DATA_SCHEMA } from "./next-completeness.ts";
 export type { AdapterName, Observation } from "./next-completeness.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
@@ -188,8 +188,7 @@ export function realNextAdapters(): Adapters {
 		issues: scopedIssues,
 		ready: async c => {
 			const labels = await planScopeLabels(c.repo);
-			return br(["ready", "--brief", ...labels.flatMap(label => ["--label-any", label]),
-				"--limit", String(MAX_SCOPED_IDS)], readyList(MAX_SCOPED_IDS))(c);
+			return br(["ready", "--brief", ...labels.flatMap(label => ["--label-any", label]), "--limit", "0"], readyList(0))(c);
 		},
 		cycles: br(["dep", "cycles", "--blocking-only"]),
 		blocked: async c => {
@@ -248,6 +247,7 @@ export type NextData = {
 	live_boxes: LiveBoxFact[]; waiting: Waiting | null; worker_action_valid: boolean | null;
 	required_facts: Fact[]; input_freshness: StageRead["observations"];
 	facts_digest: string; fact_values: Record<string, unknown>; next_action: Action | null; actions: Action[];
+	ready_list_incomplete?: true;
 	facts: Observations; adapters: { name: string; status: Observation["status"]; source: string; reason?: string }[];
 	applicable_skills: ApplicableSkill[];
 };
@@ -420,7 +420,7 @@ const scopeFallbackNotice = (missions: readonly string[]) =>
  * witness (`br update <id> --claim --actor <seat> --if-unchanged <updated_at>`),
  * not a read-only inspection or read-then-assignment surrogate.
  */
-type FallbackClaim = { row: Row | null; skipped: SkipReason[]; witness: string | null; source: string; empty: boolean; rejected: number };
+type FallbackClaim = { row: Row | null; skipped: SkipReason[]; witness: string | null; source: string; empty: boolean; rejected: number; incomplete: boolean };
 async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 	observe: (name: AdapterName) => Promise<Observation>): Promise<FallbackClaim | null> {
 	const repo = read.input.repo;
@@ -428,50 +428,29 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 	if (!statSync(db, { throwIfNoEntry: false })?.isFile()) return null;
 	let brPath: string;
 	try { brPath = nativeBr(); } catch (error) { throw new FactUnavailable("ready", "br", error); }
-	// Producer query: unassigned only, gate/rework labels excluded
-	// server-side, capped at MAX_SCOPED_IDS. `br ready` has no --offset,
-	// so a full page (count === limit) is a partial source: refuse UNKNOWN
-	// before selecting instead of claiming a possibly wrong top row.
-	const producerArgs = [brPath, "ready", "--unassigned",
-		...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
-		"--exclude-label", "rework", "--limit", String(MAX_SCOPED_IDS), "--sort", "hybrid", "--db", db, ...brFlags];
+	// Producer query: one unlimited ready read. Exactly 50 rows is the old cap
+	// and is marked incomplete; any other count is returned unmarked. Rows that
+	// are assigned, gated, rework or empty-acceptance are filtered locally and
+	// named as skips, so no second audit ready read is needed.
+	const producerArgs = [brPath, "ready", "--limit", "0", "--sort", "hybrid", "--db", db, ...brFlags];
 	const source = shell(producerArgs);
 	let inventory: Row[];
-	let pageFull = false;
 	try {
 		const text = await readCommand(io, repo, producerArgs);
 		const parsed = nativeReadyRows(text, source);
 		inventory = parsed.rows;
-		pageFull = parsed.legacyArray && inventory.length >= MAX_SCOPED_IDS;
 	} catch (error) {
 		if (error instanceof FactUnavailable) throw error;
 		throw new FactUnavailable("ready", source, `ready producer unavailable: ${String(error)}`);
 	}
 	const { claimable, skipped: localSkipped } = splitClaimable(inventory);
-	// Audit trail: the producer query filters assigned/gate/rework rows
-	// server-side, so they never reach splitClaimable. Diff an unfiltered
-	// bounded ready sample against the filtered inventory so those rows
-	// still name a skip reason (assigned / gate / rework) in warnings.
-	// Run it even when the producer is empty so an owner-held or assigned
-	// row is named as a legitimate wait instead of looking like no work.
-	let skipped = localSkipped;
-	const sampleArgs = [brPath, "ready", "--limit", String(MAX_SCOPED_IDS), "--sort", "hybrid", "--db", db, ...brFlags];
-	const sampleSource = shell(sampleArgs);
-	try {
-		const sample = await readCommand(io, repo, sampleArgs);
-		const inInventory = new Set(inventory.map(row => row.id));
-		const extra = nativeReadyRows(sample, sampleSource).rows.filter(row => !inInventory.has(row.id));
-		if (extra.length) {
-			const audit = splitClaimable(extra).skipped;
-			skipped = [...localSkipped, ...audit.filter(line => !localSkipped.some(existing => existing.id === line.id))];
-		}
-	} catch (error) {
-		if (error instanceof FactUnavailable) throw error;
-		throw new FactUnavailable("ready", sampleSource, `ready audit unavailable: ${String(error)}`);
+	const incomplete = inventory.length === READY_SUSPICIOUS_ROWS;
+	const skipped = localSkipped;
+	if (!inventory.length) return { row: null, skipped, witness: null, source, empty: skipped.length === 0, rejected: 0, incomplete: false };
+	if (!claimable.length) {
+		if (incomplete) throw new FactUnavailable("ready", source, READY_INCOMPLETE_SENTENCE);
+		return { row: null, skipped, witness: null, source, empty: false, rejected: 0, incomplete: false };
 	}
-	if (pageFull) throw new FactUnavailable("ready", source, `inventory incomplete: producer page full at ${MAX_SCOPED_IDS} rows; bounded continuation required before concluding no eligible work`);
-	if (!inventory.length) return { row: null, skipped, witness: null, source, empty: skipped.length === 0, rejected: 0 };
-	if (!claimable.length) return { row: null, skipped, witness: null, source, empty: false, rejected: 0 };
 	let ranked = [...claimable].sort((a, b) => Number(a.priority ?? 4) - Number(b.priority ?? 4) || a.id.localeCompare(b.id, "en"));
 	const triage = await observe("triage");
 	if (triage.status === "KNOWN" && isRecord(triage.value) && isRecord(triage.value.triage)) {
@@ -491,28 +470,28 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 				|| !splitClaimable([current]).claimable.length) { rejected++; continue; }
 			const updatedAt = typeof current.updated_at === "string" ? current.updated_at.trim() : "";
 			if (!updatedAt) { rejected++; continue; }
-			// Fresh readiness re-read: the claim is only valid if the bead
-			// is still native-ready after the show, not merely when first seen.
-			// Same --unassigned + gate/rework exclusions as the producer
-			// query (an unfiltered re-read is dominated by assigned rows
-			// and hides the winner behind its own --limit), bounded to
-			// MAX_FRESH_READY rows (br ready has no --offset).
-			const freshArgs = [brPath, "ready", "--unassigned",
-				...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
-				"--exclude-label", "rework", "--limit", String(MAX_FRESH_READY), "--sort", "hybrid", "--db", db, ...brFlags];
-			const freshParsed = nativeReadyRows(await readCommand(io, repo, freshArgs), shell(freshArgs));
-			const freshHasWinner = freshParsed.rows.some(item => item.id === row.id);
-			if (!freshHasWinner && freshParsed.legacyArray && freshParsed.rows.length >= MAX_FRESH_READY)
-				throw new FactUnavailable("ready", shell(freshArgs), `partial fresh ready response: legacy array hit ${MAX_FRESH_READY} rows without the selected winner`);
-			if (!freshHasWinner) { rejected++; continue; }
+			// Fresh readiness re-read (claim safety, not a completeness
+			// continuation): the claim is only valid if the bead is still
+			// native-ready after the show, not merely when first seen. One
+			// unlimited read; exactly 50 rows without the winner stays UNKNOWN.
+			const freshArgs = [brPath, "ready", "--limit", "0", "--sort", "hybrid", "--db", db, ...brFlags];
+			const freshSource = shell(freshArgs);
+			const freshParsed = nativeReadyRows(await readCommand(io, repo, freshArgs), freshSource);
+			const freshRows = freshParsed.rows;
+			const freshIncomplete = freshRows.length === READY_SUSPICIOUS_ROWS;
+			const freshHasWinner = freshRows.some(item => item.id === row.id);
+			if (!freshHasWinner) {
+				if (freshIncomplete) throw new FactUnavailable("ready", freshSource, READY_INCOMPLETE_SENTENCE);
+				rejected++; continue;
+			}
 			return { row: current, skipped, witness: shell([brPath, "update", row.id, "--claim",
-				"--actor", seat, "--if-unchanged", updatedAt, "--db", db, ...brFlags]), source, empty: false, rejected };
+				"--actor", seat, "--if-unchanged", updatedAt, "--db", db, ...brFlags]), source, empty: false, rejected, incomplete: incomplete || freshIncomplete };
 		} catch (error) {
 			if (error instanceof FactUnavailable) throw error;
 			rejected++; continue;
 		}
 	}
-	return { row: null, skipped, witness: null, source, empty: false, rejected };
+	return { row: null, skipped, witness: null, source, empty: false, rejected, incomplete };
 }
 
 export async function next(options: NextOptions, adapters: Adapters = realNextAdapters(), runtime?: NextRuntime): Promise<NextResult> {
@@ -550,6 +529,7 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	let candidate: Action | null = planningAction(input, stage, context.agent, read.files);
 	const reviewAction = options.role === "worker" ? reviewFirstAction(input.repo, context.agent, io.now()) : null; if (reviewAction) { note(read, at, "seat", "--agent", context.agent ?? "unset"); candidate = reviewAction; }
 	let workerValid: boolean | null = null, waiting: Waiting | null = null;
+	let fallbackIncomplete = false, fallbackSource = "br ready";
 	let live: LiveBoxFact[] = []; const skippedWarnings: string[] = [];
 	let required = candidate?.required_facts ?? stage.required;
 	const beadStage = stage.stage === "building" || stage.stage === "beads graded and admitted"; const scopeEmpty = input.plan !== null && input.rows.length === 0;
@@ -562,6 +542,8 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 				const notice = scopeFallbackNotice(input.plan?.missions ?? []);
 				const found = await fallbackClaim(read, io, context.agent, observe);
 				if (found) {
+					fallbackIncomplete = fallbackIncomplete || found.incomplete;
+					fallbackSource = found.source;
 					// Audit trail for producer-filtered rows: the bounded
 					// producer query excludes assigned/gate/rework rows
 					// server-side, so they never reach splitClaimable.
@@ -605,6 +587,8 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 		} catch (error) {
 			if (!(error instanceof FactUnavailable)) throw error;
 			workerValid = beadStage ? false : null;
+			if (error.fact === "ready" && error.message === READY_INCOMPLETE_SENTENCE) fallbackIncomplete = true;
+			if (error.fact === "ready") fallbackSource = error.source;
 			candidate = null;
 			required = [...new Set([...required, error.fact])];
 			note(read, at, error.fact, error.source, error.message, "UNKNOWN");
@@ -695,7 +679,12 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	if (!candidate && workerValid !== false && !waiting && stage.stage !== "UNKNOWN" && settlementDecision === null) { const ready = await observe("ready");
 		if (ready.status === "KNOWN" && Array.isArray(ready.value) && ready.value.length === 0 && splitClaimable(eligibleRows(read)).claimable.length === 0) { candidate = sweepAction(required); required = candidate.required_facts; }
 	}
-	const problems = candidate === null ? incompleteProducers(read, facts, settlementDecision) : [];
+	let problems = candidate === null ? incompleteProducers(read, facts, settlementDecision) : [];
+	const readyIncomplete = fallbackIncomplete || (facts.ready?.status === "KNOWN" && Array.isArray(facts.ready.value)
+		&& facts.ready.value.length === READY_SUSPICIOUS_ROWS);
+	const readySource = facts.ready?.status === "KNOWN" ? facts.ready.source : fallbackSource;
+	if (!problems.length && readyIncomplete && candidate === null)
+		problems = [{ fact: "ready", source: readySource, reason: READY_INCOMPLETE_SENTENCE }];
 	if (problems.length) {
 		const primary = problems[0]!;
 		candidate = null;
@@ -744,8 +733,10 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 		settlement: settlementDecision, plan_origin: origin, plan_path: plan?.path ?? null, plan_sha256: plan?.sha ?? null, plan_section: section,
 		adoption: read.adoption, mission_scope: scope, land_route: plan?.land ?? null, live_boxes: live, waiting, worker_action_valid: workerValid,
 		required_facts: required, input_freshness: read.observations, facts_digest: sha256(stableJson(fact_values)), fact_values,
+		...(readyIncomplete ? { ready_list_incomplete: true as const } : {}),
 		next_action: candidate, facts: presented, adapters: adaptersOut, applicable_skills: skills.applicable_skills };
-	const allWarnings = [...warnings, ...settlementWarnings, ...skippedWarnings, ...skills.warnings];
+	const allWarnings = [...warnings, ...settlementWarnings, ...skippedWarnings, ...skills.warnings,
+		...(readyIncomplete ? [READY_INCOMPLETE_SENTENCE] : [])];
 	if (problems.length) {
 		const detail = problems.map(problem => `${problem.fact} (${problem.source}): ${problem.reason}`).join("; ");
 		return { code: 3, data: { ...baseData, overall: "UNKNOWN" }, commands: [], verification: "NOT_RUN",
@@ -761,5 +752,6 @@ export function formatNext(data: NextData): string {
 	const top = data.next_action;
 	return [top ? `${top.station === "sweep" ? "NEXT sweep" : `NEXT ${top.station} [${data.stage}]`}: ${top.why} → ${top.commands.join(" ; ")}`
 		: `${data.waiting ?? data.stage}: ${data.stage_fact.source}${data.stage === "UNKNOWN" ? ` — ${data.stage_fact.value}` : ""}`,
+		...(data.ready_list_incomplete ? ["ready list may be incomplete; a more urgent job may be hidden"] : []),
 		...data.applicable_skills.map(row => `skill ${row.skill} [${row.station}${row.mandatory ? ", mandatory" : ""}]: ${row.trigger} — ${row.why}`)].join("\n");
 }
