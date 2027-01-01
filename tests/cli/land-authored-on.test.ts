@@ -145,8 +145,12 @@ test("LANDAUTHOREDON1 paths: body prose is not an Authored-On trailer", () => {
 
 test("LANDAUTHOREDON1 review: a checkout from another source adds no provenance or new refusal", () => {
 	const s = setup();
+	// A pure addition keeps this about provenance: replacing the peer line under
+	// caller-237 would be a foreign-bead stale-worktree refusal, not a provenance case.
+	writeFileSync(join(s.work, "owned.txt"), "base owned\npeer landed line\ncaller extra line\n");
+	writeFileSync(join(s.checkout, "owned.txt"), "base owned\npeer landed line\ncaller extra line\n");
 	s.env.AUTHORED_CHECKOUTS = JSON.stringify({ checkouts: [{ name: "author", path: s.checkout, source: s.checkout, dirty: true }] });
-	const result = land(s, "review", `${subject}\n\nBead: peer-1`);
+	const result = land(s, "review", `${subject}\n\nBead: caller-237`);
 	expect(result.status, JSON.stringify(result.body)).toBe(0);
 	expect(result.body.data).toMatchObject({ authored_on: null });
 	expect(publishedMessage(s)).not.toContain("Authored-On:");
