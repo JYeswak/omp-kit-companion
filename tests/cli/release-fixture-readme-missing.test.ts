@@ -13,7 +13,7 @@ test("readme-check imported by src but missing fails copyImportedScripts", () =>
 		mkdirSync(join(tmp.path, "src"), { recursive: true });
 		mkdirSync(join(tmp.path, "scripts"), { recursive: true });
 		writeFileSync(join(tmp.path, "src", "uses.ts"), 'import { missing } from "../scripts/readme-check.ts";\n');
-		expect(() => copyImportedScripts(tmp.path, join(tmp.path, "repo"))).toThrow("scripts/readme-check.ts");
+		expect(() => copyImportedScripts(tmp.path, join(tmp.path, "repo"))).toThrow("readme-check hook checker");
 	} finally {
 		tmp.cleanup();
 	}
