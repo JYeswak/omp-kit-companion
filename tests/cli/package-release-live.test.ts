@@ -6,6 +6,7 @@ import { run as runBounded } from "../../src/kitlib/run.ts";
 import { caseCwd, nativeCacheEnv, output, sourceRevision, installCandidate } from "./package-release-fixture.ts";
 import { releaseProcess } from "./release-process.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import "./next-installed-check.ts";
 test("installed integrations and invariant gate run from the package", async () => {
 	const { home, installedBinary } = await installCandidate("integrations-home");
 	const agentDir = join(home, ".omp", "profiles", "packaging-probe", "agent");
