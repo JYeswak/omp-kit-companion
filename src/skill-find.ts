@@ -445,20 +445,34 @@ export function defaultCachePath(env: NodeJS.ProcessEnv = process.env, profile: 
 	return join(base, "omp-kit", "skill-find", `index-v${INDEX_SCHEMA}-${profile ?? "default"}.json`);
 }
 
+/** A path that does not exist (or is not a directory) is known-unavailable, not unverified. */
+const MISSING_ROOT_STAMP = "missing";
+
 function rootStamp(root: string): string | null {
 	try {
-		const { mtimeMs } = statSync(root);
+		const stat = statSync(root, { bigint: true });
 		const names: string[] = [];
 		for (const entry of readdirSync(root, { withFileTypes: true })) {
 			if (entry.isDirectory() || entry.isSymbolicLink()) names.push(entry.name);
 		}
-		// A directory timestamp can repeat after a membership change.
-		return createHash("sha256").update(JSON.stringify([mtimeMs, names.sort()])).digest("hex");
-	} catch { return null; }
+		// A replaced target can repeat the membership and timestamp: include the physical identity too.
+		return createHash("sha256").update(JSON.stringify([stat.dev.toString(), stat.ino.toString(), stat.mtimeMs.toString(), names.sort()])).digest("hex");
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		return code === "ENOENT" || code === "ENOTDIR" ? MISSING_ROOT_STAMP : null;
+	}
 }
 
-function rootsOf(entries: readonly SkillEntry[]): CacheFile["roots"] {
+function rootsOf(entries: readonly SkillEntry[], explicit?: readonly string[]): CacheFile["roots"] {
 	const roots: CacheFile["roots"] = {};
+	if (explicit !== undefined) {
+		// Watch every explicit spelling, including an alias skipped during discovery and a missing root:
+		// retargeting the alias or creating the root must invalidate a warm cache.
+		for (const root of explicit) {
+			if (roots[root] === undefined) roots[root] = rootStamp(root);
+		}
+		return roots;
+	}
 	for (const entry of entries) {
 		const root = dirname(dirname(entry.file));
 		if (roots[root] === undefined) roots[root] = rootStamp(root);
@@ -544,7 +558,7 @@ export async function loadIndex(options: LoadOptions = {}): Promise<{ index: Ski
 	}
 	const { entries, excludedHidden } = entriesFrom(listed);
 	if (entries.length === 0) throw new SkillFindError("NO_SKILLS", "discovery returned no readable skills");
-	const next: CacheFile = { schema: INDEX_SCHEMA, scope, discoveredAt: now, excludedHidden, roots: rootsOf(entries), entries };
+	const next: CacheFile = { schema: INDEX_SCHEMA, scope, discoveredAt: now, excludedHidden, roots: rootsOf(entries, roots), entries };
 	try {
 		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 		atomicReplaceBytes(path, Buffer.from(JSON.stringify(next)), { mode: 0o600, durability: "none" });

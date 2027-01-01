@@ -1,0 +1,1 @@
+- `omp-kit skills find` now counts each aliased physical `--root` once, keeps first-root paths, and invalidates its warm cache when an alias is retargeted or a missing explicit root appears.
