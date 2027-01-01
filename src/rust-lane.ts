@@ -5,7 +5,7 @@
  * slice, the rch remote-proof test, land receipts and the nightly evidence
  * pack. Commands are the exact §7.3 forms from the rust-port plan.
  */
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, type Dirent } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import type { PacketRole } from "./bead-packet.ts";
@@ -301,6 +301,40 @@ export async function rustLandGateRefusal(repo: string, input: RustLandGateInput
 	}
 }
 
+function hasNestedCargoManifest(dir: string, rootManifest: string): boolean {
+	let entries: Dirent[];
+	try { entries = readdirSync(dir, { withFileTypes: true }); }
+	catch { return true; }
+	for (const entry of entries) {
+		const full = join(dir, entry.name);
+		if (entry.isDirectory()) {
+			if (entry.name === "target" || entry.name === ".git") continue;
+			if (hasNestedCargoManifest(full, rootManifest)) return true;
+		} else if (entry.isSymbolicLink() || (entry.name === "Cargo.toml" && resolve(full) !== resolve(rootManifest))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/** A parsed Cargo scaffold (`[workspace] members = []` only) with no root package and no nested crate manifests has no Rust targets. Anything unreadable, malformed or ambiguous fails closed. */
+export function rustWorkspaceIsEmpty(rustDir: string): boolean {
+	const manifestPath = join(rustDir, "Cargo.toml");
+	if (!existsSync(manifestPath)) return false;
+	let parsed: unknown;
+	try { parsed = Bun.TOML.parse(readFileSync(manifestPath, "utf8")); }
+	catch { return false; }
+	if (!isRecord(parsed)) return false;
+	if (Object.keys(parsed).some((key) => key !== "workspace")) return false;
+	const workspace = parsed.workspace;
+	if (!isRecord(workspace)) return false;
+	const members = workspace.members;
+	if (!Array.isArray(members) || members.length !== 0) return false;
+	const defaults = workspace["default-members"];
+	if (defaults !== undefined && (!Array.isArray(defaults) || defaults.length !== 0)) return false;
+	return !hasNestedCargoManifest(rustDir, manifestPath);
+}
+
 /** Verify's landed-export replay: G1, G2 and G8 through rch, never a local cargo verdict. */
 export async function rustVerifyGateOnExport(
 	exportDir: string, env: Record<string, string>, log: string[],
@@ -308,6 +342,10 @@ export async function rustVerifyGateOnExport(
 ): Promise<string | null> {
 	if (!existsSync(join(exportDir, "rust"))) return null;
 	const cwd = join(exportDir, "rust");
+	if (rustWorkspaceIsEmpty(cwd)) {
+		log.push("rust verify gates SKIPPED on the export: empty Cargo workspace (zero members and no crate manifests)");
+		return null;
+	}
 	const outcome = await runRustGateSet({
 		repo: exportDir, cwd, candidate: "landed-export", base: null, crate: "workspace",
 		stage: "verify", runner, env, record: true,
