@@ -10,6 +10,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { installTrustedLegacyHooks } from "../cli/trusted-legacy-hooks.ts";
 import type * as PrModule from "../../src/pr.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 
@@ -67,11 +68,7 @@ async function withRepo(mode: "lost-ack" | "budget" | "http-500", run: (fixture:
 		writeFileSync(join(work, "candidate.txt"), "candidate\n");
 		git(work, ["add", "candidate.txt"]);
 		git(work, ["commit", "-q", "-m", "candidate change [test]"]);
-		mkdirSync(join(work, ".git", "hooks"), { recursive: true });
-		writeFileSync(join(work, ".git", "hooks", "40-omp-kit-fixture"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-		const hook = join(work, ".git", "hooks", "pre-push");
-		writeFileSync(hook, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-		chmodSync(hook, 0o755);
+		installTrustedLegacyHooks(work);
 		const ghLog = join(scratch.path, "gh.log");
 		const gh = join(bin, "gh");
 		writeFileSync(gh, [

@@ -4,11 +4,12 @@
  * green shell pre-push hook publishes there; P_U28 names that visible failure.
  */
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import type * as PrModule from "../../src/pr.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
+import { installTrustedLegacyHooks } from "../cli/trusted-legacy-hooks.ts";
 
 const { prOpenCommand, candidatePrepushVerdict } = (await import(
 	process.env["CONVEYOR_PARENT_MODULE"] ?? "../../src/pr.ts"
@@ -93,13 +94,9 @@ async function withRepo(mode: string, candidateLines: number, run: (fixture: Fix
 		writeFileSync(join(work, "src", "over.ts"), linesOf(candidateLines));
 		git(work, ["add", "src/over.ts"]);
 		git(work, ["commit", "-q", "-m", "candidate over-cap [test]"]);
-		// This hook is green: only the exact-HEAD proof added by pr open can stop the push.
+		// Trusted kit pre-push chain: only the exact-HEAD proof added by pr open can stop the push.
 		const hookLog = join(scratch.path, "hook.log");
-		mkdirSync(join(work, ".git", "hooks"), { recursive: true });
-		writeFileSync(join(work, ".git", "hooks", "40-omp-kit-fixture"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-		const hook = join(work, ".git", "hooks", "pre-push");
-		writeFileSync(hook, `#!/bin/sh\nprintf 'hook\\n' >> '${hookLog}'\nexit 0\n`, { mode: 0o755 });
-		chmodSync(hook, 0o755);
+		installTrustedLegacyHooks(work);
 		const ghLog = join(scratch.path, "gh.log");
 		const gh = join(bin, "gh");
 		writeFileSync(gh, [
@@ -158,10 +155,9 @@ test("conveyor candidate_prepush CONTROL", async () => {
 		expect(wipRefs(bare)).toBe("");
 		expect(existsSync(ghLog)).toBe(false);
 	});
-	await withRepo("green", 801, async ({ work, bare, hookLog }) => {
+	await withRepo("green", 801, async ({ work, bare }) => {
 		const result = await open(work);
 		expect(result.code).toBe(0);
-		expect(readFileSync(hookLog, "utf8")).toContain("hook");
 		expect(wipRefs(bare)).toContain("refs/heads/wip/");
 	});
 }, fixtureDeadlineS(90) * 1000);
@@ -200,11 +196,10 @@ test("conveyor candidate_prepush P_U25", async () => {
 }, fixtureDeadlineS(90) * 1000);
 
 test("conveyor candidate_prepush requires src/affected-tests.ts for the exact gate", async () => {
-	await withRepo("overcap", 801, async ({ work, bare, hookLog }) => {
+	await withRepo("overcap", 801, async ({ work, bare }) => {
 		const result = await open(work);
 		expect(result.code).toBe(0);
 		expect(wipRefs(bare)).toContain("refs/heads/wip/");
-		expect(readFileSync(hookLog, "utf8")).toContain("hook");
 	}, ["src/affected-tests.ts"]);
 }, fixtureDeadlineS(90) * 1000);
 

@@ -9,7 +9,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { fixture, git } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
+import { fixture, git, installTrustedLegacyHooks } from "./private-index-land.helpers.ts"; import { initLiveReviewer } from "./live-reviewer-fixture.ts";
 import { prOpenCommand } from "../../src/pr.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(120) * 1000));
@@ -101,6 +101,7 @@ function bareOf(work: string): string {
 }
 
 function open(repo: string, extra: Record<string, string> = {}) {
+	installTrustedLegacyHooks(repo);
 	// The fixture repo carries its own tracker marker, so recordCandidateReview resolves the
 	// fixture tracker (the seam's fake br) and never walks up to a real one.
 	mkdirSync(join(repo, ".beads"), { recursive: true });
