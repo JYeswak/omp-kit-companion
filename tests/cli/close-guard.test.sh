@@ -75,6 +75,7 @@ issue_ok() {
 # check_close LABEL WANT_RC PATTERN: one close through the guard in the fixture repo must exit WANT_RC and print PATTERN.
 check_close() {
 	(cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+replayed at $EXPORT
 Lesson: ok") > "$TMP/out" 2>&1
 	rc=$?
 	if [ "$rc" = "$2" ] && grep -q -- "$3" "$TMP/out"; then pass=$((pass + 1));
@@ -137,9 +138,10 @@ else
  fi
  
  # 6. LESSONOPTIONAL1: close without a lesson warns and passes
- set_bead '{"id":"bead-1","status":"in_progress","assignee":"","labels":[]}'
+ set_bead '{"id":"bead-1","status":"in_progress","assignee":"","labels":[],"acceptance_criteria":"- [ ] [a] [build] control: gate prints ok \u0060printf ok\u0060 -> rc 0\n- [ ] [b] [build] planted: failure refused \u0060false\u0060 -> rc 1"}'
 issue_ok
- if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green" > "$TMP/out" 2>&1); then
+ if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+replayed at $EXPORT" > "$TMP/out" 2>&1); then
  	if grep -q "WARNING no Lesson:" "$TMP/out"; then
  		pass=$((pass + 1))
  	else
@@ -151,7 +153,8 @@ issue_ok
  # 7. LESSON1: close with explicit none passes
 issue_ok
  if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
- none" > "$TMP/out" 2>&1); then
+replayed at $EXPORT
+none" > "$TMP/out" 2>&1); then
  	pass=$((pass + 1))
  else
  	fail=$((fail + 1)); printf 'FAIL explicit-none: rc!=0\n'
@@ -159,7 +162,8 @@ issue_ok
  # 8. LESSON1: close with a real lesson passes
 issue_ok
  if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
- Lesson: plant the negative case first" > "$TMP/out" 2>&1); then
+replayed at $EXPORT
+Lesson: plant the negative case first" > "$TMP/out" 2>&1); then
  	pass=$((pass + 1))
  else
  	fail=$((fail + 1)); printf 'FAIL real-lesson: rc!=0\n'
@@ -240,7 +244,7 @@ else
 	fail=$((fail + 1)); printf 'FAIL claim-stable: out<<<%s>>>\n' "$(cat "$TMP/out")"
 fi
 # 16-26 (ompkit-8c3k6): a native close is admitted only with verify's own pre-act permit for the exact attempt.
-set_bead '{"id":"bead-1","status":"in_review","assignee":"","labels":[]}'
+set_bead '{"id":"bead-1","status":"in_review","assignee":"","labels":[],"acceptance_criteria":"- [ ] [a] [build] control: gate prints ok \u0060printf ok\u0060 -> rc 0\n- [ ] [b] [build] planted: failure refused \u0060false\u0060 -> rc 1"}'
 # 16. no permit: refused, even from a non-author with a clean history
 check_close receiptless-close 4 "NO_VERIFY_RECEIPT"
 # 17. a fresh permit with its begun attempt passes and is consumed
@@ -286,6 +290,94 @@ check_close live-readback-no-begin 4 "not in the verify ledger"
 ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
 issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
 check_close live-readback 0 "close-guard: OK"
+# 25b. REPLAYGATE1: a valid permit cannot close prose-only acceptance
+set_bead '{"id":"bead-1","status":"in_review","assignee":"","labels":[],"acceptance_criteria":"- [ ] [a] [build] prose only with no replay command"}'
+issue_ok
+check_close replaygate-prose 4 "REPLAYGATE1"
+# 25c. REPLAYGATE1: the cited close sha must match the export the verify permit bound
+CANONICAL_ACCEPTANCE="- [ ] [a] [build] control: gate prints ok \`printf ok\` -> rc 0\n- [ ] [b] [build] planted: failure refused \`false\` -> rc 1"
+set_bead "{\"id\":\"bead-1\",\"status\":\"in_review\",\"assignee\":\"\",\"labels\":[],\"acceptance_criteria\":\"$CANONICAL_ACCEPTANCE\"}"
+issue_ok
+if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+replayed at bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+Lesson: ok") > "$TMP/out" 2>&1; then
+	fail=$((fail + 1)); printf 'FAIL replaygate-unrelated-sha: rc=0\n'
+elif grep -q "REPLAYGATE1" "$TMP/out" && grep -q "matching the close permit export" "$TMP/out"; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1)); printf 'FAIL replaygate-unrelated-sha: wrong refusal out<<<%s>>>\n' "$(cat "$TMP/out")"
+fi
+# 25d. REPLAYGATE1 fails closed when the checker is not beside the guard
+set_bead "{\"id\":\"bead-1\",\"status\":\"in_review\",\"assignee\":\"\",\"labels\":[],\"acceptance_criteria\":\"$CANONICAL_ACCEPTANCE\"}"
+issue_ok
+guard_only="$TMP/guard-only"
+mkdir -p "$guard_only"
+cp "$REPO/scripts/close-guard.sh" "$guard_only/close-guard.sh"
+for dep in br-update-lint.py kitlib_run.py kitlib_tmp.py pysafe.py; do
+	cp "$REPO/scripts/$dep" "$guard_only/$dep"
+done
+if (cd -- "$repo" && sh "$guard_only/close-guard.sh" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+replayed at $EXPORT
+Lesson: ok") > "$TMP/out" 2>&1; then
+	fail=$((fail + 1)); printf 'FAIL replaygate-missing-checker: rc=0\n'
+elif grep -q "REPLAYGATE1" "$TMP/out" && grep -q "checker missing" "$TMP/out"; then
+	pass=$((pass + 1))
+else
+	fail=$((fail + 1)); printf 'FAIL replaygate-missing-checker: wrong refusal out<<<%s>>>\n' "$(cat "$TMP/out")"
+fi
+# 25d2. REPLAYGATE1 runs the checker through python3, so a packaged non-executable 0644 checker still closes.
+cp "$REPO/scripts/check-bead-replayable.py" "$guard_only/check-bead-replayable.py"
+cp "$REPO/scripts/ac_phase.py" "$guard_only/ac_phase.py"
+chmod 0644 "$guard_only/check-bead-replayable.py"
+set_bead "{\"id\":\"bead-1\",\"status\":\"in_review\",\"assignee\":\"\",\"labels\":[],\"acceptance_criteria\":\"$CANONICAL_ACCEPTANCE\"}"
+issue_ok
+if (cd -- "$repo" && sh "$guard_only/close-guard.sh" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+replayed at $EXPORT
+Lesson: ok") > "$TMP/out" 2>&1; then
+	if grep -q "close-guard: OK" "$TMP/out"; then pass=$((pass + 1));
+	else fail=$((fail + 1)); printf 'FAIL replaygate-readonly-checker: wrong output out<<<%s>>>\n' "$(cat "$TMP/out")"; fi
+else
+	fail=$((fail + 1)); printf 'FAIL replaygate-readonly-checker: rc!=0 out<<<%s>>>\n' "$(cat "$TMP/out")"
+fi
+# 25e. REPLAYGATE1/live-readback: a normal unlabeled all-live bead (the direct all-live readback shape)
+# closes under an installed live-readback permit without a planted [build] box. Before AmberHeron this
+# was refused no-planted-negative. It carries no live-readback label on purpose.
+LIVE_ONLY_AC='- [ ] [a] [live] on the installed kit \u0060printf ok\u0060 -> rc 0'
+set_bead "{\"id\":\"bead-1\",\"status\":\"open\",\"assignee\":\"Author\",\"labels\":[],\"acceptance_criteria\":\"$LIVE_ONLY_AC\"}"
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
+issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
+check_close replaygate-live-readback-all-live 0 "close-guard: OK"
+# 25f. the same installed permit still refuses a malformed [live] box (no replay command), so verify
+# refuses it before ticking and no recovery close is needed.
+set_bead '{"id":"bead-1","status":"open","assignee":"Author","labels":[],"acceptance_criteria":"- [ ] [a] [live] prose-only live box with no replay command"}'
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
+issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
+check_close replaygate-live-readback-malformed 4 "REPLAYGATE1"
+# 25g. AmberHeron: native verify admits a checked [build] box plus an open [live] box (every OPEN box is
+# live/after) and ticks [b] before close. Both the pre-tick shape and the post-tick all-checked shape close
+# under an installed live-readback permit.
+CHECKED_BUILD_LIVE_AC='- [x] [a] [build] control: earlier verified box \u0060true\u0060 -> rc 0\n- [ ] [b] [live] readback \u0060printf ok\u0060 -> rc 0 and contains ok'
+set_bead "{\"id\":\"bead-1\",\"status\":\"open\",\"assignee\":\"Author\",\"labels\":[],\"acceptance_criteria\":\"$CHECKED_BUILD_LIVE_AC\"}"
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
+issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
+check_close replaygate-live-readback-checked-build 0 "close-guard: OK"
+CHECKED_BUILD_TICKED_AC='- [x] [a] [build] control: earlier verified box \u0060true\u0060 -> rc 0\n- [x] [b] [live] readback \u0060printf ok\u0060 -> rc 0 and contains ok'
+set_bead "{\"id\":\"bead-1\",\"status\":\"open\",\"assignee\":\"Author\",\"labels\":[],\"acceptance_criteria\":\"$CHECKED_BUILD_TICKED_AC\"}"
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
+issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
+check_close replaygate-live-readback-checked-build-ticked 0 "close-guard: OK"
+# 25h. an unchecked [build] obligation is never dropped under the installed permit: without a planted
+# negative the close is still refused.
+OPEN_BUILD_LIVE_AC='- [ ] [a] [build] control: not yet verified \u0060true\u0060 -> rc 0\n- [ ] [b] [live] readback \u0060printf ok\u0060 -> rc 0'
+set_bead "{\"id\":\"bead-1\",\"status\":\"open\",\"assignee\":\"Author\",\"labels\":[],\"acceptance_criteria\":\"$OPEN_BUILD_LIVE_AC\"}"
+seq_n=$((seq_n + 1)); ATTEMPT="att-$seq_n"
+ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
+issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
+check_close replaygate-live-readback-open-build 4 "no-planted-negative"
 # 26. the handoff to review needs no permit
 if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub update > "$TMP/out" 2>&1); then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL update-needs-no-permit\n'; fi
 # 27. a relative state dir is unusable, not a silent fallback

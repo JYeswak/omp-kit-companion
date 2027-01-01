@@ -1,0 +1,12 @@
+[
+  {
+    "id": "replay-bad",
+    "title": "Plant: a prose-only acceptance bead must be refused",
+    "status": "closed",
+    "assignee": "FixtureBuilder",
+    "labels": ["fixture"],
+    "description": "WHAT: a planted fixture bead whose acceptance is prose only. WHY: the REPLAYGATE1 close gate must refuse it and name the first offending line.",
+    "acceptance_criteria": "- [ ] [a] [build] prose-only acceptance box with no replay command and no expected outcome\n- [x] [b] [build] control: another sentence with no backticked replay command",
+    "close_reason": "closed after a human read; all good"
+  }
+]

@@ -27,6 +27,7 @@ if [ "$1" = "list" ] || { [ "$1" = "--db" ] && [ "$3" = "list" ]; }; then
 	cat "$BR_CREATE_FIXTURE"
 	exit 0
 fi
+if { [ "$1" = "dep" ] && [ "$2" = "list" ]; } || { [ "$1" = "--db" ] && [ "$3" = "dep" ] && [ "$4" = "list" ]; }; then printf '[]\n'; exit 0; fi
 if [ "$1" = "create" ] && printf '%s\n' "$@" | grep -Fqx -- "--help"; then
 	printf 'Usage: br create [OPTIONS] [TITLE]\n'
 	exit 0
@@ -104,7 +105,7 @@ EOF
 chmod +x "$TMP/realbin/am"
 chmod +x "$TMP/realbin/br"
 ln -s "$SHIM" "$TMP/shimbindir/br"
-printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"
+printf '%s\n' '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[],"acceptance_criteria":"- [x] [a] [build] control: earlier verified box \u0060true\u0060 -> rc 0\n- [x] [b] [build] planted: a missing payload is refused \u0060false\u0060 -> rc 1"}' > "$TMP/bead.json"
 export BR_GUARD_JSON_FILE="$TMP/bead.json"
 pass=0
 fail=0
@@ -360,7 +361,7 @@ got_rc=$?
 check "fresh-context-label-refused" 4 ""
 export AM_EXPECTED_PROJECT="$REPO_ROOT"
  
- printf '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[]}' > "$TMP/bead.json"
+	printf '%s\n' '{"id":"X","status":"in_progress","assignee":"OtherWorker","labels":[],"acceptance_criteria":"- [x] [a] [build] control: earlier verified box \u0060true\u0060 -> rc 0\n- [x] [b] [build] planted: a missing payload is refused \u0060false\u0060 -> rc 1"}' > "$TMP/bead.json"
  # LESSONOPTIONAL1: closing without a Lesson line warns and still reaches the real br
  : > "$TMP/argv"
  permit_close X "$BEADS_DB"
@@ -588,9 +589,10 @@ export PATH="$TMP/shimbindir:$TMP/sendbin:$TMP/realbin:$ORIGINAL_PATH"
 # This scenario has no active claim; prior creation fixtures are unrelated inventory.
 printf '{"issues":[],"total":0,"offset":0,"has_more":false}\n' > "$BR_CREATE_FIXTURE"
  if command -v bun >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1 && [ -f "$REPO_ROOT/src/cli.ts" ]; then
+ 	mkdir -p "$TMP/claim-project/.beads"
  	printf '{"id":"X","status":"open","assignee":null,"labels":["needs-director"]}' > "$TMP/bead.json"
  	: > "$TMP/argv"
- 	br update X --claim > "$TMP/out" 2>&1
+ 	env BEADS_DB="$TMP/claim-project/.beads/beads.db" AM_EXPECTED_PROJECT="$TMP/claim-project" br update X --claim > "$TMP/out" 2>&1
  	got_rc=$?
  	if [ "$got_rc" = "4" ] && [ ! -s "$TMP/argv" ] && grep -q "BR_SHIM_NEEDS_DIRECTOR" "$TMP/out"; then
  		pass=$((pass + 1))
@@ -601,7 +603,7 @@ printf '{"issues":[],"total":0,"offset":0,"has_more":false}\n' > "$BR_CREATE_FIX
 	# shellcheck disable=SC2016 # literal backticks: fixture acceptance text, not a substitution
 	printf '{"id":"X","status":"open","assignee":null,"labels":[],"description":"%s","acceptance_criteria":"- [ ] [a] [build] claimable `true` -> rc 0"}' "$PRIORART_JSON" > "$TMP/bead.json"
 	: > "$TMP/argv"
-	br update X --claim > "$TMP/out" 2>&1
+	env BEADS_DB="$TMP/claim-project/.beads/beads.db" AM_EXPECTED_PROJECT="$TMP/claim-project" br update X --claim > "$TMP/out" 2>&1
 	got_rc=$?
 	check "eligible-claim-passes" 0 "update X --claim --actor TestShim"
 	# 18. REPLAYABLE1: the claim-only path remains independent of full lint;
