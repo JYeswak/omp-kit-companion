@@ -31,7 +31,7 @@ import type { DerivedPath, PathDerivation } from "./admit-derive.ts";
 export { acceptanceDerivation, acceptanceFilesAtParent, acceptanceNamedPaths, acceptanceObjectsAtParent, acceptancePathsUncovered, acceptanceScratchPaths, acceptanceUncoveredAtParent, censusNoPathsAcceptance, declaredCovers, fragmentPathFor, parseDeclaredPaths } from "./admit-derive.ts";
 export { admissionCorrection };
 import { isBuildAcceptance, parseAcceptanceSpec, type AcceptanceBox, type LiveBox } from "./pipeline-spec.ts";
-import { acceptanceProblems, HOUSE_ROLE_WORD, isTestPath } from "./acceptance-grammar.ts";
+import { staleTestRework } from "./stale-test.ts"; import { acceptanceProblems, HOUSE_ROLE_WORD, isTestPath } from "./acceptance-grammar.ts";
 export { isTestPath };
 import { readTrackerStreak, renderStats, type StreakSummary } from "./pipeline-stats.ts";
 export { renderStats, STREAK_MILESTONES } from "./pipeline-stats.ts";
@@ -1615,7 +1615,7 @@ export async function wireCheckoutHooks(checkout: string, repo: string, env: Env
  * truncation). Standalone drivers derive it from bead, role, and attempt;
  * seat drivers add a per-run nonce so lost-reply recovery can prove ownership.
  */
-export function checkoutName(bead: string, role: "build" | "replay" | "verify" | "parent" | "pr", attempt: number, serial = 0): string {
+export function checkoutName(bead: string, role: "build" | "replay" | "verify" | "parent" | "pr" | "stale", attempt: number, serial = 0): string {
 	// `serial` keeps a second checkout for the same role and attempt (a replay after a re-parent) from colliding with a first one that could not be removed.
 	const base = `w1-${bead}-${role}-${attempt}${serial > 0 ? `-p${String(serial)}` : ""}`.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
 	const nonce = seatRunScope.getStore()?.checkoutNonce;
@@ -2537,7 +2537,7 @@ export function builderPacketInput(ledger: PacketLedger, acceptance: BeadAccepta
 		excluded: [],
 		acceptance: acceptance.commands,
 		passingControl: acceptance.passingControl, plantedFailure: acceptance.plantedFailure,
-		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; `
+		gateContract: `AGENTS.md rule 2; non-author APPROVE of the exact diff; the seat lands; the verifier closes; ${commitRules(ledger.bead, ledger.fragmentKept !== false)}${plantedNote(acceptance)}; red-green: the control command must not meet its stated outcome at the parent commit, only with your change; stale tests pinned to the old behaviour are updated in the same commit, keeping their purpose; `
 			+ `commit preflight is staged-checks only (--tests is voluntary and remote-only via Contabo/rch, never the Studio); tests come from GitHub CI or an on-purpose remote run; evidence: every acceptance box you finish must be RUN and its command with its rc recorded in commands[] before you submit DONE - a submit whose commands[] carries no executed command is what rework is made of${rework}`,
 		pitfalls: builderPitfalls(ledgerPitfalls(acceptance.pitfalls, ledgerPitfall), [acceptance.what, acceptance.why, acceptance.fix, acceptance.scope, ...acceptance.commands, ...packetPaths(ledger)], skillInstalled),
 		...(moduleCeilings.length === 0 ? {} : { moduleCeilings: [...moduleCeilings] }),
@@ -5987,8 +5987,8 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 					const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
 					const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
 					const ceilingProblem = formatProblem === null && ratchetProblem === null && redProblem === null ? await moduleCeilingReworkReason({ parent: ledger.parent, candidate: ledger.shas.candidate, builderCwd: ledger.checkouts.find((entry) => entry.role === "builder")?.path ?? null, ownedPaths: ledger.paths, runGit: (cwd, args) => runGit(env, cwd, args, timeoutS) }) : null;
-					const problem = formatProblem ?? ratchetProblem ?? redProblem ?? ceilingProblem;
-					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : "module size ceiling";
+					const problem = formatProblem ?? ratchetProblem ?? redProblem ?? ceilingProblem ?? (await staleTestRework(ledger, env, timeoutS, (message) => event(ledger, message), { runGit, bringCandidateIntoRepo, checkoutName, bin, awaitCheckoutVisible, shSpawn, sh, refuse: (code, message) => new PipelineRefusal(code, message) })) ?? null;
+					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : ceilingProblem !== null ? "module size ceiling" : "stale test";
 					try {
 						if (problem === null) {
 							setActiveInterruptedStation(INTERRUPTED.reviewing);
