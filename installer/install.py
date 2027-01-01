@@ -991,13 +991,13 @@ def verify_attestation(archive, version, *, release_sibling=False, release_candi
     digest = ""
     if not release_sibling:
         try:
-            # Legacy archives and compiled updater try the REST authority first.
             digest = github_get("repos/JYeswak/omp-kit-companion/commits/v" + version,
                                 accept="application/vnd.github.sha", deadline_s=30, max_bytes=64 * 1024).decode(errors="replace").strip()
-        except (OSError, ValueError):
+        except OSError as exc:
+            if not shutil.which("git"): refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: " + str(exc)[-1000:] + " " + NETWORK_HINT)
             with tempfile.TemporaryDirectory(prefix="omp-kit-tag-") as work: digest = git_source_digest(version, work)  # tempsafe: standalone bootstrap; anonymous exact-tag lookup needs its own empty HOME/cwd
-        if len(digest) != 40 or any(c not in "0123456789abcdef" for c in digest):
-            refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: the tag lookup returned no 40-hex commit")
+        except ValueError as exc: refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: " + str(exc)[-1000:] + " " + NETWORK_HINT)
+        if len(digest) != 40 or any(c not in "0123456789abcdef" for c in digest): refuse("KIT_ATTESTATION_SOURCE_UNVERIFIED: the tag lookup returned no 40-hex commit")
     try:
         # gh selects JSON-lines decoding by extension. Release siblings retain
         # .sigstore.json even when the authority returns both SBOM and SLSA bundles.
