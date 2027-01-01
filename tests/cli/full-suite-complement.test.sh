@@ -182,7 +182,7 @@ cp "$KITROOT_DIR/scripts/kitlib-tmp.sh" "$repo/scripts/kitlib-tmp.sh"
 # shellcheck disable=SC2016 # the fixture body is literal shell, expanded by the suite
 par_body='name=$(basename "$0" .test.sh)
 echo "complement suite $name ran"
-probe="$(pwd -P)/var/agent-tmp/par-probe"
+probe="$(pwd -P)/par-probe"
 mkdir -p "$probe"
 : >"$probe/up.$name"
 peer=
@@ -204,7 +204,7 @@ git -C "$repo" add -A
 git -C "$repo" commit -q -m "[test] FULLSUITEPAR1 complement fixture"
 tree=$(git -C "$repo" rev-parse 'HEAD^{tree}')
 git -C "$repo" archive HEAD | tar -xf - -C "$par_archive"
-mkdir -p "$par_archive/var/agent-tmp/par-probe"
+mkdir -p "$par_archive/par-probe"
 { hdr "$tree"; printf 'tests/cli/s1.test.sh\n'; } >"$report"
 FULL_SUITE_SHELL_JOBS=2 run_verdict par --archive-dir "$par_archive" --focused-passed "$report"
 if [ "$rc" -ne 0 ] && grep -q 'complement bun=0 shell=3 python=0' "$out" && grep -q 'VERDICT FAIL .*shell_red=1' "$out" && grep -q '  RED script-suite tests/cli/s3.test.sh rc=4' "$out"; then
@@ -212,10 +212,10 @@ if [ "$rc" -ne 0 ] && grep -q 'complement bun=0 shell=3 python=0' "$out" && grep
 else
 	not_ok "parallel complement (rc=$rc)"; grep -E 'full-suite|VERDICT|RED' "$out"
 fi
-if [ -e "$par_archive/var/agent-tmp/par-probe/overlap.s2" ] && [ -e "$par_archive/var/agent-tmp/par-probe/overlap.s3" ] && grep -q 'shell stage: 3 suites, 2 at a time' "$entry_log"; then
+if [ -e "$par_archive/par-probe/overlap.s2" ] && [ -e "$par_archive/par-probe/overlap.s3" ] && grep -q 'shell stage: 3 suites, 2 at a time' "$entry_log"; then
 	ok "parallel complement: the complement suites ran two at a time"
 else
-	not_ok "parallel complement: no overlap between complement suites"; find "$par_archive/var/agent-tmp/par-probe" -type f -print
+	not_ok "parallel complement: no overlap between complement suites"; find "$par_archive/par-probe" -type f -print
 fi
 if ! grep -q 'complement suite s1 ran' "$entry_log" && python3 -c '
 import json, sys
