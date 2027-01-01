@@ -625,8 +625,8 @@ test("planted: an unsupported tag is named and fails closed, never silently drop
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[1] unsupported phase [zzz]");
 	expect(res.log).toContain("[2] unsupported phase [build a]");
-	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
-	expect(br.acts()).toEqual(["update kit-1 --status open --add-label needs-intake --actor Peer"]);
+	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", "Peer"], ["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+	expect(br.acts()).toEqual(["update kit-1 --status rework --transition-comment verify: acceptance not replayable; returning to intake --actor Peer", "update kit-1 --status open --add-label needs-intake --actor Peer"]);
 });
 
 test("planted: a commandless phase-only box is named and fails closed", async () => {
@@ -645,7 +645,7 @@ test("planted: a refusal names the indexed box and leaves the tracker's bead and
 	const res = await verifyFixture({ bead: "kit-1", exportSha: sha, repo: dir, actor: "Peer", env: br.env });
 	expect(res.code).toBe("ACCEPTANCE_NOT_REPLAYABLE");
 	expect(res.log).toContain("[1] names no command");
-	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
+	expect(res.acts).toEqual([["br", "update", "kit-1", "--status", "rework", "--transition-comment", "verify: acceptance not replayable; returning to intake", "--actor", "Peer"], ["br", "update", "kit-1", "--status", "open", "--add-label", "needs-intake", "--actor", "Peer"]]);
 	expect(br.state().acceptance_criteria).toBe(ac);
 	expect(bead.acceptance_criteria).toBe(ac);
 });
