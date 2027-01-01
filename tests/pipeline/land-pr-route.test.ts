@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { type PipelineLedger, prCiPollSeconds, prCiWaitSeconds, queueRouteFor } from "../../src/bead-pipeline.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
+import { installTrustedLegacyHooksAt } from "../cli/trusted-legacy-hooks.ts";
 import { initLiveReviewer } from "../cli/live-reviewer-fixture.ts";
 import { makeHarness, type Harness } from "./harness.ts";
 
@@ -143,7 +144,7 @@ elif args[:2] == ["pr", "checks"]:
                 fh.write("peer advance\\n")
             subprocess.run(["git", "-C", peer, "add", path], check=True)
             subprocess.run(["git", "-C", peer, "-c", "user.name=peer", "-c", "user.email=peer@example.invalid", "commit", "-qm", "peer advance [test]"], check=True)
-            subprocess.run(["git", "-C", peer, "push", "-q", "origin", "HEAD:refs/heads/main"], check=True)
+            subprocess.run(["git", "-C", peer, "push", "--no-verify", "-q", "origin", "HEAD:refs/heads/main"], check=True)
         if os.environ.get("TEST_PR_FIRST_UNAVAILABLE") == "1":
             sys.stderr.write("gh: HTTP 503 transient failure\\n")
             sys.exit(1)
@@ -214,14 +215,14 @@ if tip != parent:
     if made.returncode != 0:
         fail("LAND_EXACT_PARENT_REBASE_REFUSED", made.stderr.decode())
     succ = made.stdout.decode().strip()
-    pushed = git("push", "-q", "origin", succ + ":refs/heads/main")
+    pushed = git("push", "--no-verify", "-q", "origin", succ + ":refs/heads/main")
     if pushed.returncode != 0:
         fail("LAND_PUBLICATION_REFUSED", pushed.stderr.decode())
     git("update-ref", "refs/remotes/origin/main", succ)
     git("update-ref", "refs/heads/verify-landed", succ)
 else:
     succ = candidate
-    pushed = git("push", "-q", "origin", succ + ":refs/heads/main")
+    pushed = git("push", "--no-verify", "-q", "origin", succ + ":refs/heads/main")
     if pushed.returncode != 0:
         fail("LAND_PUBLICATION_REFUSED", pushed.stderr.decode())
 reviewed_full = hashlib.sha256(git("diff", "--full-index", "--binary", parent, candidate, "--").stdout).hexdigest()
@@ -246,12 +247,11 @@ print(json.dumps({"ok": True, "meta": {"schema_version": "1", "verification": "P
 }
 
 /**
- * PRHOOKGATE1 fixture provisioning (parent ompkit-y6j5k.2.2): `pr open` refuses a push no
- * trusted pre-push chain judges. A fixture origin is a temp dir no operator checkout shares,
- * so no fleet-watch session can ever be same-origin with it; the fixture registers its own
- * canonical checkout instead: a clone of the temp origin whose hooks dir carries a stub
- * member that passes. The push is still judged under a hooks chain, exactly as the gate
- * requires; the gate's refusal itself stays pinned by tests/cli/pr-hookgate.test.ts.
+ * PRHOOKGATE1 fixture provisioning (ompkit-y6j5k.2.2): `pr open` refuses a push no trusted
+ * pre-push chain judges. Install the exact kit pre-push chain in the fixture hooks path and in a
+ * same-origin canonical clone, so the PR push is judged by the real gate (the fake builder commit
+ * carries [test], and fake land/peer publication pushes use --no-verify because they are stubs
+ * already simulating land). The gate's refusal itself stays pinned by tests/cli/pr-hookgate.test.ts.
  */
 function provisionTrustedPush(h: Harness, remote: string): void {
 	// The harness pins core.hooksPath at an empty dir so no operator hook ever judges a fixture
@@ -261,14 +261,14 @@ function provisionTrustedPush(h: Harness, remote: string): void {
 	// the gate finds the member bytes it requires wherever it resolves hooks.
 	const stubHooks = join(h.dir, "stub-hooks");
 	mkdirSync(stubHooks, { recursive: true });
-	writeFileSync(join(stubHooks, "40-omp-kit-stub"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	installTrustedLegacyHooksAt(stubHooks);
 	h.env.GIT_CONFIG_VALUE_0 = stubHooks;
 	const canonical = join(h.dir, "canonical");
 	mkdirSync(canonical, { recursive: true });
 	git(h, canonical, "clone", "-q", remote, ".");
 	const hooks = join(canonical, ".git", "hooks");
 	mkdirSync(hooks, { recursive: true });
-	writeFileSync(join(hooks, "40-omp-kit-stub"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	installTrustedLegacyHooksAt(hooks);
 	const watch = join(h.dir, "fleet-watch.json");
 	writeFileSync(watch, JSON.stringify({ sessions: [{ repo: canonical, session: "fixture" }] }));
 	h.env.OMP_KIT_FLEET_WATCH_CONFIG = watch;
