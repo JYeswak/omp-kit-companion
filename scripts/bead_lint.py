@@ -336,7 +336,7 @@ def box_verdicts(items: list[dict]) -> list[dict]:
 
 
 def box_item(bead: dict, baseline: str | None, repo: str | None = None, rev: str | None = None) -> dict:
-    return {"id": bead.get("id") or "<new>", "acceptance": bead.get("acceptance_criteria") or "", "baseline": baseline, **{k: v for k, v in (("description", bead.get("description")), ("repo", repo), ("rev", rev)) if isinstance(v, str) and v}}
+    return {"id": bead.get("id") or "<new>", "acceptance": bead.get("acceptance_criteria") or "", "baseline": baseline, **{k: v for k, v in (("description", bead.get("description")), ("labels", bead.get("labels")), ("repo", repo), ("rev", rev)) if (isinstance(v, str) and v) or (k == "labels" and isinstance(v, list))}}
 
 def replayable_findings(bead: dict, baseline: str | None, *, authoring: bool = False, repo: str | None = None, rev: str | None = None) -> tuple[list[str], list[str]]:
     """(failures, notices) for one prospective bead at admission.

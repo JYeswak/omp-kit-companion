@@ -21,11 +21,12 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { bareBunTestPaths, commandOf, parseBoxes, replayExpectation, type Box, type UnreplayableReason } from "../src/verify.ts";
 import { admissibility, parseAcceptanceBoxes, parseLiveBoxes } from "../src/bead-pipeline.ts";
-import { acceptanceNamedPaths, deriveAcceptancePaths } from "../src/admit-derive.ts";
+import { acceptanceNamedPaths, deriveAcceptancePaths, parseDeclaredPaths } from "../src/admit-derive.ts";
+import { shellTokenSpans } from "../src/fleet-guard/scratch.ts";
 import { runSync } from "../src/kitlib/run.ts";
 
-interface Item { id: string; acceptance: string; baseline: string | null; description?: string; repo?: string; rev?: string }
-type AdmissionReason = UnreplayableReason | "unsourced-expectation" | "host-load" | "not-admissible" | "box-file-missing";
+interface Item { id: string; acceptance: string; baseline: string | null; description?: string; labels?: unknown; repo?: string; rev?: string }
+type AdmissionReason = UnreplayableReason | "unsourced-expectation" | "host-load" | "not-admissible" | "box-file-missing" | "plant-outside-paths";
 interface Finding { index: number; letter: string | null; phase: string | null; reason: AdmissionReason; line: string; detail: string }
 
 const ROOT = join(import.meta.dir, "..");
@@ -178,6 +179,45 @@ function busyLoop(cmd: string): string | null {
 	return null;
 }
 
+/** PLANTVACUOUS1 (ompkit-0zuq4): the FILE a plant-parent box plants and whether the box pins PLANT_PARENT. */
+function plantParentPlant(command: string): { file: string; pinned: boolean } | null {
+	const words = shellTokenSpans(command);
+	const base = (word: string): string => word.slice(word.lastIndexOf("/") + 1);
+	let i = 0;
+	let pinned = false;
+	const assignment = (word: string): void => { if (word.startsWith("PLANT_PARENT=")) pinned = true; };
+	while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i]!.text)) { assignment(words[i]!.text); i += 1; }
+	if (words[i] !== undefined && !words[i]!.quoted && words[i]!.text === "env") {
+		i += 1;
+		while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i]!.text)) { assignment(words[i]!.text); i += 1; }
+	}
+	const exe = words[i]?.text ?? "";
+	if (!(base(exe) === "sh" || base(exe) === "bash")) return null;
+	const script = words[i + 1]?.text ?? "";
+	if (!/^(?:\.\/)?scripts\/plant-parent\.sh$/.test(script)) return null;
+	const file = words[i + 2]?.text.replace(/^\.\//, "") ?? "";
+	return file === "" || file.startsWith("-") ? null : { file, pinned };
+}
+
+function declaredCovers(declared: readonly string[], file: string): boolean {
+	return declared.some(path => {
+		const normalized = path.replace(/^\.\//, "").replace(/\/+$/, "");
+		return normalized !== "" && (file === normalized || file.startsWith(`${normalized}/`));
+	});
+}
+
+/** PLANTVACUOUS1 (ompkit-0zuq4): a planted plant-parent box whose FILE the candidate cannot change plants an identical copy. */
+function plantOutsidePaths(box: Box, declared: readonly string[]): Finding | null {
+	if (!/^\s*planted\s*:/i.test(box.body)) return null;
+	const command = commandOf(box.body);
+	const plant = command === null ? null : plantParentPlant(command);
+	if (plant === null || plant.pinned || declared.length === 0 || declaredCovers(declared, plant.file)) return null;
+	return {
+		index: box.index, letter: box.letter, phase: box.phase, reason: "plant-outside-paths", line: box.line,
+		detail: `PLANT_OUTSIDE_PATHS box ${box.index} ${JSON.stringify(box.line)}: scripts/plant-parent.sh plants ${plant.file}, which is outside the bead's declared paths (${declared.join(", ")}), so the candidate never changes it and the planted copy is byte-identical; add ${plant.file} to the bead's paths: line or pin PLANT_PARENT=<the commit the change replaced> in the box`,
+	};
+}
+
 function hostLoad(box: Box): Finding | null {
 	const cmd = commandOf(box.body);
 	const pattern = cmd === null ? null : busyLoop(cmd);
@@ -271,7 +311,12 @@ export function judgeItem(item: Item, opts?: { admission?: boolean; repo?: strin
 	const treeError = tree !== null && "error" in tree ? tree.error : undefined;
 	const missingFiles = tree !== null && "paths" in tree ? tree.paths : [];
 	const treeRev = tree !== null && "paths" in tree ? tree.rev : (item.rev ?? opts?.rev ?? "HEAD");
+	const declaredPaths = parseDeclaredPaths(item.description ?? "", item.labels ?? []);
 	for (const path of missingFiles) refused.push(missingFileFinding(item, path, treeRev));
+	for (const box of boxes) {
+		const outside = plantOutsidePaths(box, declaredPaths);
+		if (outside !== null) (before.has(key(box)) ? legacy : refused).push(outside);
+	}
 	for (const box of boxes) {
 		const { reason, expected } = replayExpectation(box);
 		const findings = before.has(key(box)) ? legacy : refused;
@@ -314,6 +359,7 @@ if (import.meta.main) {
 			}
 			return { id: String(row.id ?? n), acceptance: row.acceptance, baseline: row.baseline ?? null,
 				...(row.description === undefined ? {} : { description: row.description }),
+				...(row.labels === undefined ? {} : { labels: row.labels }),
 				...(row.repo === undefined ? {} : { repo: row.repo }),
 				...(row.rev === undefined ? {} : { rev: row.rev }) };
 		});

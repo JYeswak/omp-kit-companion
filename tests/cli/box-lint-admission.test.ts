@@ -7,7 +7,7 @@ interface Finding { index: number; letter: string | null; reason: string; detail
 interface Verdict { boxes: number; replayable: boolean; refused: Finding[]; legacy: Finding[]; advisory: Finding[] }
 // plant-parent.sh points BOX_LINT_MODULE at the parent copy; a static import cannot.
 const { judgeItem } = await import(process.env.BOX_LINT_MODULE ?? "../../scripts/box-lint.ts") as {
-	judgeItem: (item: { id: string; acceptance: string; baseline: string | null }, opts?: { admission?: boolean }) => Verdict;
+	judgeItem: (item: { id: string; acceptance: string; baseline: string | null; description?: string; labels?: string[] }, opts?: { admission?: boolean }) => Verdict;
 };
 const CONTROL = "- [ ] [a] [build] control: the suite passes `bun test ./tests/x.test.ts` -> rc 0\n";
 const PLANTED = "- [ ] [b] [build] planted: the parent fails `sh scripts/plant-parent.sh src/x.ts X_MODULE -- bun test ./tests/x.test.ts` -> rc 1\n";
@@ -94,6 +94,22 @@ test("bare-test-path: redirections, comments and non-runner -- are ignored; plan
 	expect(echo.refused).toEqual([]);
 	const wrapper = judge("- [ ] [a] [build] control: passes `sh scripts/plant-parent.sh src/x.ts X -- bun test tests/cli/x.test.ts` -> rc 0\n- [ ] [b] [build] planted: fails `false` -> rc 1\n");
 	expect(reasons(wrapper.refused)).toEqual(["bare-test-path"]);
+});
+
+test("plant-outside-paths: a planted box outside the bead's declared paths is refused unless PLANT_PARENT is pinned", () => {
+	const box = "- [ ] [a] [build] planted: the parent fails `sh scripts/plant-parent.sh src/other.ts OTHER_MOD -- bun test ./tests/x.test.ts` -> rc 1\n";
+	const item = { id: "plant-outside", acceptance: box, baseline: null, description: "paths: src/x.ts\n", labels: [] as string[] };
+	const refused = judgeItem(item);
+	expect(reasons(refused.refused)).toContain("plant-outside-paths");
+	expect(refused.refused.find(entry => entry.reason === "plant-outside-paths")?.detail).toContain("PLANT_PARENT=");
+	const pinned = box.replace("`sh scripts", "`PLANT_PARENT=0123456789abcdef0123456789abcdef01234567 sh scripts");
+	expect(reasons(judgeItem({ ...item, acceptance: pinned }).refused)).toEqual([]);
+	const covered = box.replace("src/other.ts", "src/x.ts");
+	expect(reasons(judgeItem({ ...item, acceptance: covered }).refused)).toEqual([]);
+	expect(reasons(judgeItem({ ...item, description: "", labels: ["path:src/other.ts"] }).refused)).toEqual([]);
+	const unchanged = judgeItem({ ...item, baseline: box });
+	expect(reasons(unchanged.refused)).toEqual([]);
+	expect(reasons(unchanged.legacy)).toContain("plant-outside-paths");
 });
 
 test("admission mode: the CLI names a zero-box bead's missing prerequisite without changing ordinary lint", async () => {
