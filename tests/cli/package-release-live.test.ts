@@ -6,6 +6,7 @@ import { run as runBounded } from "../../src/kitlib/run.ts";
 import { caseCwd, nativeCacheEnv, output, sourceRevision, installCandidate } from "./package-release-fixture.ts";
 import { releaseProcess } from "./release-process.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
+import { checkInstalledNext } from "./next-installed-check.ts";
 test("installed integrations and invariant gate run from the package", async () => {
 	const { home, installedBinary } = await installCandidate("integrations-home");
 	const agentDir = join(home, ".omp", "profiles", "packaging-probe", "agent");
@@ -69,3 +70,15 @@ test("installed integrations and invariant gate run from the package", async () 
 	});
 // The full ladder runs the complete e2e-live suite (~200 s locally); same budget as kit-update's N+2 journey.
 }, fixtureDeadlineS(900) * 1_000);
+
+test("synthetic 10-bead legacy tracker: installed next returns the exact action", async () => {
+	const { home, installedBinary } = await installCandidate("installed-next-control-home");
+	const result = await checkInstalledNext(installedBinary, { workRoot: output, openBeads: 10, home });
+	expect(result.ok, result.detail).toBe(true);
+}, fixtureDeadlineS(240) * 1_000);
+
+test("synthetic 51-bead legacy tracker: installed next returns the exact action and names any incompleteness", async () => {
+	const { home, installedBinary } = await installCandidate("installed-next-51-home");
+	const result = await checkInstalledNext(installedBinary, { workRoot: output, openBeads: 51, home });
+	expect(result.ok, result.detail).toBe(true);
+}, fixtureDeadlineS(240) * 1_000);
