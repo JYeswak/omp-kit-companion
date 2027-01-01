@@ -973,6 +973,7 @@
     "tests/cli/release-claims.test.ts": 3,
     "tests/cli/release-continuity.test.ts": 22,
     "tests/cli/release-delivery-probe.test.ts": 22,
+    "tests/cli/release-fixture-readme-check-error.test.ts": 60,
     "tests/cli/release-fixture-readme-missing.test.ts": 60,
     "tests/cli/release-local-advance-installers.test.ts": 4369,
     "tests/cli/release-local-chain.test.ts": 8336,
