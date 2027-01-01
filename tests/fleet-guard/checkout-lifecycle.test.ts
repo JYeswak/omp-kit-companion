@@ -24,7 +24,7 @@ afterAll(() => base.cleanup());
 const env = () => ({ XDG_STATE_HOME: join(base.path, "state"), home: base.path } as Record<string, string | undefined> & { home: string });
 
 function row(name: string, session: string, dirty: boolean, created = "2026-12-21T00:00:00Z"): OvnfsCheckoutRow {
-	return { name, path: join(base.path, "checkouts", name), source: join(base.path, "repo"), dirty, created, touched: created, session };
+	return { name, id: `native-${name}`, path: join(base.path, "checkouts", name), source: join(base.path, "repo"), dirty, created, touched: created, session };
 }
 function stamp(name: string, session: string, seat = "TealPuma", created = "2026-12-21T00:00:00Z") {
 	return checkoutStampFromTool({ name, path: join(base.path, "checkouts", name), source: join(base.path, "repo"), seat, session, pid: 1, now: Date.parse(created) });

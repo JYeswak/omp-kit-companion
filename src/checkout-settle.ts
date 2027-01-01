@@ -24,6 +24,8 @@ export type CheckoutOwnerStamp = {
 	schema_version?: number;
 	instance: string;
 	name: string;
+	/** Native ovnfs checkout instance id bound at creation; settlement refuses without it. */
+	ovnfs_instance?: string;
 	seat?: string;
 	session?: string | null;
 	purpose?: string;
@@ -90,7 +92,7 @@ export type SettleDeps = {
 	ownerRoot?: string;
 	readStamp?: (name: string) => CheckoutOwnerStamp | null;
 	writeStamp?: (stamp: CheckoutOwnerStamp) => boolean;
-	list?: () => { rows: Array<{ name: string; touched?: string | null; path?: string; source?: string; created?: string | null }> } | { unavailable: string };
+	list?: () => { rows: Array<{ name: string; touched?: string | null; path?: string; source?: string; created?: string | null; id?: string | null }> } | { unavailable: string };
 	/** ovnfs-visible diff. Unavailable fails custody closed. */
 	diff?: (name: string) => { available: boolean; changes?: Array<{ path: string; status: string }> };
 	/** Filesystem/Git inventory: untracked, ignored, staged-only and private refs. Null is unknown. */
@@ -102,7 +104,7 @@ export type SettleDeps = {
 	/** Kept for compatibility; own-work checkouts are never archived or removed (chief rule 32305). */
 	preserve?: (name: string, stamp: CheckoutOwnerStamp, custody: SettleCustody) => { ok: boolean; archive_dir?: string; reason?: string };
 	remove?: (name: string, fence: { instance: string; touched: string | null }) => boolean;
-	exists?: (name: string) => boolean;
+	exists?: (name: string, instance?: string | null) => boolean | NativePresence;
 	/** Used only when ownerVerdict is absent. */
 	ownerLive?: (stamp: CheckoutOwnerStamp) => boolean;
 	ownerVerdict?: (stamp: CheckoutOwnerStamp, nowMs: number) => OwnerVerdict;
@@ -120,14 +122,22 @@ export type SettleInput = {
 	deps: SettleDeps;
 };
 
+export type NativePresence = "present" | "absent" | "unknown";
+
 export type SettleOutcome =
 	| { ok: true; code: "SETTLED" | "SETTLED_ALREADY" | "HANDED_OFF"; result: SettleResult; name: string; instance: string; removed: boolean; archived: boolean; archive_dir: string | null; custody: SettleCustody | null; own_work_list: OwnWorkEntry[] }
-	| { ok: false; code: string; message: string; name?: string; instance?: string | null; removed: false; archived: boolean; archive_dir: string | null; custody: SettleCustody | null; own_work_list: OwnWorkEntry[] };
+	| { ok: false; code: string; message: string; name?: string; instance?: string | null; removed: false; archived: boolean; archive_dir: string | null; custody: SettleCustody | null; own_work_list: OwnWorkEntry[]; attempted?: boolean; readback?: NativePresence };
 
 const SETTLE_VALUES: readonly SettleResult[] = ["landed", "abandoned", "handoff"];
 
-function refusal(code: string, message: string, extra: Partial<{ name: string; instance: string | null; archived: boolean; archive_dir: string | null; custody: SettleCustody | null; own_work_list: OwnWorkEntry[] }> = {}): SettleOutcome {
-	return { ok: false, code, message, removed: false, archived: extra.archived ?? false, archive_dir: extra.archive_dir ?? null, custody: extra.custody ?? null, own_work_list: extra.own_work_list ?? [], ...(extra.name === undefined ? {} : { name: extra.name }), ...(extra.instance === undefined ? {} : { instance: extra.instance }) };
+function nativePresence(value: unknown): NativePresence {
+	if (value === true || value === "present") return "present";
+	if (value === false || value === "absent") return "absent";
+	return "unknown";
+}
+
+function refusal(code: string, message: string, extra: Partial<{ name: string; instance: string | null; archived: boolean; archive_dir: string | null; custody: SettleCustody | null; own_work_list: OwnWorkEntry[]; attempted: boolean; readback: NativePresence }> = {}): SettleOutcome {
+	return { ok: false, code, message, removed: false, archived: extra.archived ?? false, archive_dir: extra.archive_dir ?? null, custody: extra.custody ?? null, own_work_list: extra.own_work_list ?? [], ...(extra.name === undefined ? {} : { name: extra.name }), ...(extra.instance === undefined ? {} : { instance: extra.instance }), ...(extra.attempted === undefined ? {} : { attempted: extra.attempted }), ...(extra.readback === undefined ? {} : { readback: extra.readback }) };
 }
 
 function ownWorkEntry(input: {
@@ -298,16 +308,23 @@ export function settleCheckout(input: SettleInput): SettleOutcome {
 	const stamp = parseOwnerStamp(stampRead);
 	if (stamp === null) return refusal("OWNER_STAMP_MISSING", `no schema-1 owner stamp resolves ${name}`, { name, instance });
 	if (stamp.name !== name || stamp.instance !== instance) return refusal("OWNER_STAMP_MISMATCH", `stamp names ${stamp.name}/${stamp.instance}, request names ${name}/${instance}`, { name, instance });
+	const boundInstance = typeof stamp.ovnfs_instance === "string" ? stamp.ovnfs_instance.trim() : "";
+	if (boundInstance === "") return refusal("OWNER_STAMP_NATIVE_INSTANCE_MISSING", `checkout ${name}/${instance} owner stamp has no bound native checkout instance; retained`, { name, instance });
 
 	const listed = deps.list?.();
 	if (listed !== undefined && "unavailable" in listed) return refusal("CHECKOUT_STATE_UNREADABLE", listed.unavailable, { name, instance });
 	const row = listed?.rows.find((candidate) => candidate.name === name) ?? null;
-	const exists = deps.exists?.(name);
-	if (row === null && exists !== true) {
+	const presenceBefore = deps.exists === undefined ? "unknown" : nativePresence(deps.exists(name, boundInstance));
+	if (row === null && presenceBefore === "absent") {
 		const receipt: SettleReceipt = { schema_version: 1, kind: "settle", at, instance, name, result: input.result, removed: false, archived: false, archive_dir: null, custody: null, code: "SETTLED_ALREADY", own_work_list: [] };
 		appendReceipt(deps, receipt, now);
 		return { ok: true, code: "SETTLED_ALREADY", result: input.result, name, instance, removed: false, archived: false, archive_dir: null, custody: null, own_work_list: [] };
 	}
+	if (row === null) return refusal("CHECKOUT_STATE_UNREADABLE", `checkout ${name}/${instance} has no readable native listing row or presence proof; retained`, { name, instance });
+	const nativeId = typeof row.id === "string" ? row.id.trim() : "";
+	if (nativeId === "" || nativeId !== boundInstance) return refusal("CHECKOUT_NATIVE_INSTANCE_MISMATCH", `checkout ${name}/${instance} native instance ${JSON.stringify(nativeId || null)} does not match bound instance ${boundInstance}; retained`, { name, instance });
+	const writeGeneration = typeof row.touched === "string" ? row.touched.trim() : "";
+	if (writeGeneration === "") return refusal("CHECKOUT_GENERATION_UNPROVEN", `checkout ${name}/${instance} native write generation is missing; retained`, { name, instance });
 
 	if (input.session && stamp.session && input.session !== stamp.session) {
 		return refusal("CHECKOUT_DIFFERENT_SESSION", `checkout ${name}/${instance} belongs to session ${stamp.session}, not ${input.session}; it remains in custody`, { name, instance });
@@ -360,9 +377,11 @@ export function settleCheckout(input: SettleInput): SettleOutcome {
 	const reverdict = deps.ownerVerdict?.(stamp, now) ?? (deps.ownerLive === undefined ? ownerVerdictOf(stamp, now) : deps.ownerLive(stamp) ? "live" : "dead");
 	if (reverdict === "live" || reverdict === "unknown") return refusal(reverdict === "live" ? "CHECKOUT_OWNER_ACTIVE" : "OWNER_STATE_UNPROVEN", `owner state changed before removal of ${name}/${instance}; retained`, { name, instance, archived, archive_dir: archiveDir, custody });
 	if (deps.remove === undefined) return refusal("REMOVE_UNAVAILABLE", "no in-process removal route was supplied; checkout retained", { name, instance, archived, archive_dir: archiveDir, custody });
-	const removed = deps.remove(name, { instance, touched: row?.touched ?? null });
+	const removed = deps.remove(name, { instance: boundInstance, touched: writeGeneration });
 	if (!removed) return refusal("REMOVE_REFUSED", `removal refused for ${name}/${instance} (fence or identity changed)`, { name, instance, archived, archive_dir: archiveDir, custody });
-	if (deps.exists?.(name) === true) return refusal("REMOVAL_UNVERIFIED", `readback still finds ${name} after removal`, { name, instance, archived, archive_dir: archiveDir, custody });
+	const readback = deps.exists === undefined ? "unknown" : nativePresence(deps.exists(name, boundInstance));
+	if (readback === "present") return refusal("REMOVAL_UNVERIFIED", `readback still finds ${name}/${boundInstance} after removal`, { name, instance, archived, archive_dir: archiveDir, custody, attempted: true, readback });
+	if (readback !== "absent") return refusal("REMOVAL_UNVERIFIED", `native removal for ${name}/${boundInstance} was acknowledged but custody readback is unknown; no success receipt was written`, { name, instance, archived, archive_dir: archiveDir, custody, attempted: true, readback });
 
 	const receipt: SettleReceipt = { schema_version: 1, kind: "settle", at, instance, name, result: input.result, removed: true, archived, archive_dir: archiveDir, custody, code: "SETTLED", own_work_list: [] };
 	appendReceipt(deps, receipt, now);

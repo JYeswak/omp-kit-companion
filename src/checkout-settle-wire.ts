@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { buildOwnerStamp, checkoutOwnerRoot, writeOwnerStamp } from "./checkout-owners.ts";
-import { captureCustody, freshMainCommit, productionSettleDeps } from "./checkout-settle-broker.ts";
+import { captureCustody, freshMainCommit, managedNativePresence, productionSettleDeps } from "./checkout-settle-broker.ts";
 import {
 	ownerVerdictOf, readOwnerStamp, settleCheckout, settleStampedName,
 	type CheckoutOwnerStamp, type OwnWorkEntry, type SettleCustody, type SettleDeps, type SettleOutcome, type SettleResult,
@@ -230,11 +230,13 @@ function pipelineSettleDeps(input: {
 			if (read.unavailable !== undefined) return { unavailable: read.unavailable };
 			if (read.row === null) return { rows: [] };
 			const row = read.row;
-			return { rows: [{ name: row.name, path: row.path, source: row.source ?? resolve(input.repo), dirty: row.dirty ?? false, created: row.created ?? null, touched: row.touched, session: row.session ?? null }] };
+			return { rows: [{ name: row.name, id: row.id, path: row.path, source: row.source ?? resolve(input.repo), dirty: row.dirty ?? false, created: row.created ?? null, touched: row.touched, session: row.session ?? null }] };
 		},
-		exists: () => {
-			const read = readRow(true);
-			return read.unavailable !== undefined || read.row !== null;
+		exists: (name, instance) => {
+			if (instance !== undefined && instance !== null && instance !== input.ovnfsId) return "unknown";
+			const listed = listCheckoutRow(input.repo, name, input.env);
+			if (listed.unavailable !== undefined) return "unknown";
+			return managedNativePresence({ rows: listed.row === null ? [] : [{ name: listed.row.name, id: listed.row.id }] }, name, instance ?? input.ovnfsId);
 		},
 		captureCustody: (): SettleCustody => {
 			const read = readRow(false);
@@ -268,7 +270,7 @@ function pipelineSettleDeps(input: {
 		},
 		remove: (name, fence) => {
 			const { row } = readRow(true);
-			if (name !== input.stamp.name || !fence.touched || row?.touched !== fence.touched) return false;
+			if (name !== input.stamp.name || !fence.instance || fence.instance !== input.ovnfsId || !fence.touched || row?.id !== fence.instance || row.touched !== fence.touched) return false;
 			const args = [ovnfsBin(input.env), "rm", name, "--if-id", input.ovnfsId, "--if-touched", fence.touched];
 			if (input.snapshot !== undefined) args.push("--sticky-snapshots");
 			const done = runSync(args, { cwd: input.repo, env: envText(input.env), deadline_s: OVNFS_DEADLINE_S, max_output_bytes: MAX_OUTPUT });
