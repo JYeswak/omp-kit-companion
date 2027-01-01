@@ -1,0 +1,1 @@
+- Compare only the ci.yml jobs the release signing pipeline uses when checking signer inputs, so a non-signing test job added to ci.yml no longer blocks a green release source while real signer changes still refuse.

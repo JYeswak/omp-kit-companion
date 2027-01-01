@@ -10,8 +10,7 @@ import io
 import json
 import os
 import subprocess
-import time
-import sys
+import sys, time
 
 from pathlib import Path
 from typing import Any
@@ -23,7 +22,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import kitlib_io  # noqa: E402  (atomic replacement; one implementation)
 import kitlib_run  # noqa: E402  (bounded subprocess runner; one implementation)
-from release_signing_policy import SIGNING_CONFIG, hosted_notarized_digest, is_sha256 as _sha256, read_darwin_signing  # noqa: E402
+from release_signing_policy import SIGNING_CONFIG, hosted_notarized_digest, is_sha256 as _sha256, read_darwin_signing, signer_fingerprint  # noqa: E402
 from release_tag_receipt import expected_tag_ack, read_creation_ack, write_creation_receipt  # noqa: E402
 
 SHIPPING_PLATFORMS = (
@@ -1379,9 +1378,9 @@ def _drive(args: argparse.Namespace) -> int:
                          "packaging/macos/omp-kit.entitlements.plist", SIGNING_CONFIG, "scripts/release_signing_policy.py"]
         if darwin_signing(head) == "hosted-developer-id":
             signer_inputs.append("scripts/sign-qualified-darwin.sh")
-        source_signer = _command(["git", "ls-tree", sha, "--", *signer_inputs])
-        owner_signer = _command(["git", "ls-tree", head, "--", *signer_inputs])
-        if len(source_signer.splitlines()) != len(signer_inputs) or source_signer != owner_signer:
+        source_signer = signer_fingerprint(sha, signer_inputs, _command, CI_WORKFLOW)
+        owner_signer = signer_fingerprint(head, signer_inputs, _command, CI_WORKFLOW)
+        if source_signer is None or owner_signer is None or source_signer != owner_signer:
             print(f"TRAIN=skip REASON=source-signer-inputs-differ source_sha={sha}")
             return _store_plan(args, {"kind": "skip"})
         # Do not automatically repeat a failed qualification with identical inputs.

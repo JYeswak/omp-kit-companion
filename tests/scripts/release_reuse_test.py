@@ -1631,7 +1631,7 @@ class RollingReleaseTest(unittest.TestCase):
     def published_floor_case(self, *, orphan=False, with_published_tag=False,
                              unpublished_tag: str | None = None, tag_on_source=False, published_off_main=False,
                              signer_drift: str | None = None, extra_release: dict[str, Any] | None = None,
-                             with_remote=False):
+                             with_remote=False, ci_test_job_drift: bool = False):
         with owned_tmp("release-reuse-test") as directory:
             root = Path(directory)
             native_run = release_reuse.subprocess.run
@@ -1653,9 +1653,8 @@ class RollingReleaseTest(unittest.TestCase):
                          "scripts/release_reuse.py", "scripts/native-candidate.py", "scripts/release_signing_policy.py",
                          "tests/e2e/real-home-journey.sh", "scripts/devid_release.py",
                          "packaging/macos/omp-kit.entitlements.plist", "scripts/release-signing.json"):
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('{"schema_version":1,"darwin_signing":"adhoc"}\n' if name == release_reuse.SIGNING_CONFIG else "# ROLLING-RELEASE-V3: fixture protocol\n")
+                path = root / name; path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("name: CI\non: [workflow_call]\njobs:\n  fast-tests:\n    runs-on: ubuntu-latest\n  build-candidates:\n    runs-on: ubuntu-latest\n  native-certification:\n    runs-on: ubuntu-latest\n" if name == release_reuse.CI_WORKFLOW else ('{"schema_version":1,"darwin_signing":"adhoc"}\n' if name == release_reuse.SIGNING_CONFIG else "# ROLLING-RELEASE-V3: fixture protocol\n"))
             (root / "package.json").write_text(json.dumps({"name": "admission-fixture", "version": "0.2.19", "omp": {"version": "0.2.19"}}))
             (root / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n## [0.2.19] - 2026-10-17\n\n- Earlier note.\n")
             git("add", ".")
@@ -1672,13 +1671,13 @@ class RollingReleaseTest(unittest.TestCase):
                 git("tag", unpublished_tag)
             (root / "changelog.d").mkdir()
             (root / "changelog.d/floor.md").write_text("- A new qualified source note.\n")
-            git("add", ".")
-            git("commit", "-qm", "eligible source")
+            git("add", "."); git("commit", "-qm", "eligible source")
             source = git("rev-parse", "HEAD")
+            if ci_test_job_drift:
+                path = root / release_reuse.CI_WORKFLOW; path.write_text(path.read_text().replace("  fast-tests:\n", "  added-test-job:\n    runs-on: ubuntu-latest\n  fast-tests:\n")); git("add", release_reuse.CI_WORKFLOW); git("commit", "-qm", "add a non-signing ci.yml test job")
             if signer_drift is not None:
-                (root / signer_drift).write_text('{"schema_version":1,"darwin_signing":"developer-id"}\n' if signer_drift == release_reuse.SIGNING_CONFIG else "# ROLLING-RELEASE-V3: changed signer, unchanged label\n")
-                git("add", signer_drift)
-                git("commit", "-qm", "signing implementation advanced beyond green source")
+                changed = (root / signer_drift).read_text().replace("  build-candidates:\n    runs-on: ubuntu-latest\n", "  build-candidates:\n    runs-on: macos-15\n") if signer_drift == release_reuse.CI_WORKFLOW else ('{"schema_version":1,"darwin_signing":"developer-id"}\n' if signer_drift == release_reuse.SIGNING_CONFIG else "# ROLLING-RELEASE-V3: changed signer, unchanged label\n")
+                (root / signer_drift).write_text(changed); git("add", signer_drift); git("commit", "-qm", "signing implementation advanced beyond green source")
             owner = git("rev-parse", "HEAD")
             if unpublished_tag and tag_on_source:
                 git("tag", unpublished_tag)
@@ -1733,7 +1732,9 @@ class RollingReleaseTest(unittest.TestCase):
                 self.assertEqual(release_reuse._drive(args), 0)
                 self.assertEqual(json.loads((root / "plan.json").read_text()), {"kind": "skip"})
                 dispatch.assert_not_called()
-
+    def test_ci_test_job_addition_does_not_starve_green_source(self) -> None:
+        with self.published_floor_case(ci_test_job_drift=True) as (args, root, source, dispatch):
+            self.assertEqual(release_reuse._drive(args), 0); plan = json.loads((root / "plan.json").read_text()); self.assertEqual(plan["kind"], "allocate"); self.assertEqual(plan["source_sha"], source); dispatch.assert_not_called()
     def test_unrelated_new_main_bytes_do_not_starve_the_latest_green_source(self) -> None:
         with self.published_floor_case(signer_drift="application.ts") as (args, root, source, dispatch):
             self.assertEqual(release_reuse._drive(args), 0)
@@ -2639,6 +2640,5 @@ class PostPublicationLong(unittest.TestCase):
                 rc, out, dispatch = self.call(kind, flaw=flaw, verify=True)
                 self.assertEqual((rc, out), (4, ""))
                 dispatch.assert_not_called()
-
 if __name__ == "__main__":
     unittest.main()
