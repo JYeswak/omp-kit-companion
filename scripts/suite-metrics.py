@@ -354,11 +354,8 @@ def execute(args: argparse.Namespace) -> int:
     with owned_tmp("suite-hermetic") as scratch:
         helper = str(Path(__file__).resolve().with_name("suite-hermetic-env.sh"))
         exec_marker = Path(scratch) / "exec-boundary.ns"
-        wrapped = [
-            "sh", helper, "--archive", os.path.abspath(args.cwd),
-            "--scratch", scratch, "--suite", args.path,
-            "--exec-marker", str(exec_marker),
-        ]
+        archive_path = os.path.abspath(args.cwd)
+        wrapped = ["sh", helper, "--archive", archive_path, *(["--working-tree"] if getattr(args, "working_tree", False) else []), "--scratch", scratch, "--suite", args.path, "--exec-marker", str(exec_marker)]
         # Tern-backed tests need their OMP source cache despite the isolated suite HOME.
         # The suite fence still denies writes outside its scratch and archive.
         if os.environ.get("OMP_KIT_OMP_SRC_CACHE"):
@@ -539,7 +536,7 @@ def stage(args: argparse.Namespace) -> int:
         child = [sys.executable, str(Path(__file__).resolve()), "run", "--record", str(record),
                  "--path", path, "--runner", runner, "--tree", args.tree,
                  "--cwd", args.cwd, "--deadline", str(args.deadline), "--workers", str(workers),
-                 "--parent-fd", str(parent_reader)]
+                 "--parent-fd", str(parent_reader), *(["--working-tree"] if getattr(args, "working_tree", False) else [])]
         wait_ms = max(0, time.monotonic_ns() - queued_ns) / 1_000_000
         child.extend(["--wait-ms", repr(wait_ms)])
         if args.loopback_port is not None:
@@ -670,7 +667,8 @@ def load(args: argparse.Namespace) -> int:
             cwd=args.cwd, tree=args.tree, records=str(directory), summary=str(directory / "wave.json"),
             runner="bun" if path.endswith((".ts", ".tsx", ".js", ".mts", ".cts")) else "scripts",
             paths=[path] * args.workers, workers=args.workers, deadline=ceiling * allowance,
-            bun_config=str(Path(args.cwd) / "bunfig.toml"), loopback_port=None, load_wave=True)
+            bun_config=str(Path(args.cwd) / "bunfig.toml"), loopback_port=None, load_wave=True,
+            working_tree=getattr(args, "working_tree", False))
         started = time.monotonic()
         load1 = os.getloadavg()[0]
         scratch_root, scratch_basis = local_scratch_root(str(Path(args.cwd).resolve() / "var" / "agent-tmp"))
@@ -738,6 +736,7 @@ def main() -> int:
     child.add_argument("--wait-ms", type=float, default=0)
     child.add_argument("--loopback-port", type=int)
     child.add_argument("--parent-fd", type=int)
+    child.add_argument("--working-tree", action="store_true")
     # Only the trusted full-suite supervisor supplies context and opens fd 9.
     child.add_argument("--failure-context", nargs=5, metavar=("COMMIT", "ROLE", "CHECKS", "ORIGIN", "RUN_ID"))
     child.add_argument("command", nargs=argparse.REMAINDER)
@@ -752,13 +751,14 @@ def main() -> int:
     batch.add_argument("--runner", choices=("bun", "sh", "python3", "scripts"), required=True)
     batch.add_argument("--deadline", type=float, required=True)
     batch.add_argument("--workers", type=int, required=True)
-    batch.add_argument("--loopback-port", type=int)
+    batch.add_argument("--loopback-port", type=int); batch.add_argument("--working-tree", action="store_true")
     batch.add_argument("paths", nargs="+")
     batch.add_argument("--bun-config", default="/dev/null")
     stress = subs.add_parser("load")
     for option in ("records", "cwd", "tree", "changed-files", "policy-root"):
         stress.add_argument("--" + option)
     stress.add_argument("--workers", type=int, default=max(2, min(6, (os.cpu_count() or 4) // 4)))
+    stress.add_argument("--working-tree", action="store_true")
     stress.add_argument("paths", nargs="*")
     args = parser.parse_args()
     try:

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { cpus } from "node:os";
 import { ownedTmp } from "../../src/kitlib/tmp";
 import { runSync } from "../../src/kitlib/run";
-import { gateFunctions } from "./fresh-gate.helpers";
+import { gateFunctions, validationReceipt } from "./fresh-gate.helpers";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const root = resolve(import.meta.dir, "../..");
@@ -15,6 +15,7 @@ type FocusFixture = { dir: string; invoke: (argv: string[], deadline?: number) =
 
 function fixture(qualificationCeiling = 1_000_000) {
 	const scratch = ownedTmp("fresh-load-test", { root: join(root, "var/agent-tmp") });
+	const receiptScratch = ownedTmp("fresh-load-receipt", { root: join(root, "var/agent-tmp") });
 	const dir = scratch.path;
 	for (const path of ["tests/cli", "var/agent-tmp", ".github", "home/.config", "home/.cache", "home/.local/share", "home/.state", "audit", "active"]) mkdirSync(join(dir, path), { recursive: true });
 	mkdirSync(join(dir, "home/.bun/bin"), { recursive: true });
@@ -24,6 +25,7 @@ function fixture(qualificationCeiling = 1_000_000) {
 	writeFileSync(join(dir, "queued.secs"), "0\n");
 	writeFileSync(join(dir, "home/runtime-canary"), "linked-runtime-present");
 	writeFileSync(join(dir, "home/.gitconfig"), "");
+	const receipt = validationReceipt(receiptScratch.path, dir);
 	const env: Record<string, string> = {};
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] = value;
 	Object.assign(env, { HOME: join(dir, "home"), TMPDIR: join(dir, "var/agent-tmp"),
@@ -32,7 +34,8 @@ function fixture(qualificationCeiling = 1_000_000) {
 		GIT_CONFIG_GLOBAL: join(dir, "home/.gitconfig"),
 		// RED fixtures exercise the runner on a qualified host, regardless of ambient load or a caller's ceiling.
 		OMP_KIT_LOADGATE_CEILING: String(qualificationCeiling),
-		OMP_KIT_SUITE_HERMETIC_ENABLE: "0", OMP_KIT_CC: "0" });
+		OMP_KIT_SUITE_HERMETIC_ENABLE: "0", OMP_KIT_CC: "0",
+		OMP_KIT_ARCHIVE_VALIDATED: receipt });
 	const invoke = (argv: string[], deadline = fixtureDeadlineS(30)) => {
 		const result = runSync(argv, { cwd: dir, env, deadline_s: deadline });
 		return { ...result, out: Buffer.from(result.stdout).toString() + Buffer.from(result.stderr).toString() };
@@ -42,7 +45,8 @@ function fixture(qualificationCeiling = 1_000_000) {
 		"--records", join(dir, `records-${Math.random().toString(36).slice(2)}`), "--changed-files", join(dir, "changed"),
 		"--policy-root", policyRoot, "--workers", String(workers), ...paths,
 	], deadline);
-	return { dir, scratch, env, invoke, load };
+	const cleanup = () => { scratch.cleanup(); receiptScratch.cleanup(); };
+	return { dir, scratch: { cleanup }, env, invoke, load };
 }
 
 function control(dir: string, name: string) {
