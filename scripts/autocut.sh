@@ -30,6 +30,22 @@ mode=${1:-}
 case "$mode" in plan|run) shift ;; *) die "usage: autocut.sh plan|run [--repo DIR] [--dry-run] [--now] [--floor-hours N] [--max-candidates N] [--hotfix-decision J-YYYY-MM-DD-NN]" 2 ;; esac
 scripts=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 ROOT=$(dirname -- "$scripts")
+# AUTOCUTENTRY1 (ompkit-upgradeloop-qum98.19.12): an installed release runs only from its verified
+# closure. Development checkouts keep their fixture path; a copied script, tampered/unverified
+# member or unsafe proof refuses here, before any git, log, verdict or dispatch effect.
+verify_autocut_closure() {
+	_phys=$(python3 -B -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$0" 2>/dev/null) || die "cannot resolve autocut entry"
+	_root=$(dirname -- "$(dirname -- "$_phys")")
+	if [ -f "$_root/release-manifest.json" ]; then
+		[ -f "$_root/scripts/autocut-entry.sh" ] || die "installed closure lacks scripts/autocut-entry.sh (UNVERIFIED_MEMBER)" 4
+		sh "$_root/scripts/autocut-entry.sh" verify-only "$_phys" || exit 4
+	elif [ "${OMP_KIT_AUTOCUT_DEV:-0}" = 1 ] && [ -e "$_root/.git" ] && [ -f "$_root/scripts/package-release.ts" ] && [ -f "$_root/src/cli.ts" ]; then
+		:
+	else
+		die "autocut refuses to run outside a verified installed release closure (COPIED_MEMBER)" 4
+	fi
+}
+verify_autocut_closure
 dry_run=0 now=0 floor_hours=12 max_candidates=20 hotfix=''
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -87,8 +103,9 @@ origin_version() { # SHA -> version or explicit unknown
 main_version=$(origin_version "$main")
 run_state="$stall_root/run.$run_key.state"
 state_update() {
-	printf '%s\t%s\t%s\t%s\t%s\n' "${stage:-startup}" "${last_candidate:-}" "${main:-}" "${main_version:-}" "${base_tag:-}" > "$run_state.tmp.$$" 2>/dev/null &&
+	if printf '%s\t%s\t%s\t%s\t%s\n' "${stage:-startup}" "${last_candidate:-}" "${main:-}" "${main_version:-}" "${base_tag:-}" > "$run_state.tmp.$$" 2>/dev/null; then
 		mv "$run_state.tmp.$$" "$run_state" 2>/dev/null || :
+	fi
 }
 stall_observe() { # REASON
 	[ "$mode" = run ] && [ "$dry_run" = 0 ] || return 0
@@ -307,110 +324,279 @@ if [ "$resume" = 1 ]; then
 		exit 0
 	fi
 fi
-candidates=''
-[ "$resume" = 1 ] || candidates=$(git -C "$ROOT" rev-list --first-parent --max-count="$max_candidates" "$main")
-for sha in $candidates; do
-	[ -n "$base_sha" ] && [ "$sha" = "$base_sha" ] && break
-	candidate_version=$(git -C "$ROOT" show "$sha:package.json" | jq -r .version) || { skipped="$skipped ${sha%"${sha#??????????}"}:no-package"; continue; }
-	if ! newer "$candidate_version" "${base_tag#v}"; then skipped="$skipped ${sha%"${sha#??????????}"}:version-$candidate_version"; continue; fi
-	if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$candidate_version" >/dev/null; then skipped="$skipped ${sha%"${sha#??????????}"}:tagged"; continue; fi
-	stage=product_beads last_candidate=$sha state_update
-	floor=$(run_bounded --timeout "$preflight_timeout" -- sh "$scripts/release-preflight.sh" product_beads "$ROOT" "$base_tag" "$sha" 2>&1) || {
+check_product_beads() { # SHA
+	stage=product_beads last_candidate=$1 state_update
+	floor=$(run_bounded --timeout "$preflight_timeout" -- sh "$scripts/release-preflight.sh" product_beads "$ROOT" "$base_tag" "$1" 2>&1) || {
 		floor_rc=$?
 		if [ "$floor_rc" = 124 ]; then
 			printf 'autocut: product_beads preflight timed out after %ss; treating as product-bead-floor\n' "$preflight_timeout" >&2
 		fi
 		printf '%s\n' "$floor" >&2
-		skipped="$skipped ${sha%"${sha#??????????}"}:product-bead-floor"
-		continue
+		skipped="$skipped ${1%"${1#??????????}"}:product-bead-floor"
+		return 1
 	}
-	# AUTOCUTQUALIFY1 (ompkit-hbt6q.1): lands defer qualification to the release owner
-	# (DEFERRED_TO_RELEASE), so a head with no verdict yet reads MISS. Remember the newest
-	# such candidate: a MISS means nothing has started the main-role suite for it, while a
-	# FAIL or an unreadable store keeps today's WAIT below. A tree that predates the store
-	# stays on hosted CI alone.
-	if git -C "$ROOT" cat-file -e "$sha:scripts/full-suite-verdict-store.py" 2>/dev/null; then
-		stage=export last_candidate=$sha state_update
-		export_dir="$WORK/export.$sha"
-		mkdir -p "$export_dir"
-		if ! git -C "$ROOT" archive "$sha" | tar -xf - -C "$export_dir"; then
-			skipped="$skipped ${sha%"${sha#??????????}"}:no-export"
-			continue
-		fi
-		tree=$(git -C "$ROOT" rev-parse "$sha^{tree}")
-		verdict_rc=0
-		stage=verdict last_candidate=$sha state_update
-		# shellcheck disable=SC2016 # literal inner script: $1-$3 are expanded by the candidate-tree sh, not here
-		verdict=$(run_bounded --timeout 30 -- sh -c '
-			cd "$1/scripts" || exit 1
-			[ ! -f ./fixed-env.sh ] || . ./fixed-env.sh
-			exec python3 -B -m full-suite-verdict-store require-pass --repo "$2" --tree "$3" --role main --judge-root "$1" --suite-root "$1"
-		' sh "$export_dir" "$ROOT" "$tree" 2>/dev/null) || verdict_rc=$?
-		if [ "$verdict_rc" -eq 124 ]; then
-			verdict_timeout_streak=$((verdict_timeout_streak + 1))
-			if [ "$verdict_timeout_streak" -eq 3 ]; then
-				stall_observe "3 consecutive verdict timeouts (rc 124); stage=verdict; last candidate=$sha"
-			fi
-		else
-			verdict_timeout_streak=0
-		fi
-		if [ "$verdict_rc" -ne 0 ] || [ "$verdict" != PASS ]; then
-			if [ -z "$miss_sha" ] && [ "$verdict" = MISS ]; then miss_sha=$sha miss_version=$candidate_version; fi
-			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(${verdict:-unavailable})"
-			continue
-		fi
-	fi
+	return 0
+}
+
+candidates=''
+[ "$resume" = 1 ] || candidates=$(git -C "$ROOT" rev-list --first-parent --max-count="$max_candidates" "$main")
+eligible="$WORK/eligible.tsv"
+: > "$eligible"
+newest_unavailable_sha='' newest_unavailable_reason='' newest_fail_sha='' miss_tree=''
+# AUTOCUTENTRY1 (ompkit-upgradeloop-qum98.19.12): hosted exact CI is checked before any verdict
+# lookup; one snapshot prefilter then answers every candidate tree from a single store read.
+for sha in $candidates; do
+	[ -n "$base_sha" ] && [ "$sha" = "$base_sha" ] && break
+	candidate_version=$(git -C "$ROOT" show "$sha:package.json" | jq -r .version) || { skipped="$skipped ${sha%"${sha#??????????}"}:no-package"; continue; }
+	if ! newer "$candidate_version" "${base_tag#v}"; then skipped="$skipped ${sha%"${sha#??????????}"}:version-$candidate_version"; continue; fi
+	if git -C "$ROOT" rev-parse -q --verify "refs/tags/v$candidate_version" >/dev/null; then skipped="$skipped ${sha%"${sha#??????????}"}:tagged"; continue; fi
+	check_product_beads "$sha" || continue
 	stage=ci last_candidate=$sha state_update
 	ci=$(run_bounded --timeout 40 -- \
 		sh "$scripts/release-preflight.sh" ci "$REPO_SLUG" "$sha") || {
 		skipped="$skipped ${sha%"${sha#??????????}"}:${ci:-CI_NOT_GREEN lookup-failed}"
 		continue
 	}
-	source_sha=$sha version=$candidate_version
-	break
+	has_store=0 tree=''
+	if git -C "$ROOT" cat-file -e "$sha:scripts/full-suite-verdict-store.py" 2>/dev/null; then
+		has_store=1
+		tree=$(git -C "$ROOT" rev-parse "$sha^{tree}") || { skipped="$skipped ${sha%"${sha#??????????}"}:no-tree"; continue; }
+	fi
+	printf '%s|%s|%s|%s\n' "$sha" "$candidate_version" "$tree" "$has_store" >> "$eligible"
+	[ "$has_store" = 1 ] || break
 done
 
-if [ -z "$source_sha" ]; then
-	# AUTOCUTQUALIFY1 (ompkit-hbt6q.1): lands defer qualification to the release owner, so
-	# every head reads NOT_QUALIFIED(MISS) until something starts the main-role suite. When the
-	# newest otherwise-eligible candidate is a MISS, start the reconciler once per tick (run
-	# mode only, never plan or --dry-run) and log QUALIFYING with its sha instead of WAIT. A
-	# request already recorded for that sha logs QUALIFYING without a second starter call; any
-	# other verdict state (FAIL, unavailable) keeps today's WAIT.
-		if [ -n "$miss_sha" ] && [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
-			stage=qualifying last_candidate=$miss_sha state_update
-			qualify_db=$(git -C "$ROOT" rev-parse --absolute-git-dir 2>/dev/null) || qualify_db=''
-		[ -n "$qualify_db" ] && qualify_db="$qualify_db/omp-kit/release-qualification/requests-v1.sqlite3"
-		qualify_inflight=0
-		if [ -f "${qualify_db:-/nonexistent}" ]; then
-			if python3 -c 'import sqlite3,sys
-try:
-    con=sqlite3.connect(sys.argv[1])
-    row=con.execute("SELECT 1 FROM requests WHERE sha=? AND done=0",(sys.argv[2],)).fetchone()
-    sys.exit(0 if row else 1)
-except Exception:
-    sys.exit(1)' "$qualify_db" "$miss_sha" 2>/dev/null; then
-				qualify_inflight=1
-			fi
+store_trees=''
+if [ -s "$eligible" ]; then
+	store_trees=$(awk -F '|' '$4 == 1 { printf "%s ", $3 }' "$eligible")
+fi
+prefilter_file="$WORK/prefilter.tsv"
+: > "$prefilter_file"
+if [ -n "$store_trees" ]; then
+	prefilter_rc=0
+	# shellcheck disable=SC2086 # tree hashes are hex, space separated
+	prefilter_out=$(run_bounded --timeout 30 -- python3 -B "$scripts/autocut-verdict-prefilter.py" \
+		--repo "$ROOT" --role main --trees $store_trees 2>"$WORK/prefilter.err") || prefilter_rc=$?
+	prefilter_detail=$(head -n 1 "$WORK/prefilter.err" 2>/dev/null | cut -c1-200)
+	if [ "$prefilter_rc" -ne 0 ]; then
+		for t in $store_trees; do
+			printf '%s\tUNAVAILABLE\t%s\n' "$t" "${prefilter_detail:-verdict store prefilter exit $prefilter_rc}" >> "$prefilter_file"
+		done
+	else
+		printf '%s\n' "$prefilter_out" | while IFS=' ' read -r t st; do
+			[ -n "$t" ] || continue
+			case "$st" in MISS|PRESENT|UNAVAILABLE) ;; *) st=UNAVAILABLE ;; esac
+			printf '%s\t%s\t\n' "$t" "$st" >> "$prefilter_file"
+		done
+		for t in $store_trees; do
+			awk -F '\t' -v t="$t" '$1 == t { found = 1 } END { exit found ? 0 : 1 }' "$prefilter_file" || \
+				printf '%s\tUNAVAILABLE\tprefilter returned no row\n' "$t" >> "$prefilter_file"
+		done
+	fi
+fi
+prefilter_row() { # TREE -> "STATE<TAB>DETAIL"
+	awk -F '\t' -v t="$1" '$1 == t { print $2 "\t" $3; exit }' "$prefilter_file"
+}
+
+verdict_gate=unknown
+while IFS='|' read -r sha candidate_version tree has_store; do
+	[ -n "$sha" ] || continue
+	if [ "$has_store" = 0 ]; then
+		source_sha=$sha version=$candidate_version ci="CI_GREEN sha=$sha"
+		break
+	fi
+	row=$(prefilter_row "$tree")
+	pre_state=${row%%	*} pre_detail=${row#*	}
+	pre_detail=${pre_detail:-prefilter unavailable}
+	case "$pre_state" in
+		MISS)
+			if [ "$verdict_gate" = unknown ]; then verdict_gate=MISS; fi
+			if [ "$verdict_gate" = MISS ] && [ -z "$miss_sha" ]; then miss_sha=$sha miss_version=$candidate_version miss_tree=$tree; fi
+			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(MISS)"
+			continue ;;
+		UNAVAILABLE)
+			if [ "$verdict_gate" = unknown ]; then verdict_gate=NONMISS; fi
+			if [ "$verdict_gate" = NONMISS ] && [ -z "$newest_unavailable_sha" ]; then newest_unavailable_sha=$sha newest_unavailable_reason=$pre_detail; fi
+			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(UNAVAILABLE)"
+			continue ;;
+		PRESENT) ;;
+		*)
+			if [ "$verdict_gate" = unknown ]; then verdict_gate=NONMISS; fi
+			if [ "$verdict_gate" = NONMISS ] && [ -z "$newest_unavailable_sha" ]; then newest_unavailable_sha=$sha newest_unavailable_reason="unknown prefilter state ${pre_state:-empty}"; fi
+			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(UNAVAILABLE)"
+			continue ;;
+	esac
+	stage=export last_candidate=$sha state_update
+	export_dir="$WORK/export.$sha"
+	mkdir -p "$export_dir"
+	if ! git -C "$ROOT" archive "$sha" | tar -xf - -C "$export_dir"; then
+		if [ "$verdict_gate" = unknown ]; then verdict_gate=NONMISS; fi
+		if [ "$verdict_gate" = NONMISS ] && [ -z "$newest_unavailable_sha" ]; then newest_unavailable_sha=$sha newest_unavailable_reason="candidate export failed"; fi
+		skipped="$skipped ${sha%"${sha#??????????}"}:no-export"
+		continue
+	fi
+	verdict_rc=0
+	stage=verdict last_candidate=$sha state_update
+	if grep -q 'qualification-state' "$export_dir/scripts/full-suite-verdict-store.py" 2>/dev/null; then
+		# shellcheck disable=SC2016 # literal inner script: $1-$4 are expanded by the candidate-tree sh, not here
+		verdict=$(run_bounded --timeout 30 -- sh -c '
+			cd "$1/scripts" || exit 1
+			[ ! -f ./fixed-env.sh ] || . ./fixed-env.sh
+			exec python3 -B -m full-suite-verdict-store qualification-state --repo "$2" --tree "$3" --role main --judge-root "$1" --suite-root "$1"
+		' sh "$export_dir" "$ROOT" "$tree" 2>"$WORK/verdict.err") || verdict_rc=$?
+	else
+		verdict=$(run_bounded --timeout 30 -- python3 -B "$scripts/autocut-qualification-lookup.py" \
+			--candidate-root "$export_dir" --repo "$ROOT" --tree "$tree" --role main \
+			--judge-root "$export_dir" --suite-root "$export_dir" 2>"$WORK/verdict.err") || verdict_rc=$?
+	fi
+	if [ "$verdict_rc" -eq 124 ]; then
+		verdict_timeout_streak=$((verdict_timeout_streak + 1))
+		if [ "$verdict_timeout_streak" -eq 3 ]; then
+			stall_observe "3 consecutive verdict timeouts (rc 124); stage=verdict; last candidate=$sha"
 		fi
-		if [ "$qualify_inflight" = 0 ]; then
-			qualify_rc=0
-			if [ -n "${AUTOCUT_QUALIFY:-}" ]; then
-				# shellcheck disable=SC2086 # fixture command may carry its interpreter
-				run_bounded --timeout 30 -- $AUTOCUT_QUALIFY "$miss_sha" || qualify_rc=$?
-			else
-				run_bounded --timeout 30 -- python3 -B "$scripts/release-verdict-start.py" "$ROOT" --reconcile >/dev/null 2>&1 || qualify_rc=$?
-			fi
-			if [ "$qualify_rc" -ne 0 ]; then
-				skipped="$skipped ${miss_sha%"${miss_sha#??????????}"}:QUALIFY_FAILED"
-			else
-				decide QUALIFYING "newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); release qualification requested" "$miss_sha" "$miss_version"
-				exit 0
-			fi
+	else
+		verdict_timeout_streak=0
+	fi
+	verdict_token=$(printf '%s\n' "$verdict" | sed -n '1p' | tr -d '[:space:]')
+	verdict_detail=$(head -n 1 "$WORK/verdict.err" 2>/dev/null | cut -c1-200)
+	case "$verdict_token" in
+		PASS) typed=PASS ;;
+		FAIL) typed=FAIL ;;
+		MISS) typed=MISS ;;
+		UNAVAILABLE) typed=UNAVAILABLE ;;
+		*) typed=UNAVAILABLE ;;
+	esac
+	[ "$verdict_rc" -ne 124 ] || { typed=UNAVAILABLE; verdict_detail="verdict lookup timed out after 30s"; }
+	case "$typed" in
+		PASS)
+			source_sha=$sha version=$candidate_version ci="CI_GREEN sha=$sha"
+			break ;;
+		FAIL)
+			if [ "$verdict_gate" = unknown ]; then verdict_gate=NONMISS; fi
+			if [ "$verdict_gate" = NONMISS ] && [ -z "$newest_fail_sha" ]; then newest_fail_sha=$sha; fi
+			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(FAIL)"
+			continue ;;
+		MISS)
+			if [ "$verdict_gate" = unknown ]; then verdict_gate=MISS; fi
+			if [ "$verdict_gate" = MISS ] && [ -z "$miss_sha" ]; then miss_sha=$sha miss_version=$candidate_version miss_tree=$tree; fi
+			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(MISS)"
+			continue ;;
+		*)
+			if [ "$verdict_gate" = unknown ]; then verdict_gate=NONMISS; fi
+			if [ "$verdict_gate" = NONMISS ] && [ -z "$newest_unavailable_sha" ]; then newest_unavailable_sha=$sha newest_unavailable_reason=${verdict_detail:-verdict lookup unavailable}; fi
+			skipped="$skipped ${sha%"${sha#??????????}"}:NOT_QUALIFIED(UNAVAILABLE)"
+			continue ;;
+		esac
+done < "$eligible"
+
+qualify_outcome='' qualify_reason='' qualify_source=$miss_sha qualify_version=$miss_version
+if [ -n "$miss_sha" ] && [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+	stage=qualifying last_candidate=$miss_sha state_update
+	[ -n "$miss_tree" ] || miss_tree=$(git -C "$ROOT" rev-parse "$miss_sha^{tree}" 2>/dev/null) || miss_tree=''
+	intent_kind='' intent_id='' intent_state='' intent_sha=$miss_sha intent_tree='' intent_rc=0
+	if [ -n "$miss_tree" ]; then
+		intent_out=$(run_bounded --timeout 30 -- python3 -B "$scripts/qualification-intent.py" \
+			record "$ROOT" "$miss_tree" main "$miss_sha" 2>"$WORK/intent.err") || intent_rc=$?
+		intent_kind=$(printf '%s\n' "$intent_out" | awk 'NF { print $1; exit }'); intent_id=$(printf '%s\n' "$intent_out" | awk 'NF { print $2; exit }')
+		if [ "$intent_rc" -ne 0 ] && [ "$intent_kind" != UNAVAILABLE ]; then intent_kind=UNAVAILABLE; fi
+		case "$intent_kind" in
+			NEW) intent_state=OPEN ;;
+			EXISTING)
+				intent_sha=$(printf '%s\n' "$intent_out" | awk 'NF { print $3; exit }')
+				intent_state=$(printf '%s\n' "$intent_out" | awk 'NF { print $4; exit }') ;;
+			BLOCKED)
+				intent_sha=$(printf '%s\n' "$intent_out" | awk 'NF { print $3; exit }'); intent_tree=$(printf '%s\n' "$intent_out" | awk 'NF { print $4; exit }'); intent_state=$(printf '%s\n' "$intent_out" | awk 'NF { print $5; exit }') ;;
+		esac
+	fi
+	queue_ack() {
+		_q=$(run_bounded --timeout 10 -- python3 -B "$scripts/qualification-intent.py" queue "$ROOT" "$1" 2>/dev/null) || { printf 'UNAVAILABLE\n'; return; }; case "$_q" in QUEUED|ABSENT|MISSING|UNAVAILABLE) printf '%s\n' "$_q" ;; *) printf 'UNAVAILABLE\n' ;; esac; }
+	dispatch_intent() { qualify_rc=0
+		if [ -n "${AUTOCUT_QUALIFY:-}" ]; then # shellcheck disable=SC2086
+			run_bounded --timeout 30 -- $AUTOCUT_QUALIFY "$1" || qualify_rc=$?
 		else
-			decide QUALIFYING "newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); qualification already requested" "$miss_sha" "$miss_version"
-			exit 0
+			OMP_KIT_RELEASE_VERDICT_EXACT=1 OMP_KIT_RELEASE_VERDICT_EXACT_TREE="$2" OMP_KIT_RELEASE_VERDICT_QUIET_S=0 run_bounded --timeout 30 -- python3 -B "$scripts/release-verdict-start.py" "$ROOT" "$1" "${base_sha:-$main}" "${AGENT_NAME:-omp-kit-autocut}" >/dev/null 2>&1 || qualify_rc=$?
 		fi
+		return "$qualify_rc"; }
+	case "$intent_kind" in
+		NEW|EXISTING)
+			queue_state=$(queue_ack "$intent_sha")
+			if [ "$intent_state" = DONE ]; then
+				qualify_outcome=EXISTING qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); qualification already completed"
+			elif [ "$queue_state" = QUEUED ]; then
+				if [ "$intent_kind" = EXISTING ] && [ "$intent_state" = DISPATCHED ]; then
+					qualify_outcome=EXISTING qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); qualification already requested"
+				else
+					run_bounded --timeout 10 -- python3 -B "$scripts/qualification-intent.py" \
+						mark "$ROOT" "$intent_id" DISPATCHED >/dev/null 2>&1 || :
+					if [ "$intent_kind" = EXISTING ]; then
+						qualify_outcome=NEW qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); release qualification requested (reconciled stranded intent)"
+					else
+						qualify_outcome=NEW qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); release qualification requested"
+					fi
+				fi
+			elif [ "$queue_state" = MISSING ] || [ "$queue_state" = ABSENT ]; then
+				dispatch_intent "$intent_sha" "$miss_tree" || qualify_rc=$?
+				queue_state=$(queue_ack "$intent_sha")
+				if [ "$queue_state" = QUEUED ]; then
+					run_bounded --timeout 10 -- python3 -B "$scripts/qualification-intent.py" \
+						mark "$ROOT" "$intent_id" DISPATCHED >/dev/null 2>&1 || :
+					if [ "$intent_kind" = EXISTING ]; then
+						qualify_outcome=NEW qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); release qualification requested (recovered idempotent intent)"
+					else
+						qualify_outcome=NEW qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); release qualification requested"
+					fi
+				elif [ "$queue_state" = MISSING ] || [ "$queue_state" = ABSENT ]; then
+					run_bounded --timeout 10 -- python3 -B "$scripts/qualification-intent.py" \
+						mark "$ROOT" "$intent_id" FAILED >/dev/null 2>&1 || :
+					skipped="$skipped ${intent_sha%"${intent_sha#??????????}"}:QUALIFY_FAILED"
+					qualify_outcome=FAILED qualify_reason="qualification dispatch not acknowledged for $intent_sha (no durable queue request; exit $qualify_rc)"
+				else
+					qualify_outcome=BLOCKED qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); post-dispatch queue state $queue_state unavailable for $intent_sha, intent preserved and no dispatch"
+				fi
+			else
+				qualify_outcome=BLOCKED qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); queue state $queue_state unavailable for intent $intent_sha, intent preserved and no dispatch"
+			fi ;;
+		BLOCKED)
+			blocked_queue=$(queue_ack "$intent_sha")
+			if [ "$blocked_queue" = QUEUED ]; then
+				if [ "$intent_state" != DISPATCHED ]; then
+					run_bounded --timeout 10 -- python3 -B "$scripts/qualification-intent.py" \
+						mark "$ROOT" "$intent_id" DISPATCHED >/dev/null 2>&1 || :
+				fi
+				qualify_outcome=BLOCKED qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); existing qualification $intent_sha is already queued, no second intent dispatched"
+			elif [ "$blocked_queue" = UNAVAILABLE ]; then
+				qualify_outcome=BLOCKED qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); queue state for existing intent $intent_sha is unavailable, intent preserved and no second intent dispatched"
+			else
+				blocked_rc=0; dispatch_intent "$intent_sha" "$intent_tree" || blocked_rc=$?
+				reconciled=$(queue_ack "$intent_sha")
+				if [ "$reconciled" = QUEUED ]; then
+					run_bounded --timeout 10 -- python3 -B "$scripts/qualification-intent.py" \
+						mark "$ROOT" "$intent_id" DISPATCHED >/dev/null 2>&1 || :
+					qualify_outcome=NEW qualify_source=$intent_sha qualify_version=''
+					qualify_reason="older qualification intent $intent_sha is queued after reconciliation; newest candidate $miss_sha v$miss_version waits"
+				else
+					qualify_outcome=BLOCKED qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); older qualification intent $intent_sha could not be reconciled (queue $reconciled, exit $blocked_rc), intent preserved and no second intent dispatched"
+				fi
+			fi ;;
+		UNAVAILABLE) qualify_outcome=BLOCKED qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); queue state for existing intent unavailable UNAVAILABLE (open-request read UNAVAILABLE), intent preserved and no dispatch" ;;
+		BLOCKED_REQUEST)
+			qualify_outcome=BLOCKED qualify_reason="newest candidate $miss_sha v$miss_version reads NOT_QUALIFIED(MISS); another qualification request is already open, no second intent dispatched" ;;
+		*)
+			skipped="$skipped ${miss_sha%"${miss_sha#??????????}"}:QUALIFY_FAILED"
+			qualify_outcome=FAILED qualify_reason="qualification intent could not be recorded for $miss_sha" ;;
+	esac
+fi
+
+if [ -z "$source_sha" ]; then
+	if [ -n "$miss_sha" ] && [ "$mode" = run ] && [ "$dry_run" = 0 ]; then
+		case "$qualify_outcome" in
+			NEW|EXISTING)
+				decide QUALIFYING "$qualify_reason" "$qualify_source" "$qualify_version"
+				exit 0 ;;
+			BLOCKED|FAILED)
+				decide WAIT "$qualify_reason" "$miss_sha" "$miss_version"
+				exit 0 ;;
+		esac
 	fi
 	# AUTOCUTPUBLISHED1 (ompkit-2hvrj): a cut that publishes and then fails its post-publish verify
 	# (v0.2.215: public download curl 56 after publish) leaves the release Latest but NOT installed;
@@ -497,13 +683,22 @@ except Exception:
 		fi
 	fi
 	stage=waiting state_update
-	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version and green hosted qualification;${skipped:- no candidates}"
+	typed_wait=''
+	if [ -n "$newest_unavailable_sha" ]; then
+		typed_wait="newest CI-green candidate $newest_unavailable_sha verdict UNAVAILABLE (${newest_unavailable_reason:-store unavailable}); no qualification intent dispatched"
+	elif [ -n "$newest_fail_sha" ]; then
+		typed_wait="newest CI-green candidate $newest_fail_sha verdict FAIL; no qualification intent dispatched"
+	fi
+	decide WAIT "no origin/main commit since $base_tag has a landed product bead, a newer untagged version and green hosted qualification${typed_wait:+; $typed_wait};${skipped:- no candidates}"
 	exit 0
 fi
 age_h=$(( ($(date +%s) - base_epoch) / 3600 ))
 if [ "$resume" = 0 ] && [ -z "$hotfix" ] && [ "$now" = 0 ] && [ "$age_h" -lt "$floor_hours" ]; then
 	decide WAIT "candidate ready but $base_tag is ${age_h}h old (< ${floor_hours}h floor; --now cuts anyway)" "$source_sha" "$version"
 	exit 0
+fi
+if [ "$mode" = run ] && [ "$dry_run" = 0 ] && [ -n "$miss_sha" ] && { [ "$qualify_outcome" = NEW ] || [ "$qualify_outcome" = EXISTING ]; }; then
+	decide QUALIFYING "$qualify_reason" "$qualify_source" "$qualify_version"
 fi
 if [ "$mode" = plan ]; then
 	decide CUT "planned: newest commit with green hosted qualification and an untagged newer version ($ci)" "$source_sha" "$version"

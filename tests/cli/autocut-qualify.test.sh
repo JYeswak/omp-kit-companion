@@ -29,10 +29,14 @@ git -C "$repo" config user.name t
 mkdir -p "$repo/scripts"
 cat > "$repo/scripts/full-suite-verdict-store.py" <<'PY'
 import os, sys
-assert sys.argv[1] == "require-pass" and sys.argv[sys.argv.index("--role") + 1] == "main"
+assert sys.argv[1] in ("require-pass", "qualification-state") and sys.argv[sys.argv.index("--role") + 1] == "main"
 tree = sys.argv[sys.argv.index("--tree") + 1]
 if tree == os.environ.get("FAIL_TREE", ""):
-    print("FAIL 1")
+    print("FAIL" if sys.argv[1] == "qualification-state" else "FAIL 1")
+    sys.exit(1)
+if sys.argv[1] == "qualification-state" and tree == os.environ.get("UNAVAILABLE_TREE", ""):
+    print("UNAVAILABLE")
+    print("VERDICT_STORE_REASON: corrupt exact record", file=sys.stderr)
     sys.exit(1)
 listed = open(os.environ["PASS_TREES"]).read().split() if os.path.exists(os.environ.get("PASS_TREES", "")) else []
 print("PASS" if tree in listed else "MISS")
@@ -63,27 +67,51 @@ git -C "$repo" commit -qm "deliver test product" -m "Bead: ompkit-auto1" || exit
 c1=$(commit 0.1.1 "work one")
 git -C "$repo" push -q origin main 2>/dev/null
 git -C "$repo" fetch -q origin
-export PASS_TREES="$TMP/pass-trees" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true
+export PASS_TREES="$TMP/pass-trees" AUTOCUT_NO_FETCH=1 TMPDIR="$TMP" AUTOCUT_ADVANCE=true OMP_KIT_AUTOCUT_DEV=1
 : > "$PASS_TREES"
 printf '[[{"tag_name":"v0.1.0","draft":false,"prerelease":false,"published_at":"2026-01-01T00:00:00Z"}]]\n' > "$TMP/releases.json"
 export AUTOCUT_RELEASES_JSON="$TMP/releases.json"
 field() { printf '%s\n' "$1" | jq -Rr 'fromjson? | select(.action and .action != "ADVANCE_OK" and .action != "ADVANCE_FAILED") | .'"$2" | tail -n 1; }
 
-# The parent script never reads the local verdict store, so it reaches hosted CI; answer
-# missing to keep the planted run offline and deterministic.
+# AUTOCUTENTRY1: hosted exact CI is checked before verdict lookup; answer green for the exact
+# queried main-push sha so the planted run stays offline and deterministic.
 mkdir -p "$TMP/ci-bin"
 cat > "$TMP/ci-bin/gh" <<'SH'
 #!/bin/sh
-printf '[]\n'
+sha=
+prev=
+for arg in "$@"; do
+	[ "$prev" = "--commit" ] && sha=$arg
+	prev=$arg
+done
+printf '[{"databaseId":2,"headSha":"%s","headBranch":"main","event":"push","status":"completed","conclusion":"success"}]\n' "$sha"
 SH
 chmod +x "$TMP/ci-bin/gh"
 PATH="$TMP/ci-bin:$PATH"
 export PATH
 
+# One snapshot prefilter reads the verdict store directory; a stored family member makes the
+# candidate PRESENT so the candidate-owned typed lookup runs.
+export FULL_SUITE_VERDICT_CACHE_DIR="$TMP/verdict-cache"
+mkdir -p "$FULL_SUITE_VERDICT_CACHE_DIR"
+: > "$FULL_SUITE_VERDICT_CACHE_DIR/$(git -C "$repo" rev-parse "$c1^{tree}").main.fixture.json"
+
+gdb=$(git -C "$repo" rev-parse --absolute-git-dir)
+mkdir -p "$gdb/omp-kit/release-qualification"
+export QUALIFY_STATE="$gdb/omp-kit/release-qualification"
 : > "$TMP/qualify-calls"
 cat > "$TMP/qualify-stub.sh" <<'SH'
 #!/bin/sh
 printf '%s\n' "$1" >> "$TMP/qualify-calls"
+python3 - "$QUALIFY_STATE" "$1" <<'PY'
+import os, sqlite3, sys
+os.makedirs(sys.argv[1], exist_ok=True, mode=0o700)
+con = sqlite3.connect(os.path.join(sys.argv[1], "requests-v1.sqlite3"))
+con.executescript("CREATE TABLE IF NOT EXISTS frontier (id INTEGER PRIMARY KEY CHECK (id = 1), sha TEXT NOT NULL);CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, sha TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, owner TEXT, done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)), overdue INTEGER NOT NULL DEFAULT 0 CHECK (overdue IN (0, 1)));")
+con.execute("INSERT OR IGNORE INTO requests(sha, created) VALUES (?, 1)", (sys.argv[2],))
+con.execute("INSERT OR REPLACE INTO frontier(id, sha) VALUES (1, ?)", (sys.argv[2],))
+con.commit()
+PY
 SH
 chmod +x "$TMP/qualify-stub.sh"
 export AUTOCUT_QUALIFY="sh $TMP/qualify-stub.sh"
@@ -96,8 +124,6 @@ if [ "$rc" = 0 ] && [ "$(field "$out" action)" = QUALIFYING ] && [ "$(field "$ou
 	&& [ "$(cat "$TMP/qualify-calls")" = "$c1" ]; then ok; else bad "run tick qualifies the MISS head once: rc=$rc $out"; fi
 
 # 2. The same sha already requested: QUALIFYING without a second starter call.
-gdb=$(git -C "$repo" rev-parse --absolute-git-dir)
-mkdir -p "$gdb/omp-kit/release-qualification"
 python3 - "$gdb/omp-kit/release-qualification/requests-v1.sqlite3" "$c1" <<'PY'
 import sqlite3, sys
 con = sqlite3.connect(sys.argv[1])
@@ -125,6 +151,14 @@ if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(calls)" = 1 ]; t
 # 5. A FAIL verdict is not a qualification request: WAIT, and the starter stays uncalled.
 out=$(FAIL_TREE=$(git -C "$repo" rev-parse "$c1^{tree}") sh "$AUTOCUT" run --repo "$repo" 2>&1); rc=$?
 if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(calls)" = 1 ]; then ok; else bad "FAIL must wait without starting qualification: rc=$rc $out"; fi
+# 6. Typed UNAVAILABLE (corrupt stored family) keeps a typed WAIT and dispatches nothing.
+corrupt_tree=$(git -C "$repo" rev-parse "$c1^{tree}")
+printf '{not json\n' > "$FULL_SUITE_VERDICT_CACHE_DIR/$corrupt_tree.main.fixture.json"
+out=$(UNAVAILABLE_TREE="$corrupt_tree" sh "$AUTOCUT" run --repo "$repo" 2>&1); rc=$?
+if [ "$rc" = 0 ] && [ "$(field "$out" action)" = WAIT ] && [ "$(calls)" = 1 ] \
+	&& printf '%s' "$out" | grep -q 'verdict UNAVAILABLE' \
+	&& printf '%s' "$out" | grep -q 'no qualification intent dispatched'; then ok; else bad "UNAVAILABLE must wait typed without qualification: rc=$rc $out"; fi
+printf '{"verdict":"FAIL"}\n' > "$FULL_SUITE_VERDICT_CACHE_DIR/$corrupt_tree.main.fixture.json"
 
 printf 'autocut-qualify: %s pass %s fail\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
