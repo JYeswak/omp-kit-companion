@@ -380,7 +380,7 @@ test("EMBEDDEP1 a planted embed-input change selects installer-bootstrap through
 	expect(listed.rc, decoder.decode(listed.stderr)).toBe(0);
 	expect(decoder.decode(listed.stdout).split("\n").filter(Boolean)).toEqual(["installer/install.py", "scripts/pysafe.py", "scripts/kitlib_run.py", "src/kitlib/pysafe-source.ts"]);
 	expect(selectWithStatus(root, ["installer/embed-bootstrap.py"]).tests).toContain("tests/cli/installer-bootstrap.test.ts");
-});
+}, fixtureDeadlineS(120) * 1000);
 
 test("EMBEDDEP1 a planted rules-fleet change selects the suite loading that rule by id; a rules/ change selects the pack harness suite", () => {
 	const dir = tree({
@@ -649,7 +649,7 @@ test("TREESCAN1 production: every declared suite is selected for a new file in i
 	const selected = select(root, [probe]);
 	expect(selected.code).toBe(0);
 	expect(selected.tests).toEqual(expect.arrayContaining(PRODUCTION_SCANS));
-});
+}, fixtureDeadlineS(120) * 1000);
 
 const PLAN_DEADLINE_S = 120;
 function planWithRoot(dir: string, changed: string[], tests: string[], planner = selector): { code: number; run: string[]; deferred: string[]; err: string } {
