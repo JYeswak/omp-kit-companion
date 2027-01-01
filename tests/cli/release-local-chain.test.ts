@@ -16,6 +16,7 @@ for (const [mode, expected] of [
 	["green", "CI_GREEN"], ["red", "conclusion=failure"], ["missing", "no exact main run"],
 	["running", "status=in_progress"], ["wrong-sha", "no exact main run"],
 	["unreachable", "could not read GitHub"], ["wrong-event", "no exact main run"], ["red-release-only", "CI_GREEN"],
+	["recover", "CI_GREEN"],
 ] as const) {
 	test(`hosted release qualification: ${mode}`, () => {
 		const work = ownedTmp("hosted-release-verdict");
@@ -32,7 +33,8 @@ done
 sha=$TEST_SHA
 status=completed conclusion=success event=push id=10
 case "$workflow" in
-ci.yml) ;;
+ci.yml)
+	if [ "$TEST_MODE" = recover ] && [ ! -e "$TEST_STATE" ]; then : > "$TEST_STATE"; echo '[]'; exit 0; fi ;;
 ci-long.yml)
 	id=20
 	case "$TEST_MODE" in
@@ -52,14 +54,20 @@ jq -cn --argjson id "$id" --arg sha "$sha" --arg status "$status" --arg conclusi
 			for (const name of ["bun", "python3", "python"]) {
 				writeFileSync(join(work.path, name), '#!/bin/sh\nprintf "started\\n" > "$TEST_SUITE_MARKER"\nexit 93\n', { mode: 0o755 });
 			}
+			writeFileSync(join(work.path, "sleep"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$TEST_SLEEP_LOG"\n', { mode: 0o755 });
 			const result = runSync(["sh", join(ROOT, "scripts/release-preflight.sh"), "ci", "fixture/release", hostedSource], {
-				cwd: ROOT, env: { ...gitEnv, PATH: `${work.path}:${gitEnv.PATH ?? ""}`, TEST_SHA: hostedSource, TEST_MODE: mode, TEST_SUITE_MARKER: proof },
+				cwd: ROOT, env: { ...gitEnv, PATH: `${work.path}:${gitEnv.PATH ?? ""}`, TEST_SHA: hostedSource, TEST_MODE: mode, TEST_SUITE_MARKER: proof, TEST_STATE: join(work.path, "gh-state"), TEST_SLEEP_LOG: join(work.path, "sleep.log") },
 				deadline_s: fixtureDeadlineS(5),
 			});
 			const out = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
-			const shouldPass = mode === "green" || mode === "red-release-only";
+			const shouldPass = mode === "green" || mode === "red-release-only" || mode === "recover";
 			expect(result.rc, out).toBe(shouldPass ? 0 : mode === "running" ? 75 : 1);
 			expect(out).toContain(expected);
+			const sleepLog = existsSync(join(work.path, "sleep.log")) ? readFileSync(join(work.path, "sleep.log"), "utf8").trim().split("\n").filter(Boolean) : [];
+			const expectedSleeps = mode === "recover" ? 1 : ["missing", "wrong-sha", "wrong-event", "unreachable"].includes(mode) ? 4 : 0;
+			expect(sleepLog.length, out).toBe(expectedSleeps);
+			if (mode === "recover") expect(sleepLog).toEqual(["5"]);
+			if (expectedSleeps === 4) expect(sleepLog).toEqual(["5", "10", "15", "20"]);
 			if (shouldPass) {
 				expect(out).toContain("workflow=ci.yml");
 				expect(out).toContain("workflow=ci-long.yml");
@@ -452,10 +460,11 @@ function emergencyFixture(work: string) {
 	writeFileSync(join(bin, "gh"), `#!/bin/sh
 case "$*" in
 	'api --paginate --slurp repos/example/repo/releases?per_page=100') printf '[[{"tag_name":"v0.2.31","draft":false,"prerelease":false}]]\\n' ;;
-	'run list --repo example/repo --workflow ci.yml --commit '*) printf '[{"databaseId":7,"headSha":"%s","status":"in_progress","conclusion":null,"event":"push"}]\\n' "$RED_SHA" ;;
+	'run list --repo example/repo --workflow ci.yml --commit '*) printf '[{"databaseId":7,"headSha":"%s","headBranch":"main","status":"in_progress","conclusion":null,"event":"push"}]\\n' "$RED_SHA" ;;
 	*) exit 97 ;;
 esac
 `, { mode: 0o755 });
+	writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 	for (const name of ["owner", "rogue"]) sh(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", join(work, name)]);
 	mkdirSync(join(work, "emergency/example__repo"), { recursive: true });
 	writeFileSync(join(work, "emergency/signers"), `omp-kit-owner namespaces="omp-kit-emergency-release" ${readFileSync(join(work, "owner.pub"), "utf8")}`);
