@@ -59,7 +59,13 @@ export async function readyWithContinuation(
 	const continued = await read([...args, "--limit", "0"], (text) => {
 		const parsed = nativeReadyRows(text, "br ready");
 		const proof = readyContinuationProof(0, parsed.rows.length, null, limit);
-		if (!proof.complete) throw Error(`partial native ready response: continuation ${proof.reason}`);
+		// A scoped ready query can legitimately have exactly `limit` matching rows:
+		// the unlimited continuation then returns the same full page. Accept that
+		// scoped full page; the unfiltered fallbackClaim continuation below stays
+		// strict (delivered must grow beyond `limit`) so a capped producer still
+		// ends UNKNOWN rather than claiming or drafting from a partial inventory.
+		const scopedFullPage = parsed.legacyArray && parsed.rows.length === limit;
+		if (!proof.complete && !scopedFullPage) throw Error(`partial native ready response: continuation ${proof.reason}`);
 		return parsed.rows;
 	});
 	return continued.status === "KNOWN"
