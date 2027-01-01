@@ -1,0 +1,1 @@
+- `omp-kit scratch release DIR --owner` lets the recorded owner release its own scratch directory from a later session without the one-time capability token; another actor is still refused with a detail naming the recorded owner, and ownerless or tampered `.owner` records remain refused.

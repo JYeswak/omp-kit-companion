@@ -5154,12 +5154,12 @@ async function scratchCommand(request: ParsedCommand): Promise<CliResult> {
 				"Pass --bin throwaway, or --bin evidence|promote with --ref; a hold is declared when the directory is created.");
 		// Delete-at-once (ompkit-774u.15, SCRATCHRETIRE1): --now retires the released dir in the same turn after the
 		// reaper-grade rechecks; a failed recheck keeps the marked dir and is not success.
-		const now = request.flags.has("--now");
+		const now = request.flags.has("--now"), owner = request.flags.has("--owner");
 		// PIDIDENT1 (ompkit-a0vy1): the capability `scratch new` returned authorizes the release from any process. The
 		// flag wins over the environment variable; neither is ever logged or echoed.
 		const capabilityFlag = request.flags.get("--capability");
 		const capability = typeof capabilityFlag === "string" ? capabilityFlag : process.env.OMP_KIT_SCRATCH_CAPABILITY?.trim() || undefined;
-		const options: ScratchReleaseOptions = { ...(bin ? { bin } : {}), ...(typeof refFlag === "string" ? { ref: refFlag } : {}), ...(now ? { now: true as const } : {}), ...(capability ? { capability } : {}) };
+		const options: ScratchReleaseOptions = { ...(bin ? { bin } : {}), ...(typeof refFlag === "string" ? { ref: refFlag } : {}), ...(now ? { now: true as const } : {}), ...(owner ? { owner: true as const } : {}), ...(capability ? { capability } : {}) };
 		if (legacyOwner && typeof legacyReason === "string") {
 			options.legacyOwner = true;
 			options.reason = legacyReason;
