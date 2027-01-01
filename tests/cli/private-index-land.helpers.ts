@@ -234,7 +234,7 @@ const FIXTURE_TEMPLATES = join(ownedTmp("land1-git-templates").path, "empty");
 mkdirSync(FIXTURE_TEMPLATES, { recursive: true });
 
 export function git(cwd: string, args: string[], planted = false): string {
-	const gitArgv = ["git", "-c", `init.templatedir=${FIXTURE_TEMPLATES}`, "-c", "core.hooksPath=/dev/null", "-c", "user.name=LAND1 test", "-c", "user.email=land1@example.invalid", ...args];
+	const gitArgv = ["git", "-c", `init.templatedir=${FIXTURE_TEMPLATES}`, "-c", "user.name=LAND1 test", "-c", "user.email=land1@example.invalid", ...args];
 	const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0" };
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] ??= value;
 	const run = runFixture(gitArgv, { cwd, env, label: `git ${args[0]}`, floor_s: GIT_FIXTURE_FLOOR_S,

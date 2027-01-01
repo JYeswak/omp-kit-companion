@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { PipelineLedger } from "../../src/bead-pipeline.ts";
 import { fixtureDeadlineS, runFixture } from "../cli/fixture-process.ts";
 import { initLiveReviewer } from "../cli/live-reviewer-fixture.ts";
+import { installTrustedLegacyHooksAt } from "../cli/trusted-legacy-hooks.ts";
 import { makeHarness, type Harness } from "./harness.ts";
 
 setDefaultTimeout(fixtureDeadlineS(240) * 1000);
@@ -23,18 +24,18 @@ function git(h: Harness, cwd: string, ...args: string[]): string {
 	return new TextDecoder().decode(result.stdout).trim();
 }
 
-/** Same trusted-push fixture provisioning as tests/pipeline/land-pr-route.test.ts (PRHOOKGATE1). */
+/** Same trusted-push fixture provisioning as tests/pipeline/land-pr-route.test.ts (PRHOOKGATE1): exact kit gate chain in fixture/canonical hooks; fake land publication pushes use --no-verify. */
 function provisionTrustedPush(h: Harness, remote: string): void {
 	const stubHooks = join(h.dir, "stub-hooks");
 	mkdirSync(stubHooks, { recursive: true });
-	writeFileSync(join(stubHooks, "40-omp-kit-stub"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	installTrustedLegacyHooksAt(stubHooks);
 	h.env.GIT_CONFIG_VALUE_0 = stubHooks;
 	const canonical = join(h.dir, "canonical");
 	mkdirSync(canonical, { recursive: true });
 	git(h, canonical, "clone", "-q", remote, ".");
 	const hooks = join(canonical, ".git", "hooks");
 	mkdirSync(hooks, { recursive: true });
-	writeFileSync(join(hooks, "40-omp-kit-stub"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	installTrustedLegacyHooksAt(hooks);
 	const watch = join(h.dir, "fleet-watch.json");
 	writeFileSync(watch, JSON.stringify({ sessions: [{ repo: canonical, session: "fixture" }] }));
 	h.env.OMP_KIT_FLEET_WATCH_CONFIG = watch;
@@ -93,7 +94,8 @@ if mode == "mismatch":
     target, digest, range_diff = bad, diff_sha(new_tip, bad), "CHANGED"
 else:
     target, digest, range_diff = reparented, published, "IDENTICAL"
-git("push", "-q", "origin", target + ":refs/heads/main")
+# Fake land publication stub: pr open's real gate already judged the candidate; simulated land push bypasses fixture hooks.
+git("push", "--no-verify", "-q", "origin", target + ":refs/heads/main")
 git("update-ref", "refs/remotes/origin/main", target)
 # Make the commit reachable from a local branch so the fixture's ovnfs clone carries it to the verifier.
 git("update-ref", "refs/heads/verify-landed", target)

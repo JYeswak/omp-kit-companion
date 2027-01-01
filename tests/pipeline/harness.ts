@@ -292,7 +292,8 @@ exit 0
 		if [ "\${KIT_TEST_LAND_EXACT:-0}" = "1" ]; then
 			[ "$2" = "--exact-parent" ] || exit 2
 			sha="$3"
-			git push -q origin "$sha:refs/heads/main" || exit 1
+			# Fake land publication stub: pr open's real gate already judged the candidate; simulated land push bypasses fixture hooks.
+			git push --no-verify -q origin "$sha:refs/heads/main" || exit 1
 		fi
 		printf '{"data":{"pushed_sha":"%s"}}' "$sha";;
 	"verify "*) lbl=""; act=""; par=""; prev=""; for a in "$@"; do if [ "$prev" = "--verifier-label" ]; then lbl="$a"; fi; if [ "$prev" = "--actor" ]; then act="$a"; fi; if [ "$prev" = "--verifier-parent" ]; then par="$a"; fi; prev="$a"; done; if [ -n "$lbl" ] && [ "$lbl" = "$act" ]; then echo "LABEL_IS_AUTHOR" >&2; exit 1; fi; cur=$(assignee_of "${dir}/br-$2.json"); if [ -n "$par" ] && [ -n "$cur" ] && [ "$par" = "$cur" ]; then echo "PARENT_IS_AUTHOR" >&2; exit 1; fi; echo "CLOSED"; exit 0;;
@@ -455,7 +456,7 @@ if role == "builder":
         with open(os.path.join(cwd, target), "a") as fh: fh.write("pipeline build\\n")
     # OMP_BAD_FIRST=trailer|twocommits makes the first attempt's commit malformed; rework builders (label -rN) amend into one good commit.
     commit = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q"]
-    good = ["-m", "pipeline", "-m", "Bead: %s" % packet["bead"]]
+    good = ["-m", "pipeline [test]", "-m", "Bead: %s" % packet["bead"]]
     rework = "-r" in os.environ["OMP_LOG_LABEL"] and os.environ["OMP_LOG_LABEL"].rsplit("-r", 1)[-1].isdigit()
     bad = "" if rework else os.environ.get("OMP_BAD_FIRST", "")
     subprocess.run(["git", "add", "-A"], cwd=cwd, check=True)
