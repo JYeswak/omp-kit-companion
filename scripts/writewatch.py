@@ -1210,10 +1210,10 @@ def observed_rows(root: Path, days: int, legacy: Path | None = None) -> Iterator
 def load_registry(path: Path) -> dict:
     """A declared-producer registry, refused rather than guessed when it is not v1-shaped."""
     value = json.loads(path.read_text("utf-8"))
-    if value.get("schema_version") != REGISTRY_SCHEMA:
-        raise ValueError("REGISTRY_SCHEMA_UNSUPPORTED")
-    if not isinstance(value.get("classes"), list):
-        raise ValueError("REGISTRY_CLASSES_MISSING")
+    if value.get("schema_version") != REGISTRY_SCHEMA: raise ValueError("REGISTRY_SCHEMA_UNSUPPORTED")
+    classes = value.get("classes")
+    if not isinstance(classes, list): raise ValueError("REGISTRY_CLASSES_MISSING")
+    if any("${HOME}/" in (e.get("rules") or []) for e in classes[:-1]): raise ValueError("REGISTRY_RESIDUAL_NOT_LAST")
     return value
 
 
@@ -1223,17 +1223,17 @@ def _resolved(rule: str) -> str:
 
 
 def classify(path: str, classes: list) -> dict | None:
-    """First declared rule that matches the path wins; None means undeclared.
-
-    A rule naming a directory is a prefix. A rule starting with `*` names the tail of a
-    file, because some owners cannot be reached by prefix: `xcrun_db` lives in a random
-    per-user TMPDIR, and a prefix rule for TMPDIR would have to claim every process's temp.
-    """
+    """First declared rule matches; None means undeclared. A rule is a prefix, a leading `*`
+    matches a file tail, and a `*` component matches one directory level."""
     for entry in classes:
         for rule in entry.get("rules") or []:
             resolved = _resolved(rule)
             if resolved.startswith("*"):
                 if path.endswith(resolved[1:]):
+                    return entry
+            elif "*" in resolved:
+                pattern = re.escape(resolved).replace(r"\*", "[^/]*")
+                if re.match(pattern, path):
                     return entry
             elif path.startswith(resolved):
                 return entry
