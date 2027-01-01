@@ -1,0 +1,1 @@
+- Remove the expired land-lock-after-push quarantine entry (ompkit-icr5si); core-1 run 53056343851 ran 1900 tests with 0 failures and failed the quarantine gate only because the entry expired on 2026-12-31.
