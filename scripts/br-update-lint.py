@@ -765,23 +765,6 @@ def dep_parent_gate(argv: list[str]) -> int:
     return 0
 
 
-PLAN_GATE_JS = r"""
-const r = JSON.parse(process.env.OMP_KIT_PLAN_GATE_REQUEST || "{}");
-const fail = (code, e) => console.log(JSON.stringify({ configured: true, ok: false, reasons: [code],
-	detail: `plan gate refused: reasons: ${code} (${String(e)})` }));
-const { loadPlanningScoreConfig, loadRepoPlanConfig } = await import(r.score);
-const { evaluatePlanGate } = await import(r.gate);
-let cfg;
-try { cfg = loadRepoPlanConfig(r.repo, r.home); } catch (e) { fail("PLAN_CONFIG_INVALID", e); process.exit(0); }
-if (cfg === null) console.log(JSON.stringify({ configured: false, ok: true, reasons: [], detail: "" }));
-else {
-	let tuning;
-	try { tuning = loadPlanningScoreConfig(r.kitRoot, r.repo, r.home).tuning; } catch (e) { fail("SCORER_UNAVAILABLE", e); process.exit(0); }
-	const e = evaluatePlanGate({ repoRoot: r.repo, mission: cfg.mission, planPath: cfg.planPath,
-		beadExternalRef: r.externalRef, beadId: r.beadId, seat: r.seat, tuning });
-	console.log(JSON.stringify({ configured: true, ok: e.ok, reasons: e.reasons, detail: e.detail }));
-}
-"""
 PLAN_GATE_REMEDY = {
     ("VERDICT_MISSING", "VERDICT_INVALID", "SCORER_UNAVAILABLE", "STALE_GRAPH"): "record a current PASS grade: `omp-kit planning score --repo PATH --record`",
     ("REVIEW_MISSING", "REVIEW_STALE"): "record a current non-author slice review bound to this plan revision and bead",
@@ -796,27 +779,37 @@ def plan_claim_refusal(live: dict, args: argparse.Namespace, project: str) -> li
         return []
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     release = os.path.join(root, "bin", "omp-kit")
+    source_cli = os.path.join(root, "src", "cli.ts")
     bun = os.environ.get("OMP_KIT_BUN") or shutil.which("bun")
-    runner = release if os.path.isfile(release) and os.access(release, os.X_OK) else bun
-    if not runner:
+    if os.path.isfile(release) and os.access(release, os.X_OK):
+        runner = [release]
+    elif os.path.isfile(source_cli) and bun:
+        runner = [bun, "run", "--no-env-file", "--config=/dev/null", source_cli]
+    elif bun:
+        return ["plan gate refused: reasons: SCORER_UNAVAILABLE (no installed omp-kit or source CLI); install omp-kit, then retry"]
+    else:
         return ["plan gate refused: reasons: SCORER_UNAVAILABLE (no bun runner); install bun or omp-kit, then retry"]
-    argv, extra = [runner, "--eval", PLAN_GATE_JS], ({"BUN_BE_BUN": "1"} if runner == release else {})
-    request = {"gate": os.path.join(root, "src", "plan-gate.ts"), "score": os.path.join(root, "src", "planning-score.ts"),
-               "repo": os.path.abspath(project), "kitRoot": root, "home": os.environ.get("HOME", ""),
-               "beadId": live.get("id"), "externalRef": live.get("external_ref"), "seat": args.actor or os.environ.get("AGENT_NAME", "")}
-    env = {**os.environ, **extra, "OMP_KIT_PLAN_GATE_REQUEST": json.dumps(request)}
+    argv = [*runner, "planning", "gate", "--repo", os.path.abspath(project), "--json"]
+    if live.get("id"):
+        argv += ["--bead", str(live["id"])]
+    if live.get("external_ref"):
+        argv += ["--external-ref", str(live["external_ref"])]
+    seat = args.actor or os.environ.get("AGENT_NAME", "")
+    if seat:
+        argv += ["--seat", seat]
     try: result = kitlib_run.run(argv, deadline_s=30, stdin=b"", cwd=os.path.abspath(project),
-                                 env=env, max_output_bytes=4 << 20)
+                                 env=os.environ, max_output_bytes=4 << 20)
     except OSError as exc:
-        return [f"plan gate refused: reasons: PLAN_GATE_UNVERIFIED ({exc}); verify bun, then retry"]
+        return [f"plan gate refused: reasons: PLAN_GATE_UNVERIFIED ({exc}); verify omp-kit, then retry"]
     if result.rc == 0 and not result.timed_out and not result.truncated:
         try: doc = json.loads(result.stdout)
         except ValueError: doc = None
-        if isinstance(doc, dict) and "ok" in doc:
-            if doc.get("configured") is False or doc.get("ok") is True:
+        data = doc.get("data") if isinstance(doc, dict) and isinstance(doc.get("data"), dict) else doc
+        if isinstance(data, dict) and isinstance(data.get("ok"), bool):
+            if data.get("configured") is False or data.get("ok") is True:
                 return []
-            reasons = [str(r) for r in doc.get("reasons") or []]
-            detail = str(doc.get("detail") or f"plan gate refused: reasons: {','.join(reasons)}")
+            reasons = [str(r) for r in data.get("reasons") or []]
+            detail = str(data.get("detail") or f"plan gate refused: reasons: {','.join(reasons)}")
             remedy = next((text for keys, text in PLAN_GATE_REMEDY.items() if set(keys) & set(reasons)), "record current plan grade and slice review, then retry")
             return [f"{detail}; remedy: {remedy}; nothing was claimed"]
     tail = result.stderr.decode("utf-8", "replace").strip()[:200] or f"rc {result.rc}"
