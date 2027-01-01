@@ -33,6 +33,20 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
 const TEST_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const SCRIPT_EXT = /\.(?:sh|ts|tsx|js|jsx|mjs|cjs|py)$/i;
 const TEST_NAME = /(?:^|\.)(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs|sh|py)$/i;
+const KNOWN_BIN_PACKAGES: Readonly<Record<string, string>> = {
+	tsc: "typescript",
+	tsserver: "typescript",
+	tsx: "tsx",
+	vitest: "vitest",
+	jest: "jest",
+	vite: "vite",
+	eslint: "eslint",
+	prettier: "prettier",
+	biome: "@biomejs/biome",
+	esbuild: "esbuild",
+	playwright: "@playwright/test",
+};
+const DEP_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 
 /** Quote-aware shell words; empty quoted words survive because `-t ''` is an empty filter, not a missing value. */
 function shellWords(command: string): Word[] {
@@ -117,6 +131,31 @@ function basename(path: string): string {
 function dirname(path: string): string {
 	const cut = path.lastIndexOf("/");
 	return cut < 0 ? "" : path.slice(0, cut);
+}
+
+function resolveBoxPath(context: BoxContext, text: string): string | null {
+	const path = repoPath(text);
+	if (path === null) return null;
+	if (context.baseDir === "") return path;
+	return repoPath(`${context.baseDir}/${path}`);
+}
+
+function directoryExists(tree: BoxTree, path: string): boolean {
+	if (path === "") return true;
+	return tree.paths.some((entry) => entry.startsWith(`${path}/`));
+}
+
+function nodeModulesBinPath(path: string): { dir: string; bin: string } | null {
+	const prefix = "node_modules/.bin/";
+	if (path.startsWith(prefix)) {
+		const bin = path.slice(prefix.length).split("/")[0] ?? "";
+		return bin === "" ? null : { dir: "", bin };
+	}
+	const marker = "/node_modules/.bin/";
+	const at = path.lastIndexOf(marker);
+	if (at < 0) return null;
+	const bin = path.slice(at + marker.length).split("/")[0] ?? "";
+	return bin === "" ? null : { dir: path.slice(0, at), bin };
 }
 
 function isTestOrScriptPath(text: string): boolean {
@@ -209,6 +248,7 @@ interface BoxContext {
 	checkedPaths: Set<string>;
 	expectedPass: number | null;
 	countRuns: { file: string; filter: string; matches: string[] }[];
+	baseDir: string;
 }
 
 function addIssue(context: BoxContext, key: string, detail: string): void {
@@ -216,11 +256,37 @@ function addIssue(context: BoxContext, key: string, detail: string): void {
 }
 
 function checkPath(context: BoxContext, rawPath: string, kindLabel?: string): string | null {
-	const path = repoPath(rawPath);
+	const path = resolveBoxPath(context, rawPath);
 	if (path === null) return null;
 	if (context.checkedPaths.has(path)) return path;
 	context.checkedPaths.add(path);
 	if (context.tree.has(path)) return path;
+	const tool = nodeModulesBinPath(path);
+	if (tool !== null) {
+		const manifest = tool.dir === "" ? "package.json" : `${tool.dir}/package.json`;
+		const content = context.tree.read(manifest);
+		if (content === null) {
+			addIssue(context, `tool:${path}`, `command path ${path} needs a readable ${manifest} declaring the ${tool.bin} package; existing names: ${nearPaths(context.tree, manifest).join(", ") || "(none)"}`);
+			return null;
+		}
+		let parsed: unknown;
+		try { parsed = JSON.parse(content); } catch {
+			addIssue(context, `tool:${path}`, `package.json ${manifest} is not valid JSON to declare the ${tool.bin} package for command path ${path}`);
+			return null;
+		}
+		const declared = new Set<string>();
+		if (typeof parsed === "object" && parsed !== null) {
+			for (const section of DEP_SECTIONS) {
+				const block = (parsed as Record<string, unknown>)[section];
+				if (typeof block === "object" && block !== null) for (const name of Object.keys(block as Record<string, unknown>)) declared.add(name);
+			}
+		}
+		const alias = KNOWN_BIN_PACKAGES[tool.bin];
+		const packageDeclared = declared.has(tool.bin) || [...declared].some((name) => name.endsWith(`/${tool.bin}`)) || (alias !== undefined && declared.has(alias));
+		if (packageDeclared) return path;
+		addIssue(context, `tool:${path}`, `command path ${path} names tool ${tool.bin} but ${manifest} declares no dependency for it; declared dependencies: ${declared.size > 0 ? [...declared].sort().join(", ") : "(none)"}`);
+		return null;
+	}
 	const existing = nearPaths(context.tree, path);
 	const label = kindLabel ?? kindOfPath(path);
 	addIssue(
@@ -260,10 +326,10 @@ function inspectBunTest(words: readonly Word[], start: number, context: BoxConte
 			continue;
 		}
 		if (!looksLikePath(text)) continue;
-		const path = repoPath(text);
+		const path = resolveBoxPath(context, text);
 		if (path === null) continue;
 		namedFiles.push(path);
-		const existing = checkPath(context, path, kindOfPath(path));
+		const existing = checkPath(context, text, kindOfPath(path));
 		if (existing !== null) files.push(existing);
 	}
 	for (const filter of filters) {
@@ -309,12 +375,12 @@ function inspectPlantParent(words: readonly Word[], scriptIndex: number, context
 	const envWord = words[envIndex];
 	if (fileWord === undefined || envWord === undefined) return;
 	skip.add(fileIndex); skip.add(envIndex);
-	const file = repoPath(fileWord.text);
+	const file = resolveBoxPath(context, fileWord.text);
 	const variable = envWord.text;
 	const separator = words.findIndex((word, index) => index > envIndex && word.text === "--");
 	if (separator >= 0) for (let index = envIndex + 1; index < separator; index += 1) skip.add(index);
 	if (file === null || !looksLikePath(fileWord.text)) return;
-	const existing = checkPath(context, file, kindOfPath(file));
+	const existing = checkPath(context, fileWord.text, kindOfPath(file));
 	if (existing === null) return;
 	if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(variable)) return;
 	const content = context.tree.read(existing);
@@ -356,6 +422,60 @@ function stripWrappers(words: readonly Word[], start: number): number {
 	}
 }
 
+function applyBaseOverride(words: readonly Word[], start: number, context: BoxContext): BoxContext {
+	let base = context.baseDir;
+	for (let index = start + 1; index < words.length; index += 1) {
+		const text = words[index]!.text;
+		let value: string | null = null;
+		if (text === "--root" || text === "-C") {
+			const following = words[index + 1]?.text;
+			if (following !== undefined && !following.startsWith("-")) { value = following; index += 1; }
+		} else if (text.startsWith("--root=")) value = text.slice("--root=".length);
+		else if (text.startsWith("-C") && text.length > 2 && !text.startsWith("--")) value = text.slice(2);
+		if (value === null) continue;
+		if (value === "." || value === "./") { base = context.baseDir; continue; }
+		if (value.includes("`") || value.startsWith("/") || value.startsWith("~") || value.startsWith("-")) continue;
+		const resolved = resolveBoxPath({ ...context, baseDir: base }, value);
+		if (resolved === null) continue;
+		if (!directoryExists(context.tree, resolved)) {
+			addIssue(context, `base:${resolved}`, `missing base directory ${resolved} named by --root/-C; existing names: ${nearPaths(context.tree, `${resolved}/package.json`).join(", ") || "(none)"}`);
+			continue;
+		}
+		base = resolved;
+	}
+	return base === context.baseDir ? context : { ...context, baseDir: base };
+}
+
+function inspectCd(words: readonly Word[], start: number, context: BoxContext): void {
+	const args: string[] = [];
+	for (let index = start + 1; index < words.length; index += 1) {
+		const text = words[index]!.text;
+		if (text === "--") continue;
+		if (text.startsWith("-")) { args.push(text); continue; }
+		args.push(text);
+	}
+	const raw = args.find((arg) => !arg.startsWith("-"));
+	if (raw === undefined) {
+		addIssue(context, "cd:missing", "cd without a literal repository directory cannot judge following paths");
+		return;
+	}
+	if (raw === "." || raw === "./") return;
+	if (raw.includes("`") || raw.includes("$") || raw.startsWith("/") || raw.startsWith("~") || raw.startsWith("-")) {
+		addIssue(context, `cd:${raw}`, `cd ${raw} is not a literal repository directory; following paths cannot be judged`);
+		return;
+	}
+	const resolved = resolveBoxPath(context, raw);
+	if (resolved === null) {
+		addIssue(context, `cd:${raw}`, `cd ${raw} leaves the repository or is not a literal repository directory; following paths cannot be judged`);
+		return;
+	}
+	if (!directoryExists(context.tree, resolved)) {
+		addIssue(context, `cd:${resolved}`, `missing cd directory ${resolved}; existing names: ${nearPaths(context.tree, `${resolved}/package.json`).join(", ") || "(none)"}`);
+		return;
+	}
+	context.baseDir = resolved;
+}
+
 function inspectWords(words: readonly Word[], context: BoxContext, depth = 0, inheritedSkip?: Set<number>): void {
 	if (depth > 4 || words.length === 0) return;
 	const skip = inheritedSkip ?? new Set<number>();
@@ -364,60 +484,65 @@ function inspectWords(words: readonly Word[], context: BoxContext, depth = 0, in
 	if (commandWord === undefined) { scanRemaining(words, skip, context); return; }
 	const commandText = commandWord.text;
 	const commandBase = basename(commandText);
+	if (commandBase === "cd") {
+		inspectCd(words, start, context);
+		return;
+	}
+	const scoped = applyBaseOverride(words, start, context);
 	const next = words[start + 1];
 	if (SHELLS.has(commandBase)) {
 		const flagIndex = words.findIndex((word, index) => index > start && /^-[A-Za-z]*c$/.test(word.text));
 		if (flagIndex >= 0 && words[flagIndex + 1] !== undefined) {
 			skip.add(flagIndex + 1);
-			inspectWords(shellWords(words[flagIndex + 1]!.text), context, depth + 1);
+			inspectWords(shellWords(words[flagIndex + 1]!.text), { ...scoped }, depth + 1);
 			return;
 		}
 		const scriptIndex = words.findIndex((word, index) => index > start && !word.text.startsWith("-"));
 		if (scriptIndex >= 0) {
-			const scriptPath = repoPath(words[scriptIndex]!.text);
+			const scriptPath = resolveBoxPath(scoped, words[scriptIndex]!.text);
 			if (basename(scriptPath ?? "") === "plant-parent.sh") {
-				inspectPlantParent(words, scriptIndex, context, skip, depth);
-				scanRemaining(words, skip, context);
+				inspectPlantParent(words, scriptIndex, scoped, skip, depth);
+				scanRemaining(words, skip, scoped);
 				return;
 			}
-			if (scriptPath !== null && looksLikePath(words[scriptIndex]!.text)) checkPath(context, scriptPath, kindOfPath(scriptPath));
+			if (scriptPath !== null && looksLikePath(words[scriptIndex]!.text)) checkPath(scoped, words[scriptIndex]!.text, kindOfPath(scriptPath));
 		}
-		scanRemaining(words, skip, context);
+		scanRemaining(words, skip, scoped);
 		return;
 	}
 	if (commandBase === "plant-parent.sh") {
-		inspectPlantParent(words, start, context, skip, depth);
-		scanRemaining(words, skip, context);
+		inspectPlantParent(words, start, scoped, skip, depth);
+		scanRemaining(words, skip, scoped);
 		return;
 	}
 	if (commandBase === "eval") {
-		for (let index = start + 1; index < words.length; index += 1) inspectWords(shellWords(words[index]!.text), context, depth + 1);
+		for (let index = start + 1; index < words.length; index += 1) inspectWords(shellWords(words[index]!.text), { ...scoped }, depth + 1);
 		return;
 	}
 	if (commandBase === "bun") {
 		if (next?.text === "test") {
-			inspectBunTest(words, start + 2, context, skip);
-			scanRemaining(words, skip, context);
+			inspectBunTest(words, start + 2, scoped, skip);
+			scanRemaining(words, skip, scoped);
 			return;
 		}
 		const scriptIndex = next?.text === "run" ? start + 2 : start + 1;
 		const script = words[scriptIndex];
-		if (script !== undefined && !script.text.startsWith("-") && looksLikePath(script.text)) checkPath(context, script.text, kindOfPath(script.text));
-		scanRemaining(words, skip, context);
+		if (script !== undefined && !script.text.startsWith("-") && looksLikePath(script.text)) checkPath(scoped, script.text, kindOfPath(resolveBoxPath(scoped, script.text) ?? script.text));
+		scanRemaining(words, skip, scoped);
 		return;
 	}
 	if (commandBase === "node" || commandBase === "tsx" || commandBase === "deno" || commandBase === "python" || commandBase === "python3") {
 		const scriptIndex = words.findIndex((word, index) => index > start && !word.text.startsWith("-"));
-		if (scriptIndex >= 0 && looksLikePath(words[scriptIndex]!.text)) checkPath(context, words[scriptIndex]!.text, kindOfPath(words[scriptIndex]!.text));
-		scanRemaining(words, skip, context);
+		if (scriptIndex >= 0 && looksLikePath(words[scriptIndex]!.text)) checkPath(scoped, words[scriptIndex]!.text, kindOfPath(resolveBoxPath(scoped, words[scriptIndex]!.text) ?? words[scriptIndex]!.text));
+		scanRemaining(words, skip, scoped);
 		return;
 	}
 	if (commandBase === "npx" || commandBase === "bunx") {
-		scanRemaining(words, skip, context);
+		scanRemaining(words, skip, scoped);
 		return;
 	}
-	if (looksLikePath(commandText)) checkPath(context, commandText, kindOfPath(commandText));
-	scanRemaining(words, skip, context);
+	if (looksLikePath(commandText)) checkPath(scoped, commandText, kindOfPath(resolveBoxPath(scoped, commandText) ?? commandText));
+	scanRemaining(words, skip, scoped);
 }
 
 function scanRemaining(words: readonly Word[], skip: Set<number>, context: BoxContext): void {
@@ -429,7 +554,9 @@ function scanRemaining(words: readonly Word[], skip: Set<number>, context: BoxCo
 			if (VALUE_FLAGS.has(flag) && !text.includes("=") && index + 1 < words.length) skip.add(index + 1);
 			continue;
 		}
-		if (isTestOrScriptPath(text)) checkPath(context, text, kindOfPath(repoPath(text) ?? text));
+		const resolved = resolveBoxPath(context, text);
+		const isTool = resolved !== null && nodeModulesBinPath(resolved) !== null;
+		if (isTestOrScriptPath(text) || isTool) checkPath(context, text, kindOfPath(resolved ?? repoPath(text) ?? text));
 	}
 }
 
@@ -476,6 +603,7 @@ export function boxExistenceRefusal(bead: string, acceptance: string, tree: BoxT
 			checkedPaths: new Set<string>(),
 			expectedPass: expectedPassCount(box.body),
 			countRuns: [],
+			baseDir: "",
 		};
 		inspectBox(context);
 	}
