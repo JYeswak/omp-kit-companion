@@ -1,13 +1,54 @@
 import type { DataSchema } from "./commands.ts";
-import type { Fact } from "./next-stage.ts";
-import { STAGES, STATIONS } from "./next-stage.ts";
-import type { StageRead } from "./next-substrate.ts";
+import { isRow, STAGES, STATIONS, type Fact, type Row } from "./next-stage.ts";
+import { FactUnavailable, type StageRead } from "./next-substrate.ts";
+import { isRecord } from "./type-guards.ts";
 import type * as settlement from "./next-action-settlement.ts";
 
 export type Observation = { status: "KNOWN"; value: unknown; source: string } | { status: "UNKNOWN"; value: null; source: string; reason: string };
 export type AdapterName = "issues" | "cycles" | "blocked" | "ready" | "triage" | "git" | "changes" | "acks" | "scratch" | "pulse" | "sitrep";
 type Observations = Partial<Record<AdapterName, Observation>>;
 export type ProducerProblem = { fact: Fact; source: string; reason: string };
+
+/** Native ready/show responses are strict: a missing/non-boolean has_more, a
+ *  partial envelope, or any malformed row is an UNKNOWN source, never an
+ *  empty result, a dropped row, or a selected claim. Raw arrays are the
+ *  legacy br shape with no terminal marker: they count as exhausted only
+ *  below the caller's page cap; filling the cap continues once with limit 0. */
+export function nativeReadyRows(text: string, source: string): { rows: Row[]; legacyArray: boolean } {
+	let v: unknown;
+	try { v = JSON.parse(text); } catch { throw new FactUnavailable("ready", source, "malformed native JSON"); }
+	let raw: unknown[];
+	let legacyArray = false;
+	if (Array.isArray(v)) { raw = v; legacyArray = true; }
+	else if (isRecord(v) && Array.isArray(v.issues)) {
+		if (typeof v.has_more !== "boolean") throw new FactUnavailable("ready", source, "incomplete native response: has_more must be boolean");
+		if (v.has_more) throw new FactUnavailable("ready", source, "partial native response: has_more is true");
+		raw = v.issues;
+	} else throw new FactUnavailable("ready", source, "unsupported native response shape");
+	if (!raw.every(isRow)) throw new FactUnavailable("ready", source, "malformed native row: every row needs id and status");
+	return { rows: raw, legacyArray };
+}
+/** Legacy `br ready` bare arrays have no terminal marker: strictly below the
+ *  cap they are qualified exhaustive; a full capped legacy page continues once
+ *  through the unbounded brief query. */
+export const readyList = (limit: number, source = "br ready") => (text: string): Row[] => {
+	const parsed = nativeReadyRows(text, source);
+	if (limit > 0 && parsed.legacyArray && parsed.rows.length >= limit)
+		throw Error(`partial native ready response: legacy array hit ${limit} rows; bounded continuation required before concluding readiness`);
+	return parsed.rows;
+};
+export async function readyWithContinuation(
+	read: (args: string[], parse: (text: string) => Row[]) => Promise<Observation>,
+	args: string[],
+	limit: number,
+): Promise<Observation> {
+	const first = await read([...args, "--limit", String(limit)], readyList(limit));
+	if (first.status === "KNOWN" || !(first.reason ?? "").includes(`legacy array hit ${limit} rows`)) return first;
+	const full = await read([...args, "--limit", "0"], readyList(0));
+	return full.status === "KNOWN"
+		? { ...full, source: `${full.source} (bounded continuation after legacy capped page)` }
+		: full;
+}
 
 const actionSchema = { type: "object", required: ["station", "why", "commands", "completion", "required_facts", "live_box"], properties: {
 	station: { enum: [...STATIONS, "sweep"] },
@@ -56,7 +97,7 @@ export function incompleteProducers(read: StageRead, facts: Observations, settle
 		problems.push({ fact, source, reason });
 	};
 	for (const [name, observation] of Object.entries(read.observations)) {
-		if (observation?.status !== "UNKNOWN" || name === "seat") continue;
+		if (observation?.status !== "UNKNOWN" || name === "seat" || name === "kickoff") continue;
 		add(name as Fact, observation.source, String(observation.value ?? "unknown"));
 	}
 	const fatalAdapters: Partial<Record<AdapterName, Fact>> = { issues: "tracker", ready: "ready", cycles: "tracker", blocked: "tracker", git: "git" };

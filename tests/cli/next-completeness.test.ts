@@ -6,7 +6,7 @@ import { NEXT_RESULT_DATA_SCHEMA, type Adapters, type Observation } from "../../
 import { validateJsonSchema } from "../../src/mcp-apply.ts";
 import type { RunResult } from "../../src/kitlib/run.ts";
 
-const { command, next } = await import(process.env.NEXT_COMPLETENESS_MODULE ?? "../../src/next.ts");
+const { command, next, readyWithContinuation } = await import(process.env.NEXT_COMPLETENESS_MODULE ?? "../../src/next.ts");
 
 const known = (value: unknown): Observation => ({ status: "KNOWN", source: "fixture snapshot", value });
 const unknown = (source: string, reason: string): Observation => ({ status: "UNKNOWN", value: null, source, reason });
@@ -82,6 +82,40 @@ test("next stops with explicit UNKNOWN reason on no-plan 50-row ready fallback",
 			adapters(unknown("br ready --limit 50", reason)), f.runtime);
 		expectStopped(result, /partial native ready response: legacy array hit 50 rows/);
 	} finally { f.tmp.cleanup(); }
+});
+
+const legacyReadyRow = (i: number) => ({ id: `legacy-ready-${i}`, status: "open", priority: 2, labels: [] });
+async function fakeReadyRead(rowsForLimit: (limit: string) => unknown, calls: string[]) {
+	return async (args: string[], parse: (text: string) => unknown): Promise<Observation> => {
+		const limit = args[args.indexOf("--limit") + 1] ?? "";
+		calls.push(limit);
+		const text = JSON.stringify(rowsForLimit(limit));
+		try { return known(parse(text)); }
+		catch (error) { return unknown(args.join(" "), error instanceof Error ? error.message : String(error)); }
+	};
+}
+
+test("legacy 50-row ready page continues with the unbounded brief query and keeps all rows", async () => {
+	const page50 = Array.from({ length: 50 }, (_, i) => legacyReadyRow(i));
+	const page51 = [...page50, legacyReadyRow(50)];
+	const calls: string[] = [];
+	const read = await fakeReadyRead(limit => limit === "0" ? page51 : page50, calls);
+	const result = await readyWithContinuation(read, ["ready", "--brief"], 50);
+	expect(result.status).toBe("KNOWN");
+	if (result.status === "KNOWN") expect(result.value as unknown[]).toHaveLength(51);
+	expect(calls).toEqual(["50", "0"]);
+});
+
+test("legacy ready continuation fails closed on a truncated continuation or has_more envelope", async () => {
+	const page50 = Array.from({ length: 50 }, (_, i) => legacyReadyRow(i));
+	const calls: string[] = [];
+	const truncated = await readyWithContinuation(await fakeReadyRead(limit => limit === "0" ? null : page50, calls).then(read => (args, parse) =>
+		args[args.indexOf("--limit") + 1] === "0" ? Promise.resolve(unknown(args.join(" "), "output truncated")) : read(args, parse)), ["ready", "--brief"], 50);
+	expect(truncated.status).toBe("UNKNOWN");
+	const hasMore = await readyWithContinuation(await fakeReadyRead(limit => limit === "0"
+		? { issues: page50, has_more: true } : page50, []), ["ready", "--brief"], 50);
+	expect(hasMore.status).toBe("UNKNOWN");
+	if (hasMore.status === "UNKNOWN") expect(hasMore.reason).toContain("has_more is true");
 });
 
 test("complete empty producer keeps established exit 0 outcome with the sweep action", async () => {

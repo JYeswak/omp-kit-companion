@@ -2,7 +2,8 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, join } from "node:path";
 import { run } from "./kitlib/run.ts";
-import { incompleteProducers, type AdapterName, type Observation } from "./next-completeness.ts";
+import { incompleteProducers, nativeReadyRows, readyList, readyWithContinuation, type AdapterName, type Observation } from "./next-completeness.ts";
+export { readyWithContinuation } from "./next-completeness.ts";
 export { NEXT_DATA_SCHEMA, NEXT_UNAVAILABLE_DATA_SCHEMA, NEXT_RESULT_DATA_SCHEMA } from "./next-completeness.ts";
 export type { AdapterName, Observation } from "./next-completeness.ts";
 import { resolveRealBr } from "./kitlib/readonly-br.ts";
@@ -42,7 +43,7 @@ const BEAD = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const MAX_SCOPED_IDS = 50;
 const MAX_SHOW_IDS = 5;
 const MAX_SKIP_WARNINGS = 25;
-const MAX_INVENTORY_PAGES = 4;
+const MAX_INVENTORY_PAGES = 200;
 const MAX_FRESH_READY = 50;
 /** All subprocesses are bounded, noninteractive, captured and read-only. */
 export function command(tool: string, args: (c: Context) => string[], parse: (text: string) => unknown = JSON.parse,
@@ -86,26 +87,6 @@ export const pagedList = (text: string): { rows: Row[]; hasMore: boolean } => {
 	if (!v.issues.every(isRow)) throw Error("malformed native row in paged list: every row needs id and status");
 	return { rows: v.issues, hasMore: v.has_more };
 };
-/** Native ready/show responses are strict: a missing/non-boolean has_more, a
- *  partial envelope, or any malformed row is an UNKNOWN source, never an
- *  empty result, a dropped row, or a selected claim. Raw arrays are the
- *  legacy br shape with no terminal marker: they count as exhausted only
- *  below the caller's page cap; filling the cap stays a continuation that
- *  the caller must refuse as UNKNOWN. */
-function nativeReadyRows(text: string, source: string): { rows: Row[]; legacyArray: boolean } {
-	let v: unknown;
-	try { v = JSON.parse(text); } catch { throw new FactUnavailable("ready", source, "malformed native JSON"); }
-	let raw: unknown[];
-	let legacyArray = false;
-	if (Array.isArray(v)) { raw = v; legacyArray = true; }
-	else if (isRecord(v) && Array.isArray(v.issues)) {
-		if (typeof v.has_more !== "boolean") throw new FactUnavailable("ready", source, "incomplete native response: has_more must be boolean");
-		if (v.has_more) throw new FactUnavailable("ready", source, "partial native response: has_more is true");
-		raw = v.issues;
-	} else throw new FactUnavailable("ready", source, "unsupported native response shape");
-	if (!raw.every(isRow)) throw new FactUnavailable("ready", source, "malformed native row: every row needs id and status");
-	return { rows: raw, legacyArray };
-}
 async function planScopeLabels(repo: string): Promise<string[]> {
 	try {
 		const config = Bun.TOML.parse(new TextDecoder().decode(
@@ -118,15 +99,6 @@ async function planScopeLabels(repo: string): Promise<string[]> {
 	} catch { /* no readable plan: bounded ready inventory below */ }
 	return [];
 }
-/** Legacy `br ready` bare arrays have no terminal marker: strictly below the
- *  cap they are qualified exhaustive; a full capped legacy page is a
- *  continuation and raises a partial/UNKNOWN parse error. */
-const readyList = (limit: number, source = "br ready") => (text: string): Row[] => {
-	const parsed = nativeReadyRows(text, source);
-	if (parsed.legacyArray && parsed.rows.length >= limit)
-		throw Error(`partial native ready response: legacy array hit ${limit} rows; bounded continuation required before concluding readiness`);
-	return parsed.rows;
-};
 
 /** Worktree/index changes plus unpushed commits; all four git reads share command()'s bounds. */
 export function changeSetAdapter(): Adapter {
@@ -154,6 +126,8 @@ export function realNextAdapters(): Adapters {
 		if (!statSync(db, { throwIfNoEntry: false })?.isFile()) return Promise.resolve(unknown(db, "repository tracker missing or unreadable"));
 		return command(nativeBr(), () => [...args, "--db", db, ...brFlags], parse)(c);
 	};
+	const readyRead = (args: string[], limit: number): Adapter => c =>
+		readyWithContinuation((readArgs, parse) => br(readArgs, parse)(c), args, limit);
 	// Bounded scoped inventory: `br list` filtered server-side by the plan's
 	// mission/scope labels (probed: `--label-any` ORs, `--all` includes
 	// closed, `--limit` bounds rows and `has_more` marks truncation), so a
@@ -166,30 +140,27 @@ export function realNextAdapters(): Adapters {
 	// dump.
 	const scopedIssues: Adapter = async c => {
 		const labels = await planScopeLabels(c.repo);
-		if (labels.length) {
-			// Paged, producer-filtered inventory: `--all --label-any` scopes
-			// server-side, and pagination walks `--offset` pages so a
-			// truncated page is never mistaken for complete. Bounded by
-			// MAX_INVENTORY_PAGES; a page budget that is still exhausted
-			// returns UNKNOWN rather than a partial inventory.
-			const args = ["list", "--all", ...labels.flatMap(label => ["--label-any", label]),
-				"--limit", String(MAX_SCOPED_IDS), "--sort", "priority"];
-			const db = join(c.repo, ".beads", "beads.db");
-			if (!statSync(db, { throwIfNoEntry: false })?.isFile())
-				return unknown(db, "repository tracker missing or unreadable");
-			try {
-				const rows: Record<string, unknown>[] = [];
-				for (let page = 0; page < MAX_INVENTORY_PAGES; page++) {
-					const text = await readCommand({ run, now: Date.now }, c.repo,
-						[nativeBr(), ...args, "--offset", String(page * MAX_SCOPED_IDS), "--db", db, ...brFlags]);
-					const parsed = pagedList(text);
-					rows.push(...parsed.rows);
-					if (!parsed.hasMore) return { status: "KNOWN", value: rows, source: `${args.join(" ")} --db ${db} (paged, ${page + 1} page(s), exhausted)` };
-				}
-				return unknown(`${args.join(" ")} --db ${db}`, `incomplete inventory: ${MAX_INVENTORY_PAGES} pages (${rows.length} rows) still has_more; bounded continuation required before stage detection`);
-			} catch (error) { return unknown(`${args.join(" ")} --db ${db}`, String(error)); }
-		}
-		return br(["ready", "--limit", String(MAX_SCOPED_IDS)], readyList(MAX_SCOPED_IDS))(c);
+		// Paged inventory, scoped by the plan labels when present. Pagination
+		// walks `--offset` pages so a truncated page is never mistaken for
+		// complete; a page budget that is still exhausted returns UNKNOWN
+		// rather than a partial inventory. No-label plans still page all rows
+		// so closed/in_progress stage evidence is not lost to ready-only rows.
+		const args = ["list", "--all", ...labels.flatMap(label => ["--label-any", label]),
+			"--limit", String(MAX_SCOPED_IDS), "--sort", "priority"];
+		const db = join(c.repo, ".beads", "beads.db");
+		if (!statSync(db, { throwIfNoEntry: false })?.isFile())
+			return unknown(db, "repository tracker missing or unreadable");
+		try {
+			const rows: Record<string, unknown>[] = [];
+			for (let page = 0; page < MAX_INVENTORY_PAGES; page++) {
+				const text = await readCommand({ run, now: Date.now }, c.repo,
+					[nativeBr(), ...args, "--offset", String(page * MAX_SCOPED_IDS), "--db", db, ...brFlags]);
+				const parsed = pagedList(text);
+				rows.push(...parsed.rows);
+				if (!parsed.hasMore) return { status: "KNOWN", value: rows, source: `${args.join(" ")} --db ${db} (paged, ${page + 1} page(s), exhausted)` };
+			}
+			return unknown(`${args.join(" ")} --db ${db}`, `incomplete inventory: ${MAX_INVENTORY_PAGES} pages (${rows.length} rows) still has_more; bounded continuation required before stage detection`);
+		} catch (error) { return unknown(`${args.join(" ")} --db ${db}`, String(error)); }
 	};
 	const unsafeScript = (name: string): Adapter => async () => {
 		const path = join(homedir(), "Developer", "omp-kit", "scripts", name);
@@ -220,8 +191,7 @@ export function realNextAdapters(): Adapters {
 		issues: scopedIssues,
 		ready: async c => {
 			const labels = await planScopeLabels(c.repo);
-			return br(["ready", "--brief", ...labels.flatMap(label => ["--label-any", label]),
-				"--limit", String(MAX_SCOPED_IDS)], readyList(MAX_SCOPED_IDS))(c);
+			return readyRead(["ready", "--brief", ...labels.flatMap(label => ["--label-any", label])], MAX_SCOPED_IDS)(c);
 		},
 		cycles: br(["dep", "cycles", "--blocking-only"]),
 		blocked: async c => {
@@ -467,14 +437,17 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 	const producerArgs = [brPath, "ready", "--unassigned",
 		...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
 		"--exclude-label", "rework", "--limit", String(MAX_SCOPED_IDS), "--sort", "hybrid", "--db", db, ...brFlags];
-	const source = shell(producerArgs);
+	let source = shell(producerArgs);
 	let inventory: Row[];
-	let pageFull = false;
 	try {
 		const text = await readCommand(io, repo, producerArgs);
-		const parsed = nativeReadyRows(text, source);
+		let parsed = nativeReadyRows(text, source);
+		if (parsed.legacyArray && parsed.rows.length >= MAX_SCOPED_IDS) {
+			const fullArgs = producerArgs.map((arg, i, all) => all[i - 1] === "--limit" ? "0" : arg);
+			source = shell(fullArgs);
+			parsed = nativeReadyRows(await readCommand(io, repo, fullArgs), source);
+		}
 		inventory = parsed.rows;
-		pageFull = parsed.legacyArray && inventory.length >= MAX_SCOPED_IDS;
 	} catch (error) {
 		if (error instanceof FactUnavailable) throw error;
 		throw new FactUnavailable("ready", source, `ready producer unavailable: ${String(error)}`);
@@ -501,7 +474,6 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 		if (error instanceof FactUnavailable) throw error;
 		throw new FactUnavailable("ready", sampleSource, `ready audit unavailable: ${String(error)}`);
 	}
-	if (pageFull) throw new FactUnavailable("ready", source, `inventory incomplete: producer page full at ${MAX_SCOPED_IDS} rows; bounded continuation required before concluding no eligible work`);
 	if (!inventory.length) return { row: null, skipped, witness: null, source, empty: skipped.length === 0, rejected: 0 };
 	if (!claimable.length) return { row: null, skipped, witness: null, source, empty: false, rejected: 0 };
 	let ranked = [...claimable].sort((a, b) => Number(a.priority ?? 4) - Number(b.priority ?? 4) || a.id.localeCompare(b.id, "en"));
@@ -532,11 +504,12 @@ async function fallbackClaim(read: StageRead, io: NextRuntime, seat: string,
 			const freshArgs = [brPath, "ready", "--unassigned",
 				...GATE_LABELS.flatMap(label => ["--exclude-label", label]),
 				"--exclude-label", "rework", "--limit", String(MAX_FRESH_READY), "--sort", "hybrid", "--db", db, ...brFlags];
-			const fresh = await readCommand(io, repo, freshArgs);
-			const freshParsed = nativeReadyRows(fresh, shell(freshArgs));
+			let freshParsed = nativeReadyRows(await readCommand(io, repo, freshArgs), shell(freshArgs));
+			if (!freshParsed.rows.some(item => item.id === row.id) && freshParsed.legacyArray && freshParsed.rows.length >= MAX_FRESH_READY) {
+				const fullFreshArgs = freshArgs.map((arg, i, all) => all[i - 1] === "--limit" ? "0" : arg);
+				freshParsed = nativeReadyRows(await readCommand(io, repo, fullFreshArgs), shell(fullFreshArgs));
+			}
 			const freshHasWinner = freshParsed.rows.some(item => item.id === row.id);
-			if (!freshHasWinner && freshParsed.legacyArray && freshParsed.rows.length >= MAX_FRESH_READY)
-				throw new FactUnavailable("ready", shell(freshArgs), `partial fresh ready response: legacy array hit ${MAX_FRESH_READY} rows without the selected winner`);
 			if (!freshHasWinner) { rejected++; continue; }
 			return { row: current, skipped, witness: shell([brPath, "update", row.id, "--claim",
 				"--actor", seat, "--if-unchanged", updatedAt, "--db", db, ...brFlags]), source, empty: false, rejected };
@@ -589,7 +562,7 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 	if (!reviewAction && (beadStage || required.includes("seat") || (scopeEmpty && options.role === "worker"))) {
 		try {
 			required = [...new Set<Fact>([...required, "seat"])];
-			if (!context.agent || ((beadStage || scopeEmpty) && !explicitAgent)) throw new FactUnavailable("seat", "--agent", "a scoped build action requires an explicit --agent seat");
+			if (!context.agent || (beadStage && !explicitAgent)) throw new FactUnavailable("seat", "--agent", "a scoped build action requires an explicit --agent seat");
 			note(read, at, "seat", "--agent", context.agent);
 			if (!beadStage && scopeEmpty) {
 				const notice = scopeFallbackNotice(input.plan?.missions ?? []);
@@ -651,7 +624,7 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 			if (normalized === null) settlementDecision = { kind: "unknown", reason: "malformed Board settlement evidence" };
 			else if (normalized.configured) {
 				settlementCursor = normalized.cursor;
-				const complete = normalized.complete && input.missing === null && read.observations.tracker?.status !== "UNKNOWN";
+				const complete = normalized.complete && read.observations.tracker?.status !== "UNKNOWN";
 				const trackerTasks = settlement.trackerSettlementTasks(input.rows, settlementScope, normalized.cursor);
 				const taskKey = (task: { id: string; origin?: string }): string => `${task.origin ?? "board"}:${task.id}`;
 				const seen = new Set(normalized.tasks.map(taskKey));
@@ -683,7 +656,7 @@ export async function next(options: NextOptions, adapters: Adapters = realNextAd
 			candidate = null;
 			settlementWarnings.push("settlement ownerStop: explicit owner-authorized stop");
 		} else if (decision.kind === "exhausted") {
-			candidate = null;
+			if (candidate?.station !== "plan-review") candidate = null;
 			settlementWarnings.push(`settlement exhausted: complete empty scope at ${settlementCursor?.board}:${settlementCursor?.token}`);
 		} else if (decision.kind === "claim") {
 			const leaseBase = settlementState ?? { scope: settlementScope,
