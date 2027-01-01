@@ -494,7 +494,7 @@ const landData: DataSchema = { type: "object", required: ["overall", "check"], p
 	} },
 	ovnfs: { enum: ["present", "absent", "unavailable"] }, checkoutScan: { enum: ["OK", "TIMED_OUT", "SKIPPED", "UNAVAILABLE"] },
 	checkoutsRemoved: { type: "array", items: { type: "string" } },
-	checkoutsKept: { type: "array", items: { type: "object", required: ["name", "unappliedPaths"], properties: { name: { type: "string" }, unappliedPaths: { type: "array", items: { type: "string" } } } } },
+	checkoutsKept: { type: "array", items: { type: "object", required: ["name", "unappliedPaths"], properties: { name: { type: "string" }, unappliedPaths: { type: "array", items: { type: "string" } } } } }, checkoutsUnverified: { type: "array", items: { type: "object", required: ["name", "unappliedPaths"], properties: { name: { type: "string" }, unappliedPaths: { type: "array", items: { type: "string" } } } } },
 	checkoutsMatching: { type: "array", items: { type: "string" } },
 	checkout_text: { type: "string" }, text: { type: "string" },
 	exact_parent: { type: "object", required: ["candidate", "base", "checkout", "checkout_removed"], properties: { candidate: { type: "string" }, base: { type: "string" }, checkout: { type: "string" }, checkout_removed: { type: "boolean" } } },
