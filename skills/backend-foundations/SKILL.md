@@ -105,3 +105,15 @@ from the Kit checkout; use Node on PATH for its fixture verifiers.
   that disagrees with a live run.
 - **Never fork.** A client needing a new pattern contributes it back to the
   shared service instead.
+- (2027-01-01, PeachLeopard via CrimsonHorizon backend-foundations survey)
+  Before filing a gap in a two-system path, take one look at real data: has
+  it happened (count, date, record id), what did it cost, how often could it
+  trigger? Subtract a bulk import before calling a duplicate real.
+- "Not looked yet" (a named blocked source) is not zero, and a zero counts
+  only when the field or log can show it. A missing optional field or missing
+  note proves nothing unless the read path shows that field when set and the
+  trigger (a card press, a retry) actually happened.
+- Every finding ends as did-not-happen (count checked), cannot tell (no
+  record exists), or happened; build only at the first real case or when the
+  trigger is used, except where money or a client inquiry is lost and nobody
+  is told.
