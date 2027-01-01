@@ -1,0 +1,1 @@
+- `omp-kit skills find` now counts each aliased physical `--root` once, keeps first-root paths, invalidates its warm cache when an alias is retargeted or a missing explicit root appears, rebuilds caches that do not record a stamp for every explicit root, and shares its physical root stamp with planning-skills so planning score does not report fresh caches as stale.

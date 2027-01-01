@@ -395,6 +395,94 @@ test("aliased physical skill roots index and rank as the single-root control", a
 	expect(await cli([real, alias], join(base, "alias-cli-pair.json"))).toEqual(expected);
 });
 
+test("explicit root alias does not add a second ranked copy and retarget invalidates the cache", async () => {
+	const real = join(base, "retarget-real");
+	const other = join(base, "retarget-other");
+	const alias = join(base, "retarget-link");
+	const names = ["alpha", "bravo", "charlie", "delta", "echo"];
+	for (const root of [real, other]) for (const name of names) plantSkill(root, name, "Reconcile orchard inventory ledger.");
+	const stamp = new Date(1_000_000);
+	utimesSync(real, stamp, stamp);
+	utimesSync(other, stamp, stamp);
+	symlinkSync(real, alias, "dir");
+	const single = await loadIndex({ roots: [real], cachePath: join(base, "retarget-single.json") });
+	const cachePath = join(base, "retarget-pair.json");
+	const paired = await loadIndex({ roots: [real, alias], cachePath });
+	expect(single.status.skills).toBe(5);
+	expect(paired.status.skills).toBe(5);
+	expect(paired.index.entries.map(entry => entry.file)).toEqual(single.index.entries.map(entry => entry.file));
+	const warm = async () => {
+		resetSkillFindMemory();
+		return loadIndex({ roots: [real, alias], cachePath });
+	};
+	expect((await warm()).status).toMatchObject({ source: "cache", reason: "fresh", skills: 5 });
+	// Same names and root mtime in a second physical root: only the physical identity of the target changes.
+	unlinkSync(alias);
+	symlinkSync(other, alias, "dir");
+	const retargeted = await warm();
+	expect(retargeted.status).toMatchObject({ source: "rebuilt", reason: "changed", skills: 10 });
+	const files = retargeted.index.entries.map(entry => entry.file);
+	expect(files.filter(file => file.startsWith(real))).toEqual(names.map(name => join(real, name, "SKILL.md")));
+	expect(files.filter(file => file.startsWith(alias))).toEqual(names.map(name => join(alias, name, "SKILL.md")));
+	// Retarget back: the alias coalesces again and the first-root paths return.
+	unlinkSync(alias);
+	symlinkSync(real, alias, "dir");
+	const restored = await warm();
+	expect(restored.status).toMatchObject({ source: "rebuilt", reason: "changed", skills: 5 });
+	expect(restored.index.entries.map(entry => entry.file)).toEqual(single.index.entries.map(entry => entry.file));
+});
+
+test("explicit missing root keeps the healthy cache warm and invalidates when it appears", async () => {
+	const east = join(base, "missing-east");
+	const absent = join(base, "missing-absent");
+	const cachePath = join(base, "missing-root.json");
+	plantSkill(east, "orchard-east", "Reconcile orchard inventory.");
+	const roots = [east, absent];
+	const first = await loadIndex({ roots, cachePath });
+	expect(first.status).toMatchObject({ source: "rebuilt", reason: "no-cache", skills: 1 });
+	resetSkillFindMemory();
+	const warm = await loadIndex({ roots, cachePath });
+	expect(warm.status).toMatchObject({ source: "cache", reason: "fresh", skills: 1, stale: false });
+	plantSkill(absent, "orchard-west", "Reconcile orchard inventory.");
+	const appeared = await loadIndex({ roots, cachePath });
+	expect(appeared.status).toMatchObject({ source: "rebuilt", reason: "changed", skills: 2 });
+	expect(appeared.index.search("orchard inventory", 5).hits.map(hit => hit.name).sort()).toEqual(["orchard-east", "orchard-west"]);
+});
+
+test("old-shape warm cache missing an explicit root stamp rebuilds instead of serving stale", async () => {
+	const east = join(base, "oldshape-east");
+	const west = join(base, "oldshape-west");
+	const alias = join(base, "oldshape-alias");
+	for (const [root, name] of [[east, "orchard-east"], [west, "orchard-west"]] as const) {
+		const dir = join(root, "orchard");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "SKILL.md"), `---\nname: ${name}\ndescription: Reconcile orchard inventory.\n---\n`);
+	}
+	const stamp = new Date(1_000_000);
+	utimesSync(east, stamp, stamp);
+	utimesSync(west, stamp, stamp);
+	symlinkSync(east, alias, "dir");
+	const cachePath = join(base, "oldshape.json");
+	const roots = [east, alias];
+	const cold = await loadIndex({ roots, cachePath });
+	expect(cold.status).toMatchObject({ source: "rebuilt", reason: "no-cache", skills: 1 });
+	// A cache from before explicit spellings were stamped records only the root inferred from the entries.
+	const oldShape = JSON.parse(readFileSync(cachePath, "utf8"));
+	expect(Object.hasOwn(oldShape.roots, east)).toBe(true);
+	expect(Object.hasOwn(oldShape.roots, alias)).toBe(true);
+	delete oldShape.roots[alias];
+	writeFileSync(cachePath, JSON.stringify(oldShape));
+	resetSkillFindMemory();
+	unlinkSync(alias);
+	symlinkSync(west, alias, "dir");
+	const rebuilt = await loadIndex({ roots, cachePath });
+	expect(rebuilt.status).toMatchObject({ source: "rebuilt", reason: "no-cache", skills: 2 });
+	expect(rebuilt.index.entries.map(entry => entry.name).sort()).toEqual(["orchard-east", "orchard-west"]);
+	resetSkillFindMemory();
+	const warm = await loadIndex({ roots, cachePath });
+	expect(warm.status).toMatchObject({ source: "cache", reason: "fresh", skills: 2 });
+});
+
 test("six-arm CLI control isolates disjoint and empty explicit roots", async () => {
 	const east = join(base, "east");
 	const west = join(base, "west");

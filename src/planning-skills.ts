@@ -20,7 +20,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { YAML } from "bun";
-import { defaultCachePath, INDEX_SCHEMA, launchProfile } from "./skill-find.ts";
+import { defaultCachePath, INDEX_SCHEMA, launchProfile, rootStamp } from "./skill-find.ts";
 import {
 	coverageKey,
 	isGenericPlaceholderReason,
@@ -256,19 +256,6 @@ export function corpusFingerprint(corpus: readonly SkillCorpusRow[]): string {
 	return h.digest("hex");
 }
 
-function skillRootStamp(root: string): string | null {
-	try {
-		const { mtimeMs } = statSync(root);
-		const names: string[] = [];
-		for (const entry of readdirSync(root, { withFileTypes: true })) {
-			if (entry.isDirectory() || entry.isSymbolicLink()) names.push(entry.name);
-		}
-		return createHash("sha256").update(JSON.stringify([mtimeMs, names.sort()])).digest("hex");
-	} catch {
-		return null;
-	}
-}
-
 export type IndexedSkillEntry = { name: string; description: string; file?: string; source?: string };
 
 /** One builder for both the CLI index entries and score/convert cache entries: same names, normalized descriptions, order. */
@@ -318,7 +305,7 @@ export function loadAvailableSkillCorpus(options: { planPath?: string; repoPath?
 		if (!isObject(parsed.roots)) return { corpus: null, error: `skill cache has unexpected shape at ${cachePath} (missing roots)` };
 		for (const root of cacheRoots) {
 			const storedStamp = parsed.roots[root];
-			if (typeof storedStamp !== "string" || storedStamp !== skillRootStamp(root)) {
+			if (typeof storedStamp !== "string" || storedStamp !== rootStamp(root)) {
 				return { corpus: null, error: `skill cache is stale at ${cachePath}: root ${root} changed since discovery` };
 			}
 		}
