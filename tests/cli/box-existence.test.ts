@@ -19,6 +19,15 @@ function candidateFixture(): { repo: string; commit: string } {
 	mkdirSync(join(repo, "tests", "cli"), { recursive: true });
 	mkdirSync(join(repo, "src"), { recursive: true });
 	mkdirSync(join(repo, "scripts"), { recursive: true });
+	mkdirSync(join(repo, "packages", "lead", "test"), { recursive: true });
+	writeFileSync(
+		join(repo, "packages", "lead", "package.json"),
+		JSON.stringify({ name: "lead", private: true, devDependencies: { vitest: "^3.0.0", typescript: "^5.9.0" } }, null, 2) + "\n",
+	);
+	writeFileSync(
+		join(repo, "packages", "lead", "test", "lead-actions.test.ts"),
+		'import { test } from "bun:test";\ntest("lead actions route shadowing", () => {});\n',
+	);
 	writeFileSync(
 		join(repo, "tests", "cli", "existing.test.ts"),
 		[
@@ -119,6 +128,41 @@ test("count check: two pass when the filter matches one test is refused naming t
 	expect(refusal?.message).toContain("states 2 pass");
 	expect(refusal?.message).toContain("matches 1");
 	expect(refusal?.message).toContain("count check target");
+});
+
+test("BOXPATH1 control: invalid cd bases and undeclared node_modules tools are refused while a healthy box is admitted", () => {
+	const f = candidateFixture();
+	const healthy = `- [ ] [a] [build] control: healthy box names an existing test: \`bun test ./tests/cli/existing.test.ts -t 'healthy box naming existing file'\` -> rc 0\n`;
+	expect(candidateBoxExistenceRefusal(f.repo, BEAD, healthy, f.commit)).toBeNull();
+	const outside = `- [ ] [b] [build] control: \`cd ../outside && bun test ./tests/cli/existing.test.ts\` -> rc 0\n`;
+	const outsideRefusal = candidateBoxExistenceRefusal(f.repo, BEAD, outside, f.commit);
+	expect(outsideRefusal?.code).toBe("BOX_EXISTENCE_REFUSED");
+	expect(outsideRefusal?.message).toContain("cd ../outside");
+	const variable = `- [ ] [c] [build] control: \`cd $PKG && bun test ./tests/cli/existing.test.ts\` -> rc 0\n`;
+	const variableRefusal = candidateBoxExistenceRefusal(f.repo, BEAD, variable, f.commit);
+	expect(variableRefusal?.message).toContain("cd $PKG");
+	const missing = `- [ ] [d] [build] control: \`cd packages/lead && bun test ./test/ghost.test.ts\` -> rc 0\n`;
+	const missingRefusal = candidateBoxExistenceRefusal(f.repo, BEAD, missing, f.commit);
+	expect(missingRefusal?.message).toContain("packages/lead/test/ghost.test.ts");
+	expect(missingRefusal?.message).toContain("packages/lead/test/lead-actions.test.ts");
+	const undeclared = `- [ ] [e] [build] control: \`cd packages/lead && node_modules/.bin/eslint run ./test/lead-actions.test.ts\` -> rc 0\n`;
+	const undeclaredRefusal = candidateBoxExistenceRefusal(f.repo, BEAD, undeclared, f.commit);
+	expect(undeclaredRefusal?.message).toContain("node_modules/.bin/eslint");
+	expect(undeclaredRefusal?.message).toContain("packages/lead/package.json");
+	expect(undeclaredRefusal?.message).toContain("declares no dependency");
+});
+
+test("BOXPATH1 planted: cd base, --root/-C base, and declared node_modules tools are admitted", () => {
+	const f = candidateFixture();
+	const boxes = [
+		`- [ ] [a] [build] control: \`cd packages/lead && node --test test/lead-actions.test.ts\` -> rc 0\n`,
+		`- [ ] [b] [build] control: \`cd packages/lead && bun test test/lead-actions.test.ts -t 'lead actions route shadowing'\` -> rc 0\n`,
+		`- [ ] [c] [build] control: \`bun test --root packages/lead test/lead-actions.test.ts\` -> rc 0\n`,
+		`- [ ] [d] [build] control: \`pnpm -C packages/lead exec vitest run test/lead-actions.test.ts\` -> rc 0\n`,
+		`- [ ] [e] [build] control: \`cd packages/lead && node_modules/.bin/vitest run test/lead-actions.test.ts\` -> rc 0\n`,
+		`- [ ] [f] [build] control: \`cd packages/lead && node_modules/.bin/tsc --version\` -> rc 0\n`,
+	];
+	for (const acceptance of boxes) expect(candidateBoxExistenceRefusal(f.repo, BEAD, acceptance, f.commit), acceptance).toBeNull();
 });
 
 test("plant-parent env var unread is refused while a read variable is admitted", () => {
