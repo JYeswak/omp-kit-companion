@@ -1,0 +1,38 @@
+# fleet-hazard-rules manifest — HAZARDRULE1 (ompkit-tb3scr)
+# The active zeststream.fleet_hazards DCG pack is loaded from outside this repository.
+# This file pins every active hazard id, its kind, owning source, owner and digest so the
+# external rules stay visible in the companion manifest. The checker validates this committed
+# manifest on its own in an exact Git export and compares the live source only when present.
+# pack: zeststream.fleet_hazards
+# version: 1.6.0
+# source: ~/.config/dcg/packs/zeststream-fleet-hazards.yaml
+# owner: PeachLeopard
+# source_sha256: 513ed0118ec5c8cfb91b3e7552772007e3c2edd24a737aa8347a79945650a275
+# skill_copy: ~/.claude/skills/omp-kit-orchestration/guards/dcg/zeststream-fleet-hazards.yaml
+# skill_copy_version: 1.10.0
+# skill_copy_sha256: e469ca817f4184dd8f06f4d11b9de76653e1f8795c5c8e0595ae298297b5efb3
+# drift: skill copy 1.10.0 has 24 destructive rules and no safe_patterns; the loaded live pack
+# drift: 1.6.0 has 15 destructive rules plus safe keychain-presence-only. Skill-only ids not
+# drift: loaded live: dcg-self-approval, dcg-bypass-env, dcg-bypass-inline-env, gh-pr-merge-admin,
+# drift: caut-usage-claude-cli-recursion, sbh-ballast-release,
+# drift: cfs-deploy-carrier-worker-version-mutation, cfs-deploy-carrier-worker-deploy,
+# drift: cfs-deploy-carrier-worker-api-mutation.
+# destructive_count: 15
+# safe_count: 1
+id	kind	source	owner	status
+zeststream.fleet_hazards:keychain-presence-only	safe	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:sqlite-open-beads-tracker	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:python-sqlite-connect-beads-tracker	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:keychain-secret-value-piped	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:cf-secret-list-emits-values	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:gh-auth-show-token	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:env-dump-printenv	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:env-dump-env	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:env-dump-shell-vars	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:git-config-value-dump	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:git-config-secret-single-key	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:gitconfig-file-read	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:secret-printenv-named	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:bv-bare-tui	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:double-quoted-substitution-in-tracker-or-commit-text	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
+zeststream.fleet_hazards:agent-mail-bulk-mark-read	destructive	~/.config/dcg/packs/zeststream-fleet-hazards.yaml	PeachLeopard	active
