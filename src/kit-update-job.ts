@@ -16,6 +16,7 @@ import { ensureStateRootDir } from "./state-root.ts";
 import { observeServiceLauncher, type LauncherUptake } from "./service-launcher.ts";
 import { autoUpdateAdmission, type AutoUpdateAdmission, type AutoUpdateFacts } from "./kit-auto-update-gate.ts";
 import { KIT_UPDATE_REPO_PATTERN } from "./service-contract.ts";
+import { releaseLinksProtected, retentionVersion, type PrefixReleaseLink } from "./kit-retention-links.ts";
 export { KIT_UPDATE_REPO_PATTERN };
 import { observeKitCanary, writeCanaryPass, type KitCanaryInput, type KitCanaryObservation } from "./kit-release-canary.ts";
 
@@ -88,7 +89,8 @@ export type KitUpdateJobResult = {
 	hooks?: { status: "APPLIED" | "PENDING_COMMIT" | "FAILED" | "NOT_RUN"; repos: number; refreshed: number; fresh: number; pending_commit: number; failed: number;
 		/** Actual producer evidence; absent when no report was obtained. */
 		results?: HookRefreshReport["results"] };
-	retention?: { status: "APPLIED" | "FAILED"; kept: string[]; removed: string[]; pollsRemoved: string[]; reason?: string };
+	retention?: { status: "APPLIED" | "FAILED"; kept: string[]; removed: string[]; pollsRemoved: string[]; reason?: string;
+		/** KITPREFIXSCRIPT1: releases spared because a live prefix symlink resolves inside them. */ protectedLinks?: PrefixReleaseLink[] };
 	/** The release version this tick attempted; a repeat for the same target suppresses on it. */
 	targetVersion?: string;
 	/** Which omp pool the postcheck judged (the seat's omp), and its exact version and launcher. */
@@ -320,12 +322,6 @@ function publishedAdmissionFacts(source: PublishedTuple, prefix: string, platfor
 		tupleVerified: target !== undefined && pollTupleVerified(source.indexPath, source.archivePath, source.version, target),
 		attestationBundleRegular, sameDirectory: dirname(source.indexPath) === dirname(source.archivePath) };
 }
-
-function retentionVersion(value: string): boolean {
-	return value.length <= 64 && !value.includes("\n") && SEMVER.test(value) &&
-		value.split(".").every(part => Number.isSafeInteger(Number(part)));
-}
-
 /** A poll directory's release version: the exact semver or the leading semver of a suffixed name (poll-0.2.50.stale-interrupted-…). Null when no leading version parses. */
 function pollDirVersion(entry: string): string | null {
 	if (!entry.startsWith("poll-")) return null;
@@ -368,8 +364,8 @@ function writableReleaseTree(path: string): void {
 	if (!stat.isDirectory() || realpathSync(path) !== path) throw new Error("KIT_RETENTION_UNSAFE_DIRECTORY");
 	makeDirsWritable(path);
 }
-
-/** STATERETAIN1 (ompkit-1ra0d.62): keep the active release, the last five before it, and any pinned or protected release; prune older release and poll dirs. Newer-than-active versions are never touched. The updater lock protects the active link and rollback selection for the whole destructive pass. */
+// KIT_RETENTION_MODULE: plant-parent seam (scripts/plant-parent.sh) — tests/cli/release-retain.test.ts loads this module via process.env.KIT_RETENTION_MODULE.
+/** STATERETAIN1 (ompkit-1ra0d.62): keep the active release, the last five before it, and any pinned or protected release; prune older release and poll dirs. Newer-than-active versions are never touched. The updater lock protects the active link and rollback selection for the whole destructive pass. KITPREFIXSCRIPT1: a release reached by a live prefix symlink (prefix/scripts, top-level or bin links) is also kept, and unreadable link inspection fails closed before anything is deleted. */
 export function retainReleases(prefix: string, stateRoot: string, active: string, protectedVersions: readonly (string | null)[]): NonNullable<KitUpdateJobResult["retention"]> {
 	const report: NonNullable<KitUpdateJobResult["retention"]> = { status: "APPLIED", kept: [], removed: [], pollsRemoved: [] };
 	let lock: UpdateLockToken | undefined;
@@ -381,9 +377,13 @@ export function retainReleases(prefix: string, stateRoot: string, active: string
 			!lstatSync(join(releases, active)).isDirectory()) throw new Error("KIT_RETENTION_ACTIVE_UNVERIFIED");
 		const versions = readdirSync(releases, { withFileTypes: true })
 			.filter(entry => entry.isDirectory() && retentionVersion(entry.name)).map(entry => entry.name);
+		const linkProtected = releaseLinksProtected(prefix, releases);
 		const previous = versions.filter(version => compareSemver(version, active) < 0).sort(compareSemver).slice(-5);
-		const keep = new Set([active, ...previous, ...readPinnedReleases(prefix)]);
+		const keep = new Set([active, ...previous, ...readPinnedReleases(prefix), ...linkProtected.map(item => item.version)]);
 		for (const version of protectedVersions) if (version !== null && retentionVersion(version)) keep.add(version);
+		if (linkProtected.length > 0) {
+			report.protectedLinks = linkProtected.sort((a, b) => a.link.localeCompare(b.link) || compareSemver(a.version, b.version));
+			report.reason = `KIT_RETENTION_LINK_PROTECTED: ${linkProtected.map(item => `${item.link} -> ${item.target}`).join(", ")}`; }
 		report.kept = versions.filter(version => keep.has(version) || compareSemver(version, active) > 0).sort(compareSemver);
 		for (const version of versions) {
 			if (keep.has(version) || compareSemver(version, active) >= 0) continue;

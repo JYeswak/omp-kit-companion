@@ -1,11 +1,13 @@
-import { createHash, createPublicKey, randomUUID, verify } from "node:crypto";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
-import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
 import { run } from "./kitlib/run.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
+import { replaceKitLink, switchScriptsLink, type KitScriptsLinkReport } from "./kit-scripts-link.ts";
+export type { KitScriptsLinkReport };
 import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport, type RegexBudgetStageDiagnostics } from "./full-test-runner.ts";
 import { bundledTestVerdict, releaseAcceptsTestVerdict } from "./test-verdict.ts";
 import { isRecord } from "./type-guards.ts";
@@ -45,13 +47,14 @@ export type KitUpdatePreview = KitUpdatePlan | KitUpdateRefusal;
 export type KitPostcheck = { status: "PASS" | "FAIL" | "DEFERRED" | "NOT_RUN"; matcher: "PASS" | "FAIL" | "NOT_RUN"; live: "PASS" | "FAIL" | "NOT_RUN"; report?: FullTestReport; reason?: string; cause?: FullTestCause };
 /** RELMLDSA2: how the release's detached signature was judged before activation; absent on a CURRENT plan. */
 export type KitReleaseSignature = "PQ_VERIFIED" | "UNSIGNED_PQ";
-export type KitUpdateResult = { status: "UPDATED" | "CURRENT" | "PARTIAL"; exitCode: 0 | 1; receiptId: string | null; activeVersion: string | null; postcheck: KitPostcheck; provenance: "INTEGRITY_ONLY" | "SIGSTORE_VERIFIED"; signature?: KitReleaseSignature; omp?: UpdateOmpSelection | null };
+/** KITPREFIXSCRIPT1: the stable prefix/scripts link follows the active release when it ships scripts/. */
+export type KitUpdateResult = { status: "UPDATED" | "CURRENT" | "PARTIAL"; exitCode: 0 | 1; receiptId: string | null; activeVersion: string | null; postcheck: KitPostcheck; provenance: "INTEGRITY_ONLY" | "SIGSTORE_VERIFIED"; signature?: KitReleaseSignature; omp?: UpdateOmpSelection | null; scriptsLink?: KitScriptsLinkReport };
 export type KitUndoInput = {
  prefix: string; stateRoot: string; receiptId: string;
  /** Only the current tick's failed, kit-only postcheck may authorize unattended compensation. Omit for manual undo. */
  automatic?: KitPostcheck;
 };
-export type KitUndoResult = { status: "RESTORED"; receiptId: string; activeVersion: string; rejectedVersion: string; updatePending: boolean };
+export type KitUndoResult = { status: "RESTORED"; receiptId: string; activeVersion: string; rejectedVersion: string; updatePending: boolean; scriptsLink?: KitScriptsLinkReport };
 export function updateFailureCause(error: unknown, roots: readonly string[] = []): FullTestCause {
  const isError = error instanceof Error;
  const record = error !== null && typeof error === "object" ? error as { code?: unknown } : null;
@@ -328,18 +331,15 @@ export function isUndoneCandidateReleaseDir(prefix: string, stateRoot: string, v
   } catch { return false; }
  });
 }
-function switchLink(prefix: string, version: string): void {
+/** Move both stable activation links to one release: bin/omp-kit always, prefix/scripts when the release has scripts/. */
+export function switchKitLinks(prefix: string, version: string): { binary: string; scripts: KitScriptsLinkReport } {
  const bin = join(prefix, "bin");
  directory(bin);
- const staged = join(bin, `.omp-kit-switch-${randomUUID()}`);
- symlinkSync(relativeTarget(version), staged);
- try { renameSync(staged, join(bin, "omp-kit")); syncDirectory(bin); }
- finally {
-  try { unlinkSync(staged); }
-  catch (error) {
-   if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") throw error;
-  }
- }
+ replaceKitLink(join(bin, "omp-kit"), relativeTarget(version), bin, "omp-kit-switch");
+ return { binary: relativeTarget(version), scripts: switchScriptsLink(prefix, version) };
+}
+function switchLink(prefix: string, version: string): KitScriptsLinkReport {
+ return switchKitLinks(prefix, version).scripts;
 }
 function matches(prefix: string, image: KitInstallation): boolean {
  try {
@@ -676,7 +676,7 @@ export async function applyKitUpdate(plan: KitUpdatePlan, options: { retryHeld?:
    syncDirectory(join(plan.prefix, "releases"));
    if (!verifiedRelease(targetRoot, staged.manifest, plan.release.asset.manifest_sha256)) throw new Error("KIT_STAGE_CHANGED");
    recordVerifiedRelease(plan.prefix, plan.release);
-   switchLink(plan.prefix, staged.version);
+   const scriptsLink = switchLink(plan.prefix, staged.version);
    if (!matches(plan.prefix, next)) throw new Error("KIT_POSTIMAGE_CHANGED");
    const report = await runKitPostcheck({ executablePath: next.binary, home: plan.home, stateRoot: plan.stateRoot, project: plan.project });
    const observedOmp = selectedOmpSnapshot(plan.home);
@@ -691,7 +691,7 @@ export async function applyKitUpdate(plan: KitUpdatePlan, options: { retryHeld?:
     verifiedRelease(targetRoot, staged.manifest, plan.release.asset.manifest_sha256) &&
     sameOmpSnapshot(selectedOmp, selectedOmpSnapshot(plan.home)) && postcheck.status === "PASS");
    const omp: UpdateOmpSelection | null = selectedOmp ? { launcher: selectedOmp.launcher, version: selectedOmp.version, resolvedFrom: selectedOmp.resolvedFrom } : null;
-   return { status: "UPDATED", exitCode: 0, receiptId, activeVersion: next.version, postcheck, provenance: "SIGSTORE_VERIFIED", signature, omp };
+   return { status: "UPDATED", exitCode: 0, receiptId, activeVersion: next.version, postcheck, provenance: "SIGSTORE_VERIFIED", signature, omp, scriptsLink };
   } catch (error) {
    if (!receiptId) {
     rmSync(staged.root, { recursive: true, force: true });
@@ -832,7 +832,7 @@ export function undoKitUpdate(input: KitUndoInput): KitUndoResult {
   if (!lstatSync(priorBinary).isFile() || realpathSync(priorBinary) !== priorBinary || shaFile(priorBinary) !== receipt.before.sha256)
    throw new Error("PRIOR_RELEASE_CHANGED");
   writeReceipt(input.stateRoot, { ...receipt, state: "UNDO_PENDING" });
-  switchLink(input.prefix, receipt.before.version);
+  const scriptsLink = switchLink(input.prefix, receipt.before.version);
   if (!matches(input.prefix, receipt.before)) throw new Error("KIT_UNDO_PARTIAL");
   writeReceipt(input.stateRoot, { ...receipt, state: "RESTORED" });
   // A failed kit-only update is finished as compensated, never as a successful post-check.
@@ -849,7 +849,7 @@ export function undoKitUpdate(input: KitUndoInput): KitUndoResult {
   }
   const updatePending = inspectPendingKitUpdate(input.stateRoot)?.id === receipt.id;
   return { status: "RESTORED", receiptId: receipt.id, activeVersion: receipt.before.version,
-   rejectedVersion: receipt.after.version, updatePending };
+   rejectedVersion: receipt.after.version, updatePending, scriptsLink };
  } catch (error) {
   const message = error instanceof Error ? error.message : "KIT_UNDO_REFUSED";
   throw new Error(/^[A-Z][A-Z_]+$/.test(message) ? message : "KIT_UNDO_REFUSED");

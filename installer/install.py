@@ -11,10 +11,8 @@ and staged identity probe 1 MiB. Truncated output never authorizes installation.
 """
 from __future__ import annotations
 
-import base64
-import hashlib, http.client
-import json
-import os
+import base64, hashlib, http.client
+import json, os
 from pathlib import Path
 import re
 import shutil
@@ -1137,18 +1135,12 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
         if len(bundle_data) > 16 * 1024 * 1024:
             refuse("KIT_ATTESTATION_BUNDLE_INVALID")
         Path(str(snapshot) + ".sigstore.json").write_bytes(bundle_data)
-        members, manifest = archive_members(snapshot, asset)
-        verify_manifest(members, manifest, version)
+        members, manifest = archive_members(snapshot, asset); verify_manifest(members, manifest, version)
         source_digest = verify_attestation(snapshot, version, release_sibling=release_sibling)
     if not os.path.isabs(prefix) or os.path.normpath(prefix) != prefix:
         refuse("installation prefix must be canonical and absolute")
-    prefix = Path(prefix)
-    releases = prefix / "releases"
-    bin_dir = prefix / "bin"
-    target = releases / version
-    launcher = bin_dir / "omp-kit"
-    for path in (prefix, releases, bin_dir, target):
-        safe_directory(path)
+    prefix = Path(prefix); releases = prefix / "releases"; bin_dir = prefix / "bin"; target = releases / version; launcher = bin_dir / "omp-kit"
+    for path in (prefix, releases, bin_dir, target): safe_directory(path)
     active = "../releases/" + version + "/bin/omp-kit"
     if launcher.is_symlink() and os.readlink(launcher) != active:
         prior = os.readlink(launcher)
@@ -1177,11 +1169,9 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
         ancestor = ancestor.parent
     if shutil.disk_usage(ancestor).free < sum(len(data) for kind, data in members.values() if kind == "file") + 20 * 1024 * 1024:
         refuse("insufficient free space for staged release")
-    prefix.mkdir(mode=0o700, parents=True, exist_ok=True)
-    safe_directory(prefix)
+    prefix.mkdir(mode=0o700, parents=True, exist_ok=True); safe_directory(prefix)
     for path in (releases, bin_dir):
-        path.mkdir(mode=0o700, exist_ok=True)
-        safe_directory(path)
+        path.mkdir(mode=0o700, exist_ok=True); safe_directory(path)
     if not existing:
         staging = _extract_members(members, releases)
         try:
@@ -1191,12 +1181,8 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
                        "TMP": work, "TEMP": work}
                 for key, directory in (("XDG_CONFIG_HOME", "config"), ("XDG_CACHE_HOME", "cache"),
                                        ("XDG_STATE_HOME", "state"), ("XDG_DATA_HOME", "data")):
-                    location = private / directory
-                    location.mkdir(mode=0o700)
-                    env[key] = str(location)
-                info = _run([str(staging / "bin/omp-kit"), "--info", "--json"],
-                            cwd=work, env=env, deadline_s=30,
-                            max_output_bytes=1024 * 1024, check=True)
+                    location = private / directory; location.mkdir(mode=0o700); env[key] = str(location)
+                info = _run([str(staging / "bin/omp-kit"), "--info", "--json"], cwd=work, env=env, deadline_s=30, max_output_bytes=1024 * 1024, check=True)
             observed = parse_json(info.stdout)["data"]
             if observed["version"] != version or observed["release"]["source_tag"] != "v" + version:
                 refuse("staged binary identity mismatch")
@@ -1216,10 +1202,24 @@ def install(index_path, version, platform, archive, prefix, dry_run, *, release_
         finally:
             if candidate.is_symlink():
                 candidate.unlink()
+    # KITPREFIXSCRIPT1: keep the stable prefix/scripts link on the active release when it ships scripts/.
+    scripts_link, scripts_relative, scripts_report = prefix / "scripts", "releases/" + version + "/scripts", "absent"
+    if (target / "scripts").is_dir() and not (target / "scripts").is_symlink():
+        scripts_current = os.readlink(scripts_link) if scripts_link.is_symlink() else None
+        if scripts_link.is_symlink() or not scripts_link.exists():
+            scripts_report = "unchanged" if scripts_current == scripts_relative else ("updated" if scripts_current is not None else "created")
+            if scripts_current != scripts_relative:
+                candidate = prefix / (".omp-kit-scripts-next-" + str(os.getpid()))
+                if candidate.is_symlink(): candidate.unlink()
+                os.symlink(scripts_relative, candidate)
+                try: os.replace(candidate, scripts_link)
+                finally:
+                    if candidate.is_symlink(): candidate.unlink()
+        else: scripts_report = "skipped-non-symlink"
     if release_sibling:
         print("verified release: archive_sha256=" + asset["sha256"] + " bundle_sha256=" + sha(bundle_data)
               + " source_sha=" + source_digest)
-    print("installed: version=" + version + " launcher=" + str(launcher))
+    print("installed: version=" + version + " launcher=" + str(launcher) + " scripts_link=" + scripts_report)
 
 
 if __name__ == "__main__":

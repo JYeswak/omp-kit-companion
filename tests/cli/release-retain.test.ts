@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { kitUpdateJobOverall, runKitUpdateJob, type KitUpdateJobConfig, type KitUpdateJobDependencies } from "../../src/kit-update-job.ts";
+import { switchKitLinks } from "../../src/kit-update.ts";
 import { ownedTmp, type OwnedTmp } from "../../src/kitlib/tmp.ts";
 import { run } from "../../src/kitlib/run.ts";
 
@@ -17,6 +18,9 @@ function fixture(versions = ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5
 		const bin = join(prefix, "releases", version, "bin");
 		mkdirSync(bin, { recursive: true });
 		writeFileSync(join(bin, "omp-kit"), version, { mode: 0o555 });
+		const scripts = join(prefix, "releases", version, "scripts");
+		mkdirSync(scripts, { recursive: true });
+		writeFileSync(join(scripts, "marker"), version);
 		chmodSync(bin, 0o555); chmodSync(dirname(bin), 0o555);
 	}
 	for (const version of pollVersions) {
@@ -46,7 +50,8 @@ function fixture(versions = ["1.0.0", "1.0.1", "1.0.2", "1.0.3", "1.0.4", "1.0.5
 		}),
 		apply: async () => {
 			unlinkSync(stable); symlinkSync(`../releases/${active}/bin/omp-kit`, stable);
-			return { status: "UPDATED", exitCode: 0, receiptId: "retention-fixture", activeVersion: active, postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY" };
+			const links = switchKitLinks(prefix, active);
+			return { status: "UPDATED", exitCode: 0, receiptId: "retention-fixture", activeVersion: active, postcheck: { status: "PASS", matcher: "PASS", live: "PASS" }, provenance: "INTEGRITY_ONLY", scriptsLink: links.scripts };
 		},
 		relink: async () => ({ ok: true, detail: "fixture profile relink", receiptId: "fixture-plugin", undoCommand: "omp-kit undo fixture-plugin --yes" }),
 		reconcile: async () => ({ ok: true, detail: "fixture service reconcile" }),
@@ -67,6 +72,8 @@ test("successful update retires older read-only releases and matching polls, pre
 		expect(readFileSync(join(f.prefix, "releases", version, "bin", "omp-kit"), "utf8")).toBe(version);
 		expect(readFileSync(join(f.stateRoot, `poll-${version}`, "archive.tar"), "utf8")).toBe(version);
 	}
+	expect(readlinkSync(join(f.prefix, "scripts"))).toBe(`releases/${"1.0.7"}/scripts`);
+	expect(readFileSync(join(f.prefix, "scripts", "marker"), "utf8")).toBe("1.0.7");
 });
 
 test("a partial update preserves all release and poll recovery artifacts", async () => {
@@ -178,4 +185,73 @@ test("the original 49-release and 28-poll accumulation is pruned in numeric vers
 	expect(readdirSync(f.stateRoot).filter(name => name.startsWith("poll-"))).toEqual([]);
 	expect(result.retention?.status).toBe("APPLIED");
 	expect(result.retention?.removed.sort()).toEqual(versions.slice(0, 43).sort());
+});
+
+
+const CANDIDATE_RETENTION_MODULE = new URL("../../src/kit-update-job.ts", import.meta.url).href;
+
+function scriptsFixture() {
+	const owned = ownedTmp("release-retain-scripts"); roots.push(owned);
+	const prefix = realpathSync(owned.path);
+	const stateRoot = join(prefix, "state");
+	mkdirSync(stateRoot, { mode: 0o700 });
+	const versions = ["0.2.238", "0.2.244", "0.2.245", "0.2.246", "0.2.247", "0.2.248", "0.2.249", "0.2.250"];
+	for (const version of versions) {
+		const bin = join(prefix, "releases", version, "bin");
+		const scripts = join(prefix, "releases", version, "scripts");
+		mkdirSync(bin, { recursive: true });
+		mkdirSync(scripts, { recursive: true });
+		writeFileSync(join(bin, "omp-kit"), version, { mode: 0o555 });
+		writeFileSync(join(scripts, "marker"), version);
+	}
+	mkdirSync(join(prefix, "bin"));
+	symlinkSync("../releases/0.2.250/bin/omp-kit", join(prefix, "bin", "omp-kit"));
+	symlinkSync("releases/0.2.238/scripts", join(prefix, "scripts"));
+	return { prefix, stateRoot };
+}
+
+test("KIT_RETENTION_MODULE: retention keeps a release prefix/scripts targets and names the link", async () => {
+	const moduleUrl = process.env.KIT_RETENTION_MODULE ?? CANDIDATE_RETENTION_MODULE;
+	const { retainReleases } = await import(moduleUrl);
+	const f = scriptsFixture();
+	const report = retainReleases(f.prefix, f.stateRoot, "0.2.250", []);
+	expect(report.status).toBe("APPLIED");
+	expect(existsSync(join(f.prefix, "releases", "0.2.238", "scripts", "marker"))).toBe(true);
+	expect(readlinkSync(join(f.prefix, "scripts"))).toBe("releases/0.2.238/scripts");
+	expect(existsSync(join(f.prefix, "scripts", "marker"))).toBe(true);
+	expect(existsSync(join(f.prefix, "releases", "0.2.244"))).toBe(false);
+	expect(report.removed).not.toContain("0.2.238");
+	expect(report.kept).toContain("0.2.238");
+	const named = JSON.stringify(report);
+	expect(named).toContain("scripts");
+	expect(named).toContain("releases/0.2.238/scripts");
+});
+
+test("activation moves prefix/scripts to the active release and never overwrites a real directory", () => {
+	const f = scriptsFixture();
+	const moved = switchKitLinks(f.prefix, "0.2.250");
+	expect(moved.scripts.status).toBe("UPDATED");
+	expect(readlinkSync(join(f.prefix, "scripts"))).toBe("releases/0.2.250/scripts");
+	expect(readFileSync(join(f.prefix, "scripts", "marker"), "utf8")).toBe("0.2.250");
+	expect(readlinkSync(join(f.prefix, "bin", "omp-kit"))).toBe("../releases/0.2.250/bin/omp-kit");
+	unlinkSync(join(f.prefix, "scripts"));
+	mkdirSync(join(f.prefix, "scripts"));
+	writeFileSync(join(f.prefix, "scripts", "operator"), "keep");
+	const refused = switchKitLinks(f.prefix, "0.2.250");
+	expect(refused.scripts.status).toBe("SKIPPED");
+	expect(refused.scripts.reason).toBe("NON_SYMLINK_SCRIPTS");
+	expect(lstatSync(join(f.prefix, "scripts")).isDirectory()).toBe(true);
+	expect(readFileSync(join(f.prefix, "scripts", "operator"), "utf8")).toBe("keep");
+});
+
+test("uninspectable prefix symlink fails retention closed without deleting a release", async () => {
+	const moduleUrl = process.env.KIT_RETENTION_MODULE ?? CANDIDATE_RETENTION_MODULE;
+	const { retainReleases } = await import(moduleUrl);
+	const f = scriptsFixture();
+	symlinkSync("loop", join(f.prefix, "bin", "loop"));
+	const report = retainReleases(f.prefix, f.stateRoot, "0.2.250", []);
+	expect(report.status).toBe("FAILED");
+	expect(String(report.reason)).toContain("KIT_RETENTION_LINK_SCAN_FAILED");
+	expect(existsSync(join(f.prefix, "releases", "0.2.244"))).toBe(true);
+	expect(existsSync(join(f.prefix, "releases", "0.2.238", "scripts", "marker"))).toBe(true);
 });
