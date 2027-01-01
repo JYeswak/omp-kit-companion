@@ -1,7 +1,9 @@
 // Affected-test source dependencies: src/land.ts src/land-precheck.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, lstatSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { canonicalCatchUpPrecheck } from "../../src/land-precheck.ts";
 import { fixtureDeadlineS } from "./fixture-process.ts";
 import { LAND_DEFAULT_TIMEOUT_MS, command, git, hunkSetup, patchHold, remoteHead, responseCode, scratch } from "./private-index-land.helpers.ts";
 import { HOOK_MARKER, LAND_RUN_FLOOR_MS, expectPublished, landPatch } from "./land-deadline.helpers.ts";
@@ -29,6 +31,103 @@ test("refuses before the gate when the canonical catch-up conflicts", () => {
 	expect(remoteHead(setup.work)).toBe(setup.base);
 	expectUnpublished(setup, setup.reviewed);
 	expect(readFileSync(setup.calls, "utf8")).toBe("");
+});
+
+/** Hash the shared canonical folder's user-visible bytes plus HEAD/main/index; .git object/ref noise from land's own fetch is excluded. */
+function canonicalFingerprint(repo: string): string {
+	const hash = createHash("sha256");
+	const walk = (dir: string, rel: string): void => {
+		for (const name of readdirSync(dir).sort()) {
+			if (name === ".git") continue;
+			const abs = join(dir, name), path = rel === "" ? name : `${rel}/${name}`, st = lstatSync(abs);
+			if (st.isDirectory()) walk(abs, path);
+			else if (st.isSymbolicLink()) hash.update(`L\0${path}\0${readlinkSync(abs)}\0`);
+			else if (st.isFile()) hash.update(`F\0${path}\0`).update(readFileSync(abs)).update("\0");
+		}
+	};
+	walk(repo, "");
+	hash.update(`H\0${git(repo, ["rev-parse", "HEAD"])}\0${git(repo, ["rev-parse", "refs/heads/main"])}\0`);
+	hash.update(readFileSync(join(repo, ".git", "index")));
+	return hash.digest("hex");
+}
+
+/** Local main conflicts with origin/main on shared.txt; candidate touches either an unrelated path or adds local-only.txt. */
+function baseConflictSetup(touches: "unrelated" | "new-conflict" = "unrelated") {
+	const setup = exactParentSetup();
+	const originBase = setup.base;
+	writeFileSync(join(setup.work, "shared.txt"), "canonical local\n");
+	writeFileSync(join(setup.work, "local-only.txt"), "canonical local only\n");
+	git(setup.work, ["add", "--", "shared.txt", "local-only.txt"]);
+	git(setup.work, ["commit", "-m", "feat(canonical): local changes conflicting with origin [test]"]);
+	const localMain = git(setup.work, ["rev-parse", "main"]).trim();
+	git(setup.work, ["switch", "-q", "-c", "origin-advance", originBase]);
+	writeFileSync(join(setup.work, "shared.txt"), "origin main\n");
+	git(setup.work, ["add", "--", "shared.txt"]);
+	git(setup.work, ["commit", "-m", "feat(origin): conflicting advance [test]"]);
+	git(setup.work, ["-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "HEAD:refs/heads/main"]);
+	const freshBase = git(setup.work, ["rev-parse", "HEAD"]).trim();
+	git(setup.work, ["switch", "-q", "-c", "candidate", freshBase]);
+	writeFileSync(join(setup.work, "candidate.txt"), "candidate work\n");
+	if (touches === "new-conflict") writeFileSync(join(setup.work, "local-only.txt"), "candidate local only\n");
+	git(setup.work, ["add", "--", ...(touches === "new-conflict" ? ["candidate.txt", "local-only.txt"] : ["candidate.txt"])]);
+	git(setup.work, ["commit", "-m", `feat(candidate): ${touches === "new-conflict" ? "added conflict" : "unrelated change"} [test]`]);
+	const candidate = git(setup.work, ["rev-parse", "HEAD"]).trim();
+	git(setup.work, ["switch", "-q", "main"]);
+	return { setup, originBase, freshBase, localMain, candidate };
+}
+
+const precheckInput = { owner: "test-owner", paths: [], check: {}, phases: {} };
+
+test("GATEPREORDER2 inherited canonical catch-up conflict is advisory, lands and is reported", () => {
+	const { setup, freshBase, localMain, candidate } = baseConflictSetup("unrelated");
+	const before = canonicalFingerprint(setup.work);
+	expect(canonicalCatchUpPrecheck(setup.work, candidate, freshBase, precheckInput)).toBeNull();
+	expect(canonicalFingerprint(setup.work)).toBe(before);
+	const result = exactParentRun(setup, candidate);
+	expect(result.status, JSON.stringify(result.body)).toBe(0);
+	const data = result.body.data as { overall: string; pushed_sha: string; canonical_catch_up?: { state: string; conflicts: string[] } };
+	expect(data.overall).toBe("PUSHED");
+	expect(data.pushed_sha).toBe(candidate);
+	expect(remoteHead(setup.work)).toBe(candidate);
+	expect(data.canonical_catch_up).toEqual({ state: "MERGED", conflicts: ["shared.txt"] });
+	expect(git(setup.work, ["rev-parse", "main"]).trim()).toBe(localMain);
+	expect(canonicalFingerprint(setup.work)).toBe(before);
+});
+
+test("GATEPREORDER2 a candidate-added canonical conflict still refuses before the gate", () => {
+	const { setup, freshBase, candidate } = baseConflictSetup("new-conflict");
+	const before = canonicalFingerprint(setup.work);
+	const direct = canonicalCatchUpPrecheck(setup.work, candidate, freshBase, precheckInput);
+	expect(direct?.code, JSON.stringify(direct)).toBe(1);
+	expect(direct?.errors?.[0]?.code).toBe("LAND_CANONICAL_MERGE_CONFLICT");
+	const directData = direct?.data as { canonical_catch_up?: { conflicts: string[] } };
+	expect(directData.canonical_catch_up?.conflicts).toEqual(["local-only.txt", "shared.txt"]);
+	expect(String(direct?.errors?.[0]?.message)).toContain("local-only.txt");
+	expect(canonicalFingerprint(setup.work)).toBe(before);
+	const result = exactParentRun(setup, candidate);
+	expect(result.status, JSON.stringify(result.body)).toBe(1);
+	expect(responseCode(result.body)).toBe("LAND_CANONICAL_MERGE_CONFLICT");
+	const errors = result.body.errors as readonly { message?: string }[] | undefined;
+	const message = String(errors?.[0]?.message);
+	expect(message).toContain("local-only.txt");
+	expect(message).toContain("existing base conflict(s) are advisory");
+	expect(remoteHead(setup.work)).toBe(freshBase);
+	expectUnpublished(setup, candidate);
+	expect(canonicalFingerprint(setup.work)).toBe(before);
+});
+
+test("GATEPREORDER2 no canonical conflict precheck still leaves the shared folder byte-identical and land unchanged", () => {
+	const setup = exactParentSetup();
+	const before = canonicalFingerprint(setup.work);
+	expect(canonicalCatchUpPrecheck(setup.work, setup.reviewed, setup.base, precheckInput)).toBeNull();
+	expect(canonicalFingerprint(setup.work)).toBe(before);
+	const result = exactParentRun(setup, setup.reviewed);
+	expect(result.status, JSON.stringify(result.body)).toBe(0);
+	const data = result.body.data as { overall: string; pushed_sha: string; canonical_catch_up?: { conflicts: string[] } };
+	expect(data.overall).toBe("PUSHED");
+	expect(data.pushed_sha).toBe(setup.reviewed);
+	expect(data.canonical_catch_up?.conflicts).toEqual([]);
+	expect(remoteHead(setup.work)).toBe(setup.reviewed);
 });
 
 test("precheck refusal reports the canonical conflicts", () => {
