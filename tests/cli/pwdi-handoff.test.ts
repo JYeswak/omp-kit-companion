@@ -57,7 +57,9 @@ async function fixture() {
 		created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:00:00Z", created_by: AUTHOR,
 		status: "in_progress", assignee: assigneeOf(name), labels: ["fixture"],
 		description: "WHAT: (a) preserve native transition state. WHY: ownership must not confuse handoff with close. Planted negative refuses an author close.",
-		acceptance_criteria: `- [x] [a] [build] preserve the fixture payload; planted negative rejects a missing payload \`sh tests/${name === "missing" ? "missing" : "replay"}.sh\` -> rc 0`,
+		acceptance_criteria: name === "missing"
+			? `- [x] [a] [build] preserve the fixture payload; planted negative rejects a missing payload \`sh tests/missing.sh\` -> rc 0`
+			: `- [x] [a] [build] control: preserves the fixture payload \`sh tests/replay.sh\` -> rc 0\n- [x] [b] [build] planted: rejects a missing payload \`sh tests/missing.sh\` -> rc 1`,
 		dependencies: [],
 		comments: name === "nolesson" || name === "inline" ? [] : [{ id: 100 + index, issue_id: `pw-${name}`, author: assigneeOf(name), text: "Lesson: a handoff must keep the fixture payload", created_at: "2026-11-01T00:00:00Z" }],
 	}));
