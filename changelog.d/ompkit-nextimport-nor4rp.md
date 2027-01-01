@@ -1,0 +1,1 @@
+- Fixed `omp-kit next --role worker` returning `UNKNOWN` on the kit's own repository: `src/next.ts` now imports `existsSync`, so the optional pulse and sitrep adapters report their absent/present status instead of throwing `ReferenceError` (NEXTIMPORT1).

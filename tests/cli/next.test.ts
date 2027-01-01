@@ -11,6 +11,20 @@ const nextMod = await import(process.env.NEXT_MODULE ?? "../../src/next.ts") as 
 const { changeSetAdapter, command, formatNext, next, NEXT_DATA_SCHEMA, NEXT_RESULT_DATA_SCHEMA, NEXT_UNAVAILABLE_DATA_SCHEMA } = nextMod;
 
 const known = (value: unknown): Observation => ({ status: "KNOWN", source: "fixture snapshot", value });
+test("NEXTIMPORT1 realNextAdapters pulse and sitrep report optional-script status without ReferenceError", async () => {
+	const adapters = nextMod.realNextAdapters();
+	for (const name of ["pulse", "sitrep"] as const) {
+		const observation = await adapters[name]({ repo: process.cwd(), agent: null });
+		expect(observation.status).toBe("UNKNOWN");
+		expect(observation.value).toBe(null);
+		expect(observation.source).toContain(name === "pulse" ? "fleet-pulse.sh" : "sitrep.sh");
+		if (observation.status === "UNKNOWN") {
+			expect(observation.reason).not.toContain("ReferenceError");
+			expect(observation.reason).toMatch(/optional fleet script absent|producer writes scratch\/cache\/history/);
+		}
+	}
+});
+
 function fixtures(values: Partial<Record<keyof Adapters, unknown>> = {}): Adapters {
 	const defaults = { issues: [], cycles: [], blocked: [], ready: [{ id: "ready" }], triage: { triage: { quick_wins: [], recommendations: [] } }, git: { ahead: 0 }, changes: { paths: [], diffText: "" }, acks: [], scratch: { data: { sessions: [] } }, pulse: {}, sitrep: {} };
 	const adapter = (name: keyof Adapters) => async () => known(name in values ? values[name] : defaults[name]);
