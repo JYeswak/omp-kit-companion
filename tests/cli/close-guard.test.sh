@@ -75,6 +75,7 @@ issue_ok() {
 # check_close LABEL WANT_RC PATTERN: one close through the guard in the fixture repo must exit WANT_RC and print PATTERN.
 check_close() {
 	(cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub close --reason "done, all green
+replayed at $EXPORT
 Lesson: ok") > "$TMP/out" 2>&1
 	rc=$?
 	if [ "$rc" = "$2" ] && grep -q -- "$3" "$TMP/out"; then pass=$((pass + 1));
@@ -240,7 +241,7 @@ else
 	fail=$((fail + 1)); printf 'FAIL claim-stable: out<<<%s>>>\n' "$(cat "$TMP/out")"
 fi
 # 16-26 (ompkit-8c3k6): a native close is admitted only with verify's own pre-act permit for the exact attempt.
-set_bead '{"id":"bead-1","status":"in_review","assignee":"","labels":[]}'
+set_bead '{"id":"bead-1","status":"in_review","assignee":"","labels":[],"acceptance_criteria":"- [ ] [a] [build] control: gate prints ok \u0060printf ok\u0060 -> rc 0\n- [ ] [b] [build] planted: failure refused \u0060false\u0060 -> rc 1"}'
 # 16. no permit: refused, even from a non-author with a clean history
 check_close receiptless-close 4 "NO_VERIFY_RECEIPT"
 # 17. a fresh permit with its begun attempt passes and is consumed
@@ -286,6 +287,10 @@ check_close live-readback-no-begin 4 "not in the verify ledger"
 ledger_event begin "$ATTEMPT" "$BEAD" installed Verifier "$TMP/db"
 issue_permit "$BEAD" live-readback installed "$ATTEMPT" Verifier "$TMP/db" 0
 check_close live-readback 0 "close-guard: OK"
+# 25b. REPLAYGATE1: a valid permit cannot close prose-only acceptance
+set_bead '{"id":"bead-1","status":"in_review","assignee":"","labels":[],"acceptance_criteria":"- [ ] [a] [build] prose only with no replay command"}'
+issue_ok
+check_close replaygate-prose 4 "REPLAYGATE1"
 # 26. the handoff to review needs no permit
 if (cd -- "$repo" && sh "$CHECK" "$BEAD" --db "$TMP/db" --sub update > "$TMP/out" 2>&1); then pass=$((pass + 1)); else fail=$((fail + 1)); printf 'FAIL update-needs-no-permit\n'; fi
 # 27. a relative state dir is unusable, not a silent fallback

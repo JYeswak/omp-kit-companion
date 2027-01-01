@@ -149,7 +149,7 @@ test("LESSONOPTIONAL1 no lesson replays green boxes and closes with a warning", 
 
 test("LESSONOPTIONAL1 newest author lesson reaches the real close-policy consumer", async () => {
 	const { dir, sha } = await repo("lesson-author");
-	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail"), { comments: [
+	const br = fakeBr(inReview("- [ ] [a] [build] `sh scripts/t.sh` -> 0 fail; planted: fixture control"), { comments: [
 		{ id: 3, author: "AnotherReviewer", text: "Lesson: not the author's lesson", created_at: "2026-03-01T00:00:00Z" },
 		{ id: 2, author: "Author", text: "Review notes\nLesson: preserve the committed frontier", created_at: "2026-02-01T00:00:00Z" },
 		{ id: 1, author: "Author", text: "Lesson: old lesson", created_at: "2026-01-01T00:00:00Z" },

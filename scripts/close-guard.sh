@@ -312,6 +312,28 @@ PY
 if [ "$SUB" = "close" ]; then
 	receipt_why=$(close_permit_check) || refuse "${receipt_why:-NO_VERIFY_RECEIPT the close permit check could not run (python3 missing?)}"
 fi
+# REPLAYGATE1 (ompkit-14ice): a close refuses prose acceptance, a missing planted
+# negative, or a close reason that cites no export sha. The checker is shipped
+# beside this guard; older test copies without it keep the pre-gate behavior and
+# say so on stderr.
+if [ "$SUB" = "close" ]; then
+	replay_gate="$(dirname -- "$0")/check-bead-replayable.py"
+	if [ -x "$replay_gate" ] && command -v python3 >/dev/null 2>&1; then
+		replay_rc=0
+		if [ -n "$DB" ]; then
+			replay_why=$("$replay_gate" --bead "$BEAD" --db "$DB" --close-reason "$REASON" 2>&1) || replay_rc=$?
+		else
+			replay_why=$("$replay_gate" --bead "$BEAD" --close-reason "$REASON" 2>&1) || replay_rc=$?
+		fi
+		if [ "$replay_rc" -ne 0 ]; then
+			refuse "REPLAYGATE1 $replay_why"
+		fi
+	elif [ -f "$replay_gate" ]; then
+		refuse "REPLAYGATE1 python3 is unavailable; the replay gate cannot run"
+	else
+		printf 'close-guard: WARNING replay gate checker missing beside close-guard; replay gate skipped\n' >&2
+	fi
+fi
  # LESSONOPTIONAL1: routine Lesson formatting is advisory, never close admission.
  if [ "$SUB" = "close" ] && [ -n "$REASON" ]; then
  	if printf '%s\n' "$REASON" | grep -qiE '^[[:space:]]*lesson[[:space:]]*:'; then
