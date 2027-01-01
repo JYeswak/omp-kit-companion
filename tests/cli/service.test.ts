@@ -822,11 +822,11 @@ test("SVCSKIP1: a job running its own program keeps its own exit meanings - auto
   // reported a failed release cut as OK.
   const { home, launcher, watch } = fixture();
   // A configured program (autocut carries its commandConfigKey) is what renderLaunchdPlist puts in ProgramArguments.
-  const direct: ServiceJobDef = { ...KNOWN_JOBS["autocut"]!, program: { argv: ["/bin/true"], cwd: home } };
+  const directEntry = join(home, "releases", "1.0.0", "scripts", "autocut-entry.sh"); const direct: ServiceJobDef = { ...KNOWN_JOBS["autocut"]!, program: { argv: [directEntry, "run", "--repo", home], cwd: home } };
   const directText = renderLaunchdPlist(home, direct, launcher, watch).text;
   // Planted renderer check: the direct fixture really installs its own argv, not the supervising launcher.
-  expect(directText).toContain("<string>/bin/true</string>");
-  expect(renderLaunchdPlist(home, job, launcher, watch).text).not.toContain("<string>/bin/true</string>");
+  expect(directText).toContain(`<string>${directEntry}</string>`);
+  expect(renderLaunchdPlist(home, job, launcher, watch).text).not.toContain(`<string>${directEntry}</string>`);
   const row = (target: ServiceJobDef, lastExit: number) => checkService({ home, job: target, launcher, watch,
     rendered: renderLaunchdPlist(home, target, launcher, watch).text,
     installed: { path: "x", text: renderLaunchdPlist(home, target, launcher, watch).text },

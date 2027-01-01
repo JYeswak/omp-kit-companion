@@ -587,7 +587,7 @@ test("SourceStamp uses the physical source checkout and refuses dirty, missing, 
 	expect(await packageSourceRevision(join(output, "does-not-exist"), packageBytes, revision)).toBe(null);
 });
 
-const refFormatHelp = runFixture(["git", "init", "-h"], { cwd: output });
+const refFormatHelp = runFixture(["git", "init", "-h"], { cwd: output, env: { ...process.env, PATH: [process.env.PATH, "/usr/bin", "/bin", "/usr/local/bin"].filter((entry): entry is string => Boolean(entry)).join(delimiter) } });
 const supportsRefFormat = [refFormatHelp.stdout, refFormatHelp.stderr]
 	.some(bytes => new TextDecoder().decode(bytes).includes("--ref-format"));
 test.skipIf(!supportsRefFormat)("SourceStamp honors native Git HEAD in clean files and reftable checkouts", async () => {
