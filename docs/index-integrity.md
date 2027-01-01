@@ -1,3 +1,7 @@
+---
+status: current
+---
+
 # Git index integrity runbook
 
 `omp-kit doctor --scope repo-index --project <repo> --json` (and the default doctor finding `index-integrity`) streams every index entry's blob id through `git cat-file --batch-check`. A missing blob is reported with its path and blob id, so a foreign or pruned index is named before a gate fails with a misleading downstream error.
