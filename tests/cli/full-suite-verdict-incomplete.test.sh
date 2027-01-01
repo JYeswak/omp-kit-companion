@@ -523,7 +523,7 @@ helper_cases() {
 # HERMETIC1: the shared helper must preserve declared controls, scrub authority, and fence writes.
 helper="$KITROOT_DIR/scripts/suite-hermetic-env.sh"
 helper_archive="$TMP/hermetic-helper-archive"
-helper_scratch_root="$helper_archive/var/agent-tmp"
+helper_scratch_root="$TMP/hermetic-helper-scratch"
 helper_scratch=
 helper_override_scratch=
 protected="$TMP/hermetic-helper-protected"
@@ -1385,7 +1385,7 @@ owner=0
 [ ! -n "$suite_tmp" ] || [ ! -f "$suite_tmp/.owner" ] || owner=1
 start=$(python3 -c "import time; print(time.time_ns())")
 echo "FSPAR-OBS START name=$name t=$start tmp=$suite_tmp owner=$owner"
-probe="$(pwd -P)/var/agent-tmp/fspar"
+probe="$(pwd -P)/fspar-probe"
 if [ -d "$probe" ]; then
 	case "$name" in
 		p1) peer=p2-done; : >"$probe/p1-started" ;;
@@ -1413,7 +1413,7 @@ fspar_run() {
 	export FULL_SUITE_JOBS
 	if [ "$2" -gt 1 ]; then
 		par_archive="$TMP/par-archive"
-		mkdir -p "$par_archive/var/agent-tmp/fspar"
+		mkdir -p "$par_archive/fspar-probe"
 		git -C "$repo" archive HEAD | tar -xf - -C "$par_archive"
 		run_verdict "$1" --archive-dir "$par_archive"
 	else
