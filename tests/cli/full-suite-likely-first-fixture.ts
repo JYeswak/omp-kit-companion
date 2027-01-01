@@ -25,7 +25,7 @@ function input(root: string, path: string, data: string, mode?: number) {
 }
 
 const header = 'import { expect, test } from "bun:test";\n';
-const visit = 'import { appendFileSync, readFileSync } from "node:fs";\nconst trace = "var/agent-tmp/likelyfirst-order";\n';
+const visit = 'import { appendFileSync, readFileSync } from "node:fs";\nconst trace = "likelyfirst-order";\n';
 
 // A single worker slot makes the first actual entry deterministic. The unrelated
 // suite reads the real predecessor's start latch from the same owned archive.

@@ -49,6 +49,7 @@ except ValueError:
 
 parser = argparse.ArgumentParser(add_help=False)
 parser.add_argument("--archive", required=True)
+parser.add_argument("--working-tree", action="store_true")
 parser.add_argument("--scratch", required=True)
 parser.add_argument("--suite", required=True)
 parser.add_argument("--loopback-port", type=int)
@@ -94,16 +95,83 @@ if not archive.is_dir() or not scratch.is_dir() or archive == Path("/") or scrat
     refuse("archive and scratch must be non-root directories")
 if "\n" in options.suite or "\r" in options.suite:
     refuse("suite identifier must be one line")
+working_tree = False
+if options.working_tree:
+    git_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"),
+               "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+               "GIT_CEILING_DIRECTORIES": str(archive.parent), "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        top = subprocess.run(["git", "-C", str(archive), "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, env=git_env)  # pysafe(subprocess-orphan): git rev-parse --show-toplevel is a read-only command with no descendants; timeout=10 bounds it
+    except (OSError, subprocess.SubprocessError):
+        refuse("working-tree archive is not a git checkout")
+    if top.returncode != 0:
+        refuse("working-tree archive is not a git checkout")
+    try:
+        git_top = Path(top.stdout.strip()).resolve(strict=True)
+    except OSError:
+        refuse("working-tree archive is not a git checkout")
+    if git_top != archive:
+        refuse("working-tree archive is not the resolved git top level")
+    working_tree = True
 
 # PYCACHE1 (ompkit-fp72.120.16.249): fixtures give python3 fresh HOMEs, and Apple's python3 keeps bytecode under
 # $HOME, so every fixture python3 recompiled and rewrote its imports (18.5 s of one 23.2 s create guard under
-# load). Both environment modes share one bytecode cache per archive, inside its gitignored var/; bytecode is
-# keyed on source path and mtime, so one archive's cache never serves another's sources.
-pycache = archive / "var" / "pycache"
+# load). Each suite owns its bytecode cache inside its owned scratch, keyed on source path and mtime.
+# EXPORTVAR1 (ompkit-t6c6z): the trusted runner validates incoming archive bytes once before any
+# worker starts and writes a private receipt binding issuer dir, archive canonical path and inode.
+# Subsequent helpers accept shared scratch only with that receipt; without it, validate the producer
+# shape: var/agent-tmp real dir + regular .export-stamp only, refusing copied pycache and any var/ path.
+# Only a trusted caller passing --working-tree, verified as the resolved git top level, keeps its own var/.
+runner_validated = False
+receipt_name = os.environ.get("OMP_KIT_ARCHIVE_VALIDATED")
+if receipt_name:
+    try:
+        receipt = Path(receipt_name)
+        if not receipt.is_symlink() and receipt.is_file():
+            receipt_stat = receipt.stat()
+            parent_stat = receipt.parent.stat()
+            if (receipt_stat.st_uid == os.geteuid() and not (receipt_stat.st_mode & 0o077)
+                    and parent_stat.st_uid == os.geteuid() and not (parent_stat.st_mode & 0o077)
+                    and not receipt.resolve(strict=True).is_relative_to(archive)):
+                lines = receipt.read_text(encoding="utf-8").splitlines()
+                archive_stat = archive.stat()
+                if (len(lines) == 2
+                        and Path(lines[0]).resolve(strict=True) == archive
+                        and lines[1] == str(archive_stat.st_dev) + ":" + str(archive_stat.st_ino)):
+                    runner_validated = True
+    except (OSError, ValueError):
+        runner_validated = False
+if not runner_validated and not working_tree:
+    var_dir = archive / "var"
+    if var_dir.is_symlink() or (var_dir.exists() and not var_dir.is_dir()):
+        refuse("archive var/ is not a real directory")
+    if var_dir.exists():
+        try:
+            entries = sorted(var_dir.iterdir())
+        except OSError as error:
+            refuse("cannot inspect archive var directory: " + str(error))
+        for entry in entries:
+            if entry.name != "agent-tmp":
+                refuse("archive var/ holds a path the gate did not create: " + entry.relative_to(archive).as_posix())
+        agent_tmp = var_dir / "agent-tmp"
+        if agent_tmp.is_symlink() or not agent_tmp.is_dir():
+            refuse("archive var/agent-tmp is not the producer scratch directory")
+        stamp = agent_tmp / ".export-stamp"
+        if stamp.is_symlink() or not stamp.is_file():
+            refuse("archive var/agent-tmp has no producer export stamp")
+        try:
+            extra = sorted(entry for entry in agent_tmp.iterdir() if entry.name != ".export-stamp")
+        except OSError as error:
+            refuse("cannot inspect archive var/agent-tmp: " + str(error))
+        if extra:
+            refuse("archive var/agent-tmp holds a path the gate did not create: " + extra[0].relative_to(archive).as_posix())
+pycache = scratch / "pycache"
+if pycache.is_symlink():
+    refuse("suite bytecode cache is a symlink")
 try:
     pycache.mkdir(parents=True, exist_ok=True)
 except OSError as error:
-    refuse("cannot create the archive bytecode cache: " + str(error))
+    refuse("cannot create the suite bytecode cache: " + str(error))
 
 
 def mark_exec() -> None:
