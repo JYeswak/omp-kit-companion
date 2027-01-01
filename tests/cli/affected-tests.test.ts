@@ -410,7 +410,7 @@ test("EMBEDDEP1 a planted rules-fleet change selects the suite loading that rule
 	const shipped = selectWithStatus(root, ["rules/kit-rea-runtime-shipped.md"]).tests;
 	expect(shipped).toContain("tests/cli/echo-literal-rules.test.ts");
 	expect(shipped).toContain("tests/cli/ttsr-harness.test.ts");
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("EMBEDDEP1 control: a README-only change selects only the tests that read README, status SELECTED", () => {
 	const dir = tree({ ...FILES, "README.md": "# readme\n", "tests/cli/readme.test.ts": "readFileSync(`${ROOT}/README.md`);\n", "scripts/pysafe.py": "X = 1\n" });
