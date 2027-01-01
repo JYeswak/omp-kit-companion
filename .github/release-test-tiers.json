@@ -1065,6 +1065,7 @@
     "tests/cli/scratch-reaperread.test.ts": 17,
     "tests/cli/scratch-release-now.test.ts": 15465,
     "tests/cli/scratch-release-rehomed.test.ts": 57,
+    "tests/cli/scratch-release.test.ts": 300,
     "tests/cli/scratch-ro.test.ts": 18,
     "tests/cli/scratch-roots.test.ts": 28754,
     "tests/cli/scratch-seat-budget.test.ts": 1673,

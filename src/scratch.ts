@@ -4131,18 +4131,18 @@ function releaseScratchEntry(dir: string, root: string, home: string, deps: Insp
 	// SCRATCHSIBLING1: the seat reaches a dir another live incarnation of it made only through that dir's
 	// capability, never through the shared process.
 	const seat = heldSeat(owner, deps);
+	const caller = seat ?? (deps.callerSeat ? deps.callerSeat() : callerSeat(deps.run));
 	const sibling = seat === null ? null : liveSiblingCreator(owner, seat, deps);
 	const seatOwned = seat !== null && sibling === null;
-	const parentClaim = seatOwned ? null : parentOfFinishedChild(owner, seat ?? (deps.callerSeat ? deps.callerSeat() : callerSeat(deps.run)), deps);
-	const parentOwned = parentClaim !== null && "owned" in parentClaim;
-	const parentLive = parentClaim !== null && "live" in parentClaim ? parentClaim.live : null;
-	const capabilityOwned = !seatOwned && !parentOwned && capabilityAuthorizes(owner, opts.capability);
+	const parentClaim = seatOwned ? null : parentOfFinishedChild(owner, caller, deps);
+	const parentOwned = parentClaim !== null && "owned" in parentClaim; const parentLive = parentClaim !== null && "live" in parentClaim ? parentClaim.live : null;
+	const ownerRecorded = owner.agent !== null && caller.agent === owner.agent; const capabilityOwned = !seatOwned && !parentOwned && capabilityAuthorizes(owner, opts.capability);
 	if (sibling !== null && !capabilityOwned) return { ok: false, changed: false, dir, reason: "sibling-live", ownerPid: owner.pid, detail: sibling };
 	if (parentLive !== null && !capabilityOwned) return { ok: false, changed: false, dir, reason: "sibling-live", ownerPid: owner.pid, detail: parentLive };
-	if (!seatOwned && !parentOwned && !capabilityOwned && !callerIsOwnedBy(owner.pid, process.pid, deps.run)) {
-		const detail = owner.capabilitySha256 === null ? undefined : opts.capability === undefined || opts.capability === ""
-			? "no capability was presented; pass the one `scratch new` returned with --capability TOKEN (or OMP_KIT_SCRATCH_CAPABILITY)"
-			: "the presented capability does not match this directory's";
+	if (!seatOwned && !parentOwned && !capabilityOwned && !ownerRecorded && !callerIsOwnedBy(owner.pid, process.pid, deps.run)) {
+		const recorded = owner.agent === null ? undefined : `this directory is recorded to owner ${owner.agent}${owner.session === null ? "" : ` (session ${owner.session})`}; this caller is ${caller.agent ?? "unnamed"}`;
+		const capability = owner.capabilitySha256 === null ? undefined : opts.capability === undefined || opts.capability === "" ? "no capability was presented; pass the one `scratch new` returned with --capability TOKEN (or OMP_KIT_SCRATCH_CAPABILITY)" : "the presented capability does not match this directory's";
+		const detail = [recorded, capability].filter((part): part is string => part !== undefined).join("; ") || undefined;
 		return { ok: false, changed: false, dir, reason: "caller-not-owner", ownerPid: owner.pid, ...(detail ? { detail } : {}) };
 	}
 	const binRefusal = releaseBinRefusal(dir, home, owner, opts, deps);
@@ -4158,7 +4158,7 @@ function releaseScratchEntry(dir: string, root: string, home: string, deps: Insp
 		const user = blockingScratchUser(dir, deps.liveness);
 		if (user !== null) return { ok: false, changed: false, dir, reason: "user-live", ownerPid: owner.pid, detail: describeUserBlock(user) };
 	}
-	if (owner.processStart !== null && !seatOwned && !parentOwned && !capabilityOwned) {
+	if (owner.processStart !== null && !seatOwned && !parentOwned && !capabilityOwned && !ownerRecorded) {
 		const state = ownerIncarnationState(owner.pid, owner.processStart, deps.liveness);
 		if (state !== "live") {
 			return { ok: false, changed: false, dir,
