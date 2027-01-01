@@ -181,14 +181,7 @@
 -            "os.dup2(fd,1); os.dup2(fd,2); os.close(fd); "
 -            "os.execvp(sys.argv[2],sys.argv[2:])",
 -            str(fd), *command,
-+    with owned_tmp("suite-hermetic") as scratch:
-+        helper = str(Path(__file__).resolve().with_name("suite-hermetic-env.sh"))
-+        exec_marker = Path(scratch) / "exec-boundary.ns"
-+        wrapped = [
-+            "sh", helper, "--archive", os.path.abspath(args.cwd),
-+            "--scratch", scratch, "--suite", args.path,
-+            "--exec-marker", str(exec_marker),
-         ]
+-        ]
 -        result = run(launcher, cwd=args.cwd, deadline_s=args.deadline,
 -                     inherit_fds=(fd,), max_output_bytes=1 << 20)
 -    # Legacy helperless judge: no exec marker exists, so setup is not separable from run.
@@ -196,6 +189,14 @@
 -    finished_ns = time.time_ns()
 -    finished_ms = finished_ns // 1_000_000
 -    load_1m_end = sample_load()
++    with owned_tmp("suite-hermetic") as scratch:
++        helper = str(Path(__file__).resolve().with_name("suite-hermetic-env.sh"))
++        exec_marker = Path(scratch) / "exec-boundary.ns"
++        archive_path = os.path.abspath(args.cwd)
++        git_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": os.environ.get("HOME", "/tmp"), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CEILING_DIRECTORIES": str(Path(archive_path).parent), "GIT_TERMINAL_PROMPT": "0"}
++        working = run(["git", "-C", archive_path, "rev-parse", "--show-toplevel"], deadline_s=10, env=git_env)
++        working_tree = working.rc == 0 and not working.timed_out and not working.killed and not working.truncated and Path(working.stdout.decode("utf-8", "replace").strip()).resolve() == Path(archive_path).resolve()
++        wrapped = ["sh", helper, "--archive", archive_path, *(["--working-tree"] if working_tree else []), "--scratch", scratch, "--suite", args.path, "--exec-marker", str(exec_marker)]
 +        # Tern-backed tests need their OMP source cache despite the isolated suite HOME.
 +        # The suite fence still denies writes outside its scratch and archive.
 +        if os.environ.get("OMP_KIT_OMP_SRC_CACHE"):
