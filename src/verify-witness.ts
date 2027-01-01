@@ -1,3 +1,4 @@
+// MIXEDWITNESS1 seam: the planted-parent box imports the parent copy via process.env.VERIFY_WITNESS_MODULE.
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { shellTokenSpans } from "./fleet-guard/scratch.ts";
@@ -12,7 +13,7 @@ import type { WitnessVerdict } from "./verify.ts";
  */
 export function parentShowsOnlyLoadFailure(out: string): boolean {
 	const text = out.replace(/\x1b\[[0-9;]*m/g, "");
-	const loadError = /\bERR_MODULE_NOT_FOUND\b|\bSyntaxError\b/.test(text)
+	const loadError = /\b(?:ERR_)?MODULE_NOT_FOUND\b|\bCould not find file\b|\bCannot find (?:module|package)\b|\bhad no matches\b|\bSyntaxError\b/.test(text)
 		|| (/test at [^\r\n]*:1:1\b/.test(text) && /'test failed'/.test(text));
 	if (!loadError) return false;
 	// WITNESSLOAD1 (ompkit-2csb6y): a generic TAP "not ok" file/subtest row is
@@ -34,8 +35,10 @@ export function bunModuleLoadFailure(out: string): boolean {
 }
 
 const TEST_ROOT = /^(?:tests?|spec|__tests__|Tests)\//;
+const TEST_DIR_SEGMENT = /(?:^|\/)(?:tests?|spec|__tests__|Tests)\//;
 const TEST_BASENAME = /(?:\.test\.|\.spec\.|_test\.|Tests\.)./;
 const DOC_ROOT = /^(?:docs|changelog\.d)\//;
+const RUNNER_TERMINATORS = new Set([";", "&", "|", "(", ")", ">", "<"]);
 const ROOT_DOC = /^(?:README|CHANGELOG|CHANGES|LICENSE|CONTRIBUTING|SECURITY|AGENTS)(?:\.[^/]+)?$/i;
 const COMMIT_SHA = /^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$/;
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -52,6 +55,135 @@ export function isTestOrDocPath(path: string): boolean {
 /** The exported diff is test-only when it changes at least one path and every changed path is a test or doc path. */
 export function isTestOnlyDiff(paths: readonly string[]): boolean {
 	return paths.length > 0 && paths.every(isTestOrDocPath);
+}
+
+/** MIXEDWITNESS1 (ompkit-doud3r): a repo-relative path with no absolute, `~`, `..` or shell expansion; null when unsafe. */
+function changedRepoPath(raw: string): string | null {
+	let p = raw;
+	while (p.startsWith("./")) p = p.slice(2);
+	while (p.endsWith("/")) p = p.slice(0, -1);
+	if (p === "" || p.startsWith("/") || p.startsWith("~") || p.startsWith("$") || p.startsWith("-") || p.includes("\\")) return null;
+	if (/[$*?=:'"`]/.test(p) || p.includes("://")) return null;
+	const parts = p.split("/");
+	if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
+	return p;
+}
+
+/** MIXEDWITNESS1: a repo test path by its layout (any test/tests/spec dir) or basename, not only root tests/. */
+export function isTestLayoutPath(path: string): boolean {
+	const p = changedRepoPath(path);
+	if (p === null) return false;
+	if (TEST_ROOT.test(p) || TEST_DIR_SEGMENT.test(p)) return true;
+	const base = p.slice(p.lastIndexOf("/") + 1);
+	return TEST_BASENAME.test(base) || /^test_.+\.py$/.test(base);
+}
+
+const RUNNER_VALUE_FLAGS = new Set(["-t", "--test-name-pattern", "--config", "-c", "--preload", "-e", "--eval", "--cwd", "--root", "--timeout", "--reporter", "--filter", "-f", "--include", "--exclude", "--max-concurrency", "--seed", "--coverage-dir", "--junit", "-p", "--print"]);
+
+/** True when a shell word is a repo-relative path operand, not a bare filter word like `foo`. */
+function looksLikeOperandPath(text: string): boolean {
+	const path = changedRepoPath(text);
+	if (path === null) return false;
+	const base = path.slice(path.lastIndexOf("/") + 1);
+	return path.includes("/") || /\.[A-Za-z0-9][\w.-]*$/.test(base) || TEST_BASENAME.test(base);
+}
+
+/** Path operands of each test-runner invocation in a witness command. */
+function testRunnerInvocations(command: string): string[][] {
+	const words = shellTokenSpans(command);
+	const base = (word: { text: string }): string => word.text.slice(word.text.lastIndexOf("/") + 1);
+	const invocations: string[][] = [];
+	for (let i = 0; i < words.length; i += 1) {
+		const word = words[i]!;
+		if (word.quoted) continue;
+		let start = -1;
+		const name = base(word);
+		if ((name === "bun" || name === "deno") && words[i + 1]?.text === "test") start = i + 2;
+		else if (name === "node" && words[i + 1]?.text === "--test") start = i + 2;
+		else if (name === "vitest" || name === "jest" || name === "pytest" || name === "py.test") start = i + 1;
+		else if ((name === "python" || name === "python3") && words[i + 1]?.text === "-m" && words[i + 2]?.text === "pytest") start = i + 3;
+		if (start < 0) continue;
+		const targets: string[] = [];
+		let j = start;
+		for (; j < words.length; j += 1) {
+			const token = words[j]!;
+			if (RUNNER_TERMINATORS.has(token.text)) break;
+			if (token.text.startsWith("-")) {
+				if (RUNNER_VALUE_FLAGS.has(token.text) && !token.text.includes("=")) j += 1;
+				continue;
+			}
+			if (!looksLikeOperandPath(token.text)) continue;
+			const path = changedRepoPath(token.text);
+			if (path !== null) targets.push(path);
+		}
+		invocations.push(targets);
+		i = j - 1;
+	}
+	return invocations;
+}
+
+/** Safe repo-relative path operands named by a non-test-runner command. */
+function commandPathOperands(command: string): string[] {
+	const out: string[] = [];
+	for (const token of shellTokenSpans(command)) {
+		if (!looksLikeOperandPath(token.text)) continue;
+		const path = changedRepoPath(token.text);
+		if (path !== null) out.push(path);
+	}
+	return out;
+}
+
+export interface ChangedPath {
+	readonly status: string;
+	readonly path: string;
+}
+
+/**
+ * MIXEDWITNESS1 (ompkit-doud3r): select changed A/M test files for mixed-tree replay from the path operands
+ * each witness command runs: exact target, directory target, or repo test layout when the command names no
+ * target (bare `bun test`). A layout changed test the box does not run is not selected; unsafe paths and
+ * non-A/M entries are refused.
+ */
+export function mixedTreeTestPaths(changed: readonly ChangedPath[], commands: readonly string[]): string[] {
+	const entries = changed.filter((entry) =>
+		(entry.status === "A" || entry.status === "M") && entry.path === changedRepoPath(entry.path) && !DOC_ROOT.test(entry.path));
+	const selected = new Set<string>();
+	const fallback = () => { for (const entry of entries) if (isTestLayoutPath(entry.path)) selected.add(entry.path); };
+	const applyTargets = (operands: readonly string[], exactAny: boolean) => {
+		for (const entry of entries) {
+			const testLike = isTestLayoutPath(entry.path);
+			for (const target of operands) {
+				if ((exactAny || testLike) && entry.path === target || (testLike && entry.path.startsWith(`${target}/`))) {
+					selected.add(entry.path);
+					break;
+				}
+			}
+		}
+	};
+	for (const command of commands) {
+		const invocations = testRunnerInvocations(command);
+		if (invocations.length === 0) {
+			const operands = commandPathOperands(command);
+			if (operands.length === 0) fallback();
+			else applyTargets(operands, false);
+			continue;
+		}
+		for (const operands of invocations) {
+			if (operands.length === 0) fallback();
+			else applyTargets(operands, true);
+		}
+	}
+	return entries.filter(({ path }) => selected.has(path)).map(({ path }) => path);
+}
+
+/** MIXEDWITNESS1: repo test paths in NUL-separated diff output, including app test dirs and scripts/sandbox/tests. */
+export function witnessTestPaths(output: string): string[] {
+	const selected: string[] = [];
+	for (const raw of output.split("\0")) {
+		if (raw === "" || raw !== changedRepoPath(raw)) continue;
+		if (isTestLayoutPath(raw)) selected.push(raw);
+	}
+	return selected;
 }
 
 function succeeded(result: RunResult): boolean {
@@ -183,7 +315,8 @@ export async function replayWitnesses(witnesses: readonly Witness[], options: Wi
 		return dir;
 	};
 	const restoreTests = async (dir: string, paths: string[]) => paths.length === 0 || succeeded(await git(dir, ["--literal-pathspecs", "checkout", "--quiet", exportCommit, "--", ...paths], 120));
-	const testPaths = changed.filter(({ status, path }) => (status === "A" || status === "M") && isTestOrDocPath(path) && !DOC_ROOT.test(path) && (TEST_ROOT.test(path) || TEST_BASENAME.test(path.slice(path.lastIndexOf("/") + 1))));
+	const mixedPaths = new Set(mixedTreeTestPaths(changed, witnesses.map(({ command }) => command)));
+	const testPaths = changed.filter(({ path }) => mixedPaths.has(path));
 	const vacuous: string[] = [];
 	const unjudged: string[] = [];
 	const pending: Witness[] = [];
@@ -250,7 +383,7 @@ export async function replayWitnesses(witnesses: readonly Witness[], options: Wi
 		} else record(w, evidence, phase);
 	}
 	if (pending.length > 0 && parent !== null) {
-		const paths = testPaths.filter(({ path }) => path.startsWith("tests/")).map(({ path }) => path);
+		const paths = testPaths.map(({ path }) => path);
 		const dir = directories.get(parent)!;
 		const ready = paths.length > 0 && await restoreTests(dir, paths);
 		for (const w of pending) {
