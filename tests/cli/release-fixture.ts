@@ -94,9 +94,9 @@ export function copyImportedScripts(root: string, repo: string): string[] {
 			const target = resolve(dirname(file), specifier);
 			const rel = relative(root, target);
 			if (!rel.startsWith("scripts/") || rel.startsWith("scripts/../")) continue;
+			if (!existsSync(target)) throw new Error(`release fixture is missing script imported by src: ${rel} (from ${relative(root, file)})`);
 			// The fixture installs this hook checker from ROOT; shipping it in the candidate tree would declare kit README policy.
 			if (rel === "scripts/readme-check.ts") continue;
-			if (!existsSync(target)) throw new Error(`release fixture is missing script imported by src: ${rel} (from ${relative(root, file)})`);
 			const destination = join(repo, rel);
 			if (!existsSync(destination)) {
 				mkdirSync(dirname(destination), { recursive: true });

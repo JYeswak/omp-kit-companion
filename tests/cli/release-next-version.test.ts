@@ -19,13 +19,15 @@ afterAll(cleanupAllOwnedTmp, fixtureDeadlineS(120) * 1_000);
 // NEXTVERSION1 (ompkit-d8qic): see ./release-fixture.ts for the shared published-release fixture.
 const finalReleaseReceipt = '\nif [ "$INSTALLED" = 1 ]; then\n\treceipt installed "$URL" "$RUN_ID"';
 
-test("planted missing script imported by src is reported by name", () => {
+test("planted missing script imported by src, including readme-check.ts, is reported by name", () => {
 	const tmp = ownedTmp("release-fixture-missing-script");
 	try {
 		mkdirSync(join(tmp.path, "src"), { recursive: true });
 		mkdirSync(join(tmp.path, "scripts"), { recursive: true });
 		writeFileSync(join(tmp.path, "src", "uses.ts"), 'import { missing } from "../scripts/absent-helper.ts";\n');
 		expect(() => copyImportedScripts(tmp.path, join(tmp.path, "repo"))).toThrow("scripts/absent-helper.ts");
+		writeFileSync(join(tmp.path, "src", "uses.ts"), 'import { missing } from "../scripts/readme-check.ts";\n');
+		expect(() => copyImportedScripts(tmp.path, join(tmp.path, "repo"))).toThrow("scripts/readme-check.ts");
 	} finally {
 		tmp.cleanup();
 	}
