@@ -60,6 +60,10 @@ test("a candidate that breaks an unowned selected test is sent back as rework wi
 	// Broken unowned selected test -> rework before any reviewer spawns.
 	const h = await makeHarness({ files: FILES("tests/pins.test.ts", PIN_TEST) });
 	h.mkBead("kit-st1", { paths: OWNED });
+	const row = join(h.dir, "br-kit-st1.json");
+	const rows = JSON.parse(readFileSync(row, "utf8")) as { description: string }[];
+	rows[0]!.description += "\nEXISTING TESTS THAT PIN THIS: tests/pins.test.ts is re-pinned by this fixture.\n";
+	writeFileSync(row, JSON.stringify(rows));
 	const packets = join(h.dir, "builder-packets.jsonl");
 	const done = await h.run("run", flags(h, "kit-st1"), { OMP_BUILDER_PACKET_LOG: packets });
 	const ledger = ledgerOf(h, "kit-st1");

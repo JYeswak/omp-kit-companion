@@ -37,7 +37,8 @@ import { readTrackerStreak, renderStats, type StreakSummary } from "./pipeline-s
 export { renderStats, STREAK_MILESTONES } from "./pipeline-stats.ts";
 export type { StatsRow } from "./pipeline-stats.ts";
 export type { StreakSummary };
-import { buildBeadPacket, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
+import { buildBeadPacket, FORBIDDEN_READS, PACKET_BUDGET_BYTES, packetContextFromDescription, PacketError, type BeadPacketInput, type PacketContext, type PacketRole } from "./bead-packet.ts";
+import { declaredTestChangesFromDescription, immutabilityCandidateCount, TEST_IMMUTABILITY_FAIL_PREFIX, TEST_IMMUTABILITY_UNKNOWN_PREFIX, testImmutabilityProblemFor, testImmutabilityWorstTail } from "./test-immutability.ts";
 import { providerRefused, providerTransient, providerUnavailable, providerRequestId, providerRetryBackoff, roleDeferFrom } from "./provider-retry.ts";
 import { ensureVerifierCheckout } from "./verifier-checkout.ts";
 import { buildRolePrompt } from "./role-prompt.ts";
@@ -269,6 +270,7 @@ export interface PipelineLedger {
 	frontendGate?: FrontendGateRecord;
 	/** Observations only: admission never depends on these optional ledger fields. */
 	landReviewReady?: LandReviewReady;
+	testImmutability?: string[]; // TESTIMMUT1 lines from the first review, carried to the second reviewer packet.
 	landHadRefusal?: true;
 	/** --reuse-candidate (ompkit-zakmy): the archived approved candidate this attempt adopts instead of building; kept until adopted so a deferral or resume never rebuilds it. */
 	reuseSource?: ReuseSource;
@@ -456,14 +458,12 @@ function findOnPath(env: Env, name: string): string | null {
 	}
 	return null;
 }
-
 /** Board CLI honors the kit-wide OMP_KIT_BOARD_CLI override (diagnostics precedent). */
 function boardBin(env: Env): string {
 	const override = env["OMP_KIT_BOARD_CLI"];
 	if (override !== undefined && override.trim() !== "") return override;
 	return bin(env, "PIPELINE_VB", "vb");
 }
-
 export const ledgerPathFor = makeLedgerLocator(
 	(bead) => new PipelineRefusal("INVALID_BEAD", `refusing bead id ${JSON.stringify(bead)}; want 1-64 chars of A-Za-z0-9._-`),
 );
@@ -480,11 +480,9 @@ function guardedLedgerRead(path: string): PipelineLedger | null {
 	}
 	throw new PipelineRefusal("LEDGER_CORRUPT", `invalid schema-1 ledger ${path}`);
 }
-
 export function readLedger(path: string): PipelineLedger | null {
 	try { return guardedLedgerRead(path); } catch { return null; }
 }
-
 // CANCELADMIT1: stale writers cannot replace a cancelled checkpoint.
 class PipelineCancelled extends Error {
 	readonly state: TerminalState;
@@ -497,10 +495,8 @@ class PipelineCancelled extends Error {
 		this.late = late;
 	}
 }
-
 const LEDGER_DURABILITY = { mode: 0o600, durability: "full" } as const;
 const builderIntent = new WeakMap<PipelineLedger, { path: string; binding: IntentBinding; revision: string; resultDigest: string }>();
-
 function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
 	seatRunScope.getStore()?.signal?.throwIfAborted();
 	if (!ledger.state.startsWith("CANCELLED:")) {
@@ -523,13 +519,11 @@ function writeLedgerAtomic(path: string, ledger: PipelineLedger): void {
 	const bytes = Buffer.from(`${JSON.stringify(ledger, null, 2)}\n`);
 	atomicReplaceBytes(resolve(path), bytes, LEDGER_DURABILITY);
 }
-
 function sha256Hex(bytes: Uint8Array | string): string {
 	const hash = createHash("sha256");
 	hash.update(typeof bytes === "string" ? Buffer.from(bytes, "utf8") : Buffer.from(bytes));
 	return hash.digest("hex");
 }
-
 /** Seconds a fresh role checkout may take to become visible (an NFS mount can lag `ovnfs new` by seconds); PIPELINE_CHECKOUT_WAIT_S overrides. */
 const CHECKOUT_WAIT_DEFAULT_S = 5;
 const CHECKOUT_POLL_MS = 100;
@@ -557,12 +551,10 @@ async function awaitCheckoutVisible(ledger: PipelineLedger, env: Env, checkoutPa
 	}
 	if (waited) event(ledger, `checkout ${checkoutPath} became visible after ${String(Date.now() - started)}ms`);
 }
-
 /** Run the tracker CLI in the run's repository: `br` locates its tracker from the process directory, so every driver call passes `--repo`'s directory as cwd. */
 function brRun(env: Env, repo: string | undefined, argv: readonly string[], timeoutS: number): Promise<ChildRun> {
 	return sh([bin(env, "PIPELINE_BR", "br"), ...argv], { env, timeoutS, cwd: repo });
 }
-
 /** `sh` for a process the driver starts in a role checkout: a spawn that fails ENOENT is a recorded BLOCKED:spawn-failed, never an unhandled exception. */
 async function shSpawn(argv: string[], opts: ShellOptions, what: string): Promise<ChildRun> {
 	try {
@@ -575,13 +567,11 @@ async function shSpawn(argv: string[], opts: ShellOptions, what: string): Promis
 		throw error;
 	}
 }
-
 function seatOf(opts: PipelineRunOptions, env: Env): string {
 	const seat = (opts.seat ?? env["AGENT_NAME"] ?? "").trim();
 	if (OWNER_SEAT_PATTERN.test(seat)) return seat;
 	throw new PipelineRefusal("NO_SEAT_IDENTITY", "pipeline needs a valid checkout owner: pass --actor/--seat NAME or export AGENT_NAME; nothing was admitted");
 }
-
 /** The seat's own default, used after explicit models and configured role defaults. */
 export function readSeatDefaultModel(seat: string, env: Env): string | null {
 	const profilesDir = env["OMP_PROFILES_DIR"] ?? (env["HOME"] !== undefined && env["HOME"] !== "" ? join(env["HOME"], ".omp", "profiles") : null);
@@ -605,14 +595,12 @@ export function readSeatDefaultModel(seat: string, env: Env): string | null {
 	}
 	return fallback;
 }
-
 function roleModelOverride(role: PacketRole, opts: RoleModelChoice, env: Env): string | undefined {
 	const flag = role === "builder" ? opts.builderModel : role === "reviewer" ? opts.reviewerModel : opts.verifierModel;
 	if (flag?.trim()) return flag.trim();
 	const fromEnv = env[`PIPELINE_${role.toUpperCase()}_MODEL`] ?? env["PIPELINE_MODEL"];
 	return fromEnv?.trim() || undefined;
 }
-
 function modelLabsFor(env: Env): ModelLabs | null {
 	try {
 		return loadModelLabs(env["PIPELINE_MODEL_LABS"]);
@@ -620,7 +608,6 @@ function modelLabsFor(env: Env): ModelLabs | null {
 		throw new PipelineRefusal("MODEL_LABS_INVALID", "cannot read the model-labs policy; check config/model-labs.toml or PIPELINE_MODEL_LABS");
 	}
 }
-
 /** Flag, role/global env, configured role default, then the seat profile. Never invent a provider. */
 function roleModelSpec(role: PacketRole, opts: RoleModelChoice, env: Env, seat: string, config?: ModelLabs | null): string {
 	const override = roleModelOverride(role, opts, env);
@@ -2089,7 +2076,7 @@ async function spawnRole(
 	env: Env,
 	timeoutS: number,
 	cwd: string,
-	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[]; changedPaths?: readonly string[]; deferFrom?: DeferFrom },
+	opts?: { label?: string; model?: string; promptSuffix?: string; fallbackModels?: string[]; changedPaths?: readonly string[]; acceptanceTail?: readonly string[]; deferFrom?: DeferFrom },
 ): Promise<RoleSpawn> {
 	// Keep the second reviewer's model fallback cursor independent of the first reviewer.
 	let spawnModel = opts?.model;
@@ -2141,7 +2128,7 @@ async function spawnRole(
 			// A path per physical launch, not per role/attempt; even a fallback has a new destination.
 			const resultFile = join(owned.path, `${randomUUID()}.result.json`);
 			const wire = { ...input, role, output: { ...input.output, resultFile } };
-			const { packet } = reviewPaths === undefined ? buildBeadPacket(wire) : fitReviewerPacket(wire, reviewPaths);
+			const { packet } = reviewPaths === undefined ? buildBeadPacket(opts?.acceptanceTail === undefined ? wire : { ...wire, acceptance: [...wire.acceptance, ...opts.acceptanceTail] }) : fitReviewerPacket(wire, reviewPaths, opts?.acceptanceTail);
 			let prompt = buildRolePrompt(role, JSON.stringify(packet), { bead: ledger.bead, agent: label, model, attempt: ledger.attempt, parentSha: ledger.parent });
 			if (opts?.promptSuffix !== undefined) prompt += opts.promptSuffix;
 			promptBytes = new TextEncoder().encode(prompt).length;
@@ -2479,7 +2466,10 @@ async function prepareParentCheckout(ledger: PipelineLedger, env: Env, timeoutS:
 	}
 	return at;
 }
-
+/** TESTIMMUT1 (ompkit-3yr0t): parent-version test proof before review; FAIL and UNKNOWN rework unless waived. Tests load this module through process.env.PIPELINE_MODULE, the seam the planted box points at the parent copy. */
+export async function testImmutabilityProblem(ledger: PipelineLedger, env: Env, acceptance: BeadAcceptance, timeoutS: number, declared?: readonly string[]): Promise<{ lines: string[]; rework: string | null }> {
+	return testImmutabilityProblemFor(ledger, env, acceptance, timeoutS, declared, { runGit, shSpawn, prepareParentCheckout, event: (line) => event(ledger, line), refuse: (code, message) => new PipelineRefusal(code, message) });
+}
 /**
  * Judge the builder's candidate against the notes gate before any reviewer is
  * spawned: one commit on the parent, exactly one `Bead:` line and it is the
@@ -2595,9 +2585,10 @@ function changedPathsEntry(paths: readonly string[], shown: number): string {
 	const more = rest > 0 ? `${shown > 0 ? "," : ""}+${String(rest)} more (git diff --name-only)` : "";
 	return `CHANGED_PATHS:${paths.slice(0, shown).join(",")}${more}`;
 }
+// TESTIMMUT1 sizing lives with the station module; the probe adds TEST_IMMUTABILITY_WORST_TAIL below.
 /** Fit against the wire destination, retaining the largest packet already built. */
-function fitReviewerPacket(wire: BeadPacketInput, paths: readonly string[]) {
-	const make = (shown: number) => buildBeadPacket({ ...wire, acceptance: [...wire.acceptance, changedPathsEntry(paths, shown)] });
+function fitReviewerPacket(wire: BeadPacketInput, paths: readonly string[], tail: readonly string[] = []) {
+	const make = (shown: number) => buildBeadPacket({ ...wire, acceptance: [...wire.acceptance, changedPathsEntry(paths, shown), ...tail] });
 	const fit = (shown: number) => {
 		try { return make(shown); }
 		catch (error) {
@@ -2620,7 +2611,7 @@ function reviewerPacketProbe(ledger: PacketLedger, acceptance: BeadAcceptance, r
 	// Same root and widths as ownedTmp's reviewer directory and the UUID result file, without allocating either.
 	const resultFile = join(localScratchRoot(ownedTmpRoot()).root, `pipeline-reviewer.${process.pid}.xxxxxx`, `${"0".repeat(36)}.result.json`);
 	const input = reviewerPacketInput(ledger, acceptance, resultDir, resultFile, { candidate: HEX64_WORST_CASE, diffHash: HEX64_WORST_CASE, checkoutPath }, PITFALL_FEEDER_WORST_CASE);
-	return { ...input, role: "reviewer", acceptance: [...input.acceptance, "CHANGED_PATHS:+99999 more (git diff --name-only)"] };
+	return { ...input, role: "reviewer", acceptance: [...input.acceptance, "CHANGED_PATHS:+99999 more (git diff --name-only)", ...testImmutabilityWorstTail(immutabilityCandidateCount(ledger.paths))] };
 }
 function packetProbes(ledger: PacketLedger, acceptance: BeadAcceptance, resultDir: string): BeadPacketInput[] {
 	return [
@@ -2850,6 +2841,7 @@ export interface BeadFields {
 	newPaths?: string[]; plantParentDecl?: PlantParentDecl | null; plantParentProblem?: string | null;
 	/** DERIVEPATHS1: acceptance-derived owned paths when the bead declares no `paths:` line; `admissibility` refuses a missing token or no named file. */
 	derivation?: PathDerivation;
+	declaredTestChanges?: string[]; // TESTIMMUT1: description's EXISTING TESTS THAT PIN THIS paragraph lines; a named changed test file waives a FAIL.
 }
 function asText(value: unknown): string {
 	if (typeof value === "string") return value;
@@ -2879,6 +2871,7 @@ function beadRow(doc: unknown): Record<string, unknown> {
 	if (doc !== null && typeof doc === "object") return doc as Record<string, unknown>;
 	return {};
 }
+
 
 /** Read the bead's own fields (acceptance + description + labels) from the tracker. BEADREADNOLOCK1: the lock wait is bounded, the data source is unchanged, and the flag trails the subcommand because a fixture tracker dispatches on `$1`/`$2` (a leading flag broke the FRONTENDGATE1 control). */
 export async function readBeadFields(env: Env, bead: string, timeoutS: number, repo?: string, readonly = false): Promise<BeadFields & { sizing: SizingBead }> {
@@ -2921,6 +2914,7 @@ export async function readBeadFields(env: Env, bead: string, timeoutS: number, r
 		assignee,
 		status,
 		externalRef, plantParentDecl: parsePlantParent(description), sizing: { id: row["id"], description, acceptanceText, dependents: row["dependents"] },
+		declaredTestChanges: declaredTestChangesFromDescription(description),
 		...(updatedAt === undefined ? {} : { updatedAt }),
 		liveBoxes: installed.boxes,
 		liveUnrunnable: installed.unrunnable,
@@ -2981,7 +2975,7 @@ export async function bindDiffHash(env: Env, cwd: string, parent: string, candid
 async function reviewerStation(
 	ledger: PipelineLedger,
 	env: Env,
-	opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworks: number },
+	opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; reworks: number; extraAcceptance?: readonly string[] },
 ): Promise<"approve" | { rework: string }> {
 	ledger.state = "REVIEWING";
 	const checkout = ledger.checkouts.find((entry) => entry.role === "builder");
@@ -2998,7 +2992,7 @@ async function reviewerStation(
 		reviewerPacketInput(ledger, opts.acceptance, opts.resultDir, roleResultFile(opts.resultDir, ledger.bead, "reviewer"), { candidate, diffHash, checkoutPath: checkout?.path ?? ledger.repo }),
 		env,
 		roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)),
-		ledger.repo, { changedPaths: changed },
+		ledger.repo, { changedPaths: changed, ...(opts.extraAcceptance === undefined ? {} : { acceptanceTail: opts.extraAcceptance }) },
 	);
 	const file = spawn.file;
 	if (file.agent !== ledger.labels.reviewer) throw new PipelineRefusal("REVIEWER_LABEL_MISMATCH", `reviewer result names agent ${JSON.stringify(file.agent)}, not ${JSON.stringify(ledger.labels.reviewer)}`);
@@ -3132,7 +3126,7 @@ async function secondReviewerStation(
 	ledger: PipelineLedger,
 	env: Env,
 	opened: string,
-	opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; candidate: string; diffHash: string; checkoutPath: string; changed: readonly string[] },
+	opts: { timeoutS: number; resultDir: string; acceptance: BeadAcceptance; candidate: string; diffHash: string; checkoutPath: string; changed: readonly string[]; extraAcceptance?: readonly string[] },
 ): Promise<string> {
 	const label = secondReviewerLabel(ledger);
 	const token = randomUUID();
@@ -3158,7 +3152,7 @@ async function secondReviewerStation(
 	const usageBefore = { calls: ledger.roles.reviewer.calls, tokens: ledger.roles.reviewer.tokens, uncachedTokens: ledger.roles.reviewer.uncachedTokens, workspace: ledger.roles.reviewer.workspace };
 	const packet = reviewerPacketInput(ledger, opts.acceptance, opts.resultDir, secondReviewerResultFile(opts.resultDir, ledger.bead), opts);
 	const spawn = await spawnRole(ledger, "reviewer", packet, env, roleTimeout("reviewer", opts.timeoutS, env, recordedReplaySeconds(ledger)), ledger.repo, {
-		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick), changedPaths: opts.changed, deferFrom: "LANDING",
+		label, model: pick, promptSuffix: secondReviewerPromptSuffix(token), fallbackModels: pool.filter((model) => model !== pick), changedPaths: opts.changed, acceptanceTail: opts.extraAcceptance, deferFrom: "LANDING",
 	});
 	ledger.roles.reviewer.calls = usageBefore.calls;
 	ledger.roles.reviewer.tokens = usageBefore.tokens;
@@ -3196,7 +3190,6 @@ async function secondReviewerStation(
 	await reportGate(env, ledger, "reviewer", `APPROVE ${opts.candidate.slice(0, 12)} ${opts.diffHash.slice(0, 12)} second ${label}`, opts.timeoutS, `reviewer:${label}`);
 	return accepted;
 }
-
 /**
  * Evidence and box dispositions (FrankenGit ideas 1-2). Every acceptance box
  * gets exactly one disposition; the driver replay marks them satisfied with
@@ -4225,7 +4218,7 @@ async function landStation(ledger: PipelineLedger, env: Env, timeoutS: number, c
 					try {
 						ledger.secondReview = await secondReviewerStation(ledger, env, opened, {
 							timeoutS, resultDir: ctx.resultDir, acceptance: ctx.acceptance,
-							candidate, diffHash, checkoutPath: diffCwd, changed,
+							candidate, diffHash, checkoutPath: diffCwd, changed, extraAcceptance: ledger.testImmutability,
 						});
 					} catch (error) {
 						if (error instanceof PipelineDeferral) throw error;
@@ -5987,14 +5980,21 @@ async function runBeadPipelineArmed(opts: PipelineRunOptions, env: Env, leaseFd:
 					const ratchetProblem = formatProblem === null ? await kitlibRatchetProblem(ledger, env, timeoutS) : null;
 					const redProblem = formatProblem === null && ratchetProblem === null ? await controlRedProblem(ledger, env, acceptance, timeoutS) : null;
 					const ceilingProblem = formatProblem === null && ratchetProblem === null && redProblem === null ? await moduleCeilingReworkReason({ parent: ledger.parent, candidate: ledger.shas.candidate, builderCwd: ledger.checkouts.find((entry) => entry.role === "builder")?.path ?? null, ownedPaths: ledger.paths, runGit: (cwd, args) => runGit(env, cwd, args, timeoutS) }) : null;
-					const problem = formatProblem ?? ratchetProblem ?? redProblem ?? ceilingProblem ?? (await staleTestRework(ledger, env, timeoutS, (message) => event(ledger, message), { runGit, bringCandidateIntoRepo, checkoutName, bin, awaitCheckoutVisible, shSpawn, sh, refuse: (code, message) => new PipelineRefusal(code, message) })) ?? null;
-					const problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : ceilingProblem !== null ? "module size ceiling" : "stale test";
+					let problem = formatProblem ?? ratchetProblem ?? redProblem ?? ceilingProblem ?? (await staleTestRework(ledger, env, timeoutS, (message) => event(ledger, message), { runGit, bringCandidateIntoRepo, checkoutName, bin, awaitCheckoutVisible, shSpawn, sh, refuse: (code, message) => new PipelineRefusal(code, message) })) ?? null;
+					let problemKind = formatProblem !== null ? "commit format" : ratchetProblem !== null ? "kitlib ratchet" : redProblem !== null ? "control red-green proof" : ceilingProblem !== null ? "module size ceiling" : "stale test";
 					try {
 						if (problem === null) {
 							setActiveInterruptedStation(INTERRUPTED.reviewing);
-							const judged = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks });
+							const immutability = await testImmutabilityProblem(ledger, env, acceptance, timeoutS, fields.declaredTestChanges), judged = await reviewerStation(ledger, env, { timeoutS, resultDir: opts.resultDir, acceptance, reworks, extraAcceptance: immutability.lines }); ledger.testImmutability = immutability.lines;
 							vote = judged === "approve" ? "approve" : "rework";
 							if (judged !== "approve") reviewerReason = judged.rework;
+							if (immutability.rework !== null) {
+								vote = "rework"; problem = immutability.rework; problemKind = "test immutability";
+								const failLine = immutability.lines.find((line) => line.startsWith(TEST_IMMUTABILITY_FAIL_PREFIX)), unknownLine = immutability.lines.find((line) => line.startsWith(TEST_IMMUTABILITY_UNKNOWN_PREFIX));
+								const failFile = failLine === undefined ? "" : failLine.slice(TEST_IMMUTABILITY_FAIL_PREFIX.length).trim(), unknownFile = unknownLine === undefined ? "" : unknownLine.slice(TEST_IMMUTABILITY_UNKNOWN_PREFIX.length).trim();
+								if (failLine !== undefined) event(ledger, `test immutability FAIL ${failFile}: reviewer verdict discarded until GATEAPPROVE1's separate approval exists`);
+								else event(ledger, `test immutability UNKNOWN ${unknownFile}: reviewer verdict discarded until the modified test file is runnable and classified`);
+							}
 						} else {
 							event(ledger, `${problemKind} refused before review: ${problem}`);
 							vote = "rework";
