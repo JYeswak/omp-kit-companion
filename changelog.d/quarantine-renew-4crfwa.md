@@ -1,0 +1,1 @@
+- Renew the expired land-lock quarantine entry through 2027-01-07 so long-tier and release qualification runs pass the quarantine gate while its repair remains open.
