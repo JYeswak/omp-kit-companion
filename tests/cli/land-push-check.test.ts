@@ -1,9 +1,10 @@
-// Affected-test source dependencies: src/land.ts
+// Affected-test source dependencies: src/land.ts, src/land-check-receipt.ts
 import { expect, setDefaultTimeout, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fixtureDeadlineS } from "./fixture-process.ts";
-import { command, expectLandSchema, fixture, git, landArgs, remoteHead } from "./private-index-land.helpers.ts";
+import { command, expectLandSchema, fixture, git, landArgs, registerPushCheck, remoteHead } from "./private-index-land.helpers.ts";
 
 setDefaultTimeout(Math.round(fixtureDeadlineS(90) * 1000));
 
@@ -97,4 +98,59 @@ test("LANDPUSHENV1 push-env: land passes the original repository and actual push
 	expect([work, realpathSync(work)]).toContain(recordedRepo);
 	expect(recordedRepo).not.toContain("exact-parent-");
 	expect(recordedSha).toBe(data.pushed_sha);
+});
+
+test("BOXRECEIPT1-control: land writes exact push-check receipt before push and passes OMP_LAND_CHECK_RECEIPT", () => {
+	const { work, fakeBin } = fixture();
+	mkdirSync(join(work, "scripts"), { recursive: true });
+	mkdirSync(join(work, ".githooks"), { recursive: true });
+	const runnerText = "#!/usr/bin/env node\nprocess.exit(0);\n";
+	const baselineText = JSON.stringify({
+		version: 1,
+		suites: [{ id: "lead", prefixes: ["apps/lead"], cwd: ".", command: ["true"], runner: "command", baseline: { status: "pass" } }],
+	}, null, 2) + "\n";
+	writeFileSync(join(work, "scripts", "scoped-pre-push-check.mjs"), runnerText);
+	writeFileSync(join(work, ".githooks", "scoped-pre-push-baseline.json"), baselineText);
+	git(work, ["add", "--", "scripts/scoped-pre-push-check.mjs", ".githooks/scoped-pre-push-baseline.json"]);
+	git(work, ["commit", "-m", "add scoped pre-push fixture [test]"]);
+	git(work, ["push", "origin", "HEAD:refs/heads/main"]);
+	const checkSha = registerPushCheck(work, "#!/bin/sh\nexit 0\n");
+	const hooks = join(work, ".git", "hooks");
+	const observedPath = join(work, ".git", "land-receipt-path.txt");
+	const observedReceipt = join(work, ".git", "land-receipt-copy.json");
+	const hook = join(hooks, "pre-push");
+	writeFileSync(hook, `#!/bin/sh\nprintf '%s\\n' "$OMP_LAND_CHECK_RECEIPT" > ${JSON.stringify(observedPath)}\nif [ -n "$OMP_LAND_CHECK_RECEIPT" ] && [ -f "$OMP_LAND_CHECK_RECEIPT" ]; then cp "$OMP_LAND_CHECK_RECEIPT" ${JSON.stringify(observedReceipt)}; else : > ${JSON.stringify(observedReceipt)}; fi\n`, { mode: 0o755 });
+	chmodSync(hook, 0o755);
+	git(work, ["config", "core.hooksPath", hooks]);
+	mkdirSync(join(work, "apps", "lead"), { recursive: true });
+	writeFileSync(join(work, "apps", "lead", "lead.ts"), "export const lead = 1;\n");
+	const hold = [{ agent: "DarkFern", path: "apps/lead/lead.ts", exclusive: true, remaining_seconds: 3600 }];
+	const run = command(work, landArgs("apps/lead/lead.ts"), hold, { amDir: fakeBin });
+	expect(run.status, JSON.stringify(run.body)).toBe(0);
+	const data = run.body.data as { overall: string; pushed_sha: string };
+	expect(data.overall).toBe("PUSHED");
+	const receiptPath = join(git(work, ["rev-parse", "--absolute-git-dir"]).trim(), "omp-kit", "push-check-receipt.json");
+	expect(readFileSync(observedPath, "utf8").trim()).toBe(receiptPath);
+	const receipt = JSON.parse(readFileSync(observedReceipt, "utf8")) as Record<string, unknown>;
+	expect(receipt.version).toBe(1);
+	expect(receipt.commit).toBe(data.pushed_sha);
+	expect(receipt.tree).toBe(git(work, ["rev-parse", "--verify", `${data.pushed_sha}^{tree}`]).trim());
+	const changed = git(work, ["diff", "--name-only", "--diff-filter=ACDMRTUXB", `${data.pushed_sha}^1`, data.pushed_sha]).trim().split("\n").sort();
+	expect(receipt.changed_paths).toEqual(changed);
+	expect(receipt.check_sha256).toBe(checkSha);
+	expect(receipt.runner_sha256).toBe(createHash("sha256").update(runnerText).digest("hex"));
+	expect(receipt.baseline_sha256).toBe(createHash("sha256").update(baselineText).digest("hex"));
+	expect(receipt.suites).toEqual(["lead"]);
+	expect(receipt.rc).toBe(0);
+	expect(receipt.source).toBe("omp-kit-land");
+	expect(receipt.mode).toBe("patch");
+	expect(typeof receipt.tool_version).toBe("string");
+});
+
+test("BOXRECEIPT1-planted: land module exports the push-check receipt writer and env name", async () => {
+	const moduleUrl = process.env.LAND_CHECK_RECEIPT_MODULE ?? new URL("../../src/land-check-receipt.ts", import.meta.url).href;
+	const land = await import(moduleUrl);
+	expect(typeof land.writeLandCheckReceipt).toBe("function");
+	expect(typeof land.landCheckReceiptPath).toBe("function");
+	expect(land.LAND_CHECK_RECEIPT_ENV).toBe("OMP_LAND_CHECK_RECEIPT");
 });
