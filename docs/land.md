@@ -136,6 +136,14 @@ mode alone does not establish full UDS adoption or replace its reviewed publishe
 
 ## Exact-parent mode (LANDSIBLING1)
 
+A repository declares its pull-request CI gate in `.omp/pr-ci.json` on
+`origin/main`. Its optional `required_checks` array (alias `checks`) names the
+checks that must each have a passing row in the declared workflows; when the
+array is absent, every job of the trusted workflow file at
+`origin/main:.github/workflows/<workflow>.yml` must have a passing row and any
+missing, skipped, cancelled, pending or failing job refuses the reuse. The
+batch default and kit-default routes keep the legacy `cli-contracts` join.
+
 `omp-kit land --exact-parent SHA --apply --yes` publishes one already-reviewed
 commit whose sole parent is fresh `origin/main` while the canonical local
 `main` holds unpushed commits that must stay held. Path and patch modes refuse

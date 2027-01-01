@@ -15,7 +15,10 @@ import { run as kitlibRun, runSync as kitlibRunSync } from "./kitlib/run.ts";
 import { recordCandidateReview } from "./pr-review-state.ts";
 import { wipBranchFor } from "./wip-branch.ts";
 import { hooksDirHasTrustedKitMembers, installedHookRepos } from "./hook-refresh.ts";
-import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, isCiWorkflow, priorPolicyVerdict } from "./pr-dispatch.ts";
+import { closureMismatch, combineVerdicts, dispatchGate, dispatchVerdict, isCiWorkflow, priorPolicyVerdict, workflowPath } from "./pr-dispatch.ts";
+import { declaredExpectedJobs, expectedJobsVerdict, FAILED_CONCLUSIONS, parsePrCiDeclaration, requiredChecksVerdict, type PrCiWorkflows, type ScopedRow } from "./pr-ci-declared.ts";
+export { workflowExpectedJobs } from "./pr-ci-declared.ts";
+export type { PrCiSourceKind, PrCiWorkflows } from "./pr-ci-declared.ts";
 import { resolveLiveSeat } from "./live-seat.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
@@ -34,11 +37,6 @@ export interface PrCiVerdict {
 }
 
 interface GhRun { rc: number | null; stdout: Uint8Array; stderr: Uint8Array }
-
-// Static lookup tables: a membership test over a fixed vocabulary.
-const FAILED_CONCLUSIONS: Record<string, true> = {
-	FAILURE: true, CANCELLED: true, TIMED_OUT: true, ACTION_REQUIRED: true, STARTUP_FAILURE: true, STALE: true,
-};
 
 /**
  * PRHOOKGATE1 (ompkit-y6j5k.2.2): the push must be judged by the same member bytes the canonical chain
@@ -301,9 +299,7 @@ function kitDefaultWorkflows(repo: string): KitDefaults {
 	return kitDefaultsFor(repos, repoIdentity(repo));
 }
 
-export type PrCiWorkflows =
-	| { kind: "declared"; names: string[]; source: string; missing: string[] }
-	| { kind: "unavailable"; why: string };
+// PR_CI_MODULE is the plant-parent seam marker for tests that load this module's parent copy.
 
 /**
  * PRWORKFLOWID1 (ompkit-hiy4r): a repository's required PR CI workflow is declared in a tracked file, and
@@ -341,20 +337,13 @@ export function prCiWorkflows(repo: string): PrCiWorkflows {
 		if ("why" in kit) return { kind: "unavailable", why: kit.why };
 		const names = kit.names.length > 0 ? kit.names : [...DEFAULT_PR_CI_WORKFLOWS];
 		return { kind: "declared", names, source: kit.names.length > 0 ? "kit-default" : "default",
+			sourceKind: kit.names.length > 0 ? "kit-default" : "default", requiredChecks: null,
 			missing: kit.names.length > 0 ? missing(names) : [] };
 	}
 	const parsed = parseJson(encoder.encode(shown.out));
-	const record = rowObject(parsed);
-	const list = record === null ? undefined : record.workflows;
-	if (!Array.isArray(list) || list.length === 0)
-		return { kind: "unavailable", why: `${PR_CI_DECLARATION} on origin/main does not carry a non-empty "workflows" array` };
-	const names: string[] = [];
-	for (const entry of list) {
-		if (typeof entry !== "string" || entry.trim() === "" || !/^[A-Za-z0-9._/-]+$/.test(entry.trim()))
-			return { kind: "unavailable", why: `${PR_CI_DECLARATION} on origin/main has an entry that is not a plain workflow name` };
-		names.push(entry.trim().toLowerCase());
-	}
-	return { kind: "declared", names, source: `origin/main:${PR_CI_DECLARATION}`, missing: missing(names) };
+	const declaration = parsePrCiDeclaration(parsed, PR_CI_DECLARATION);
+	if ("why" in declaration) return { kind: "unavailable", why: declaration.why };
+	return { kind: "declared", names: declaration.names, source: `origin/main:${PR_CI_DECLARATION}`, sourceKind: "file", requiredChecks: declaration.requiredChecks, missing: missing(declaration.names) };
 }
 
 export function rowObject(row: unknown): Record<string, unknown> | null {
@@ -593,30 +582,28 @@ export function prCiForCommit(repo: string, sha: string): PrCiVerdict {
 					return { state: "unavailable" as const, sha, pr: found.pr, url: found.url, detail: untrusted, failed: [] };
 				const previous = priorPolicyVerdict(repo, route, sha, found.pr, found.url);
 				if (previous.state !== "green") return { ...previous, detail: `${untrusted}; ${previous.detail}` };
-				const proposed = rollupVerdict(repo, sha, found.pr, found.url, route.workflow, true);
+				const proposed = rollupVerdict(repo, sha, found.pr, found.url, route.workflow, true, false, declared);
 				return proposed.state === "green" ? { ...proposed, detail: `${previous.detail}; ${proposed.detail}` } : proposed;
 			}
 			return route.kind === "dispatch"
 				? dispatchVerdict(repo, sha, route, found.pr, found.url, headBranch)
-				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow, false, detail.differsFromMain === true);
+				: rollupVerdict(repo, sha, found.pr, found.url, route.workflow, false, detail.differsFromMain === true, declared);
 		});
 		return withBase(combineVerdicts(perRoute));
 	}
-	return withBase(rollupVerdict(repo, sha, found.pr, found.url, gate[0] ?? ""));
+	return withBase(rollupVerdict(repo, sha, found.pr, found.url, gate[0] ?? "", false, false, declared));
 }
 
 /** One declared workflow's rollup reading: the pull-request path, scoped to that workflow alone. */
-function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string, requireJoin = false, pullRequestOnly = false): PrCiVerdict {
+function rollupVerdict(repo: string, sha: string, pr: number, url: string | null, workflow: string, requireJoin = false, pullRequestOnly = false, declared?: Extract<PrCiWorkflows, { kind: "declared" }>): PrCiVerdict {
 	const checks = gh(repo, ["pr", "checks", String(pr), "--json", "name,state,bucket,workflow,event"]);
 	if (checks === null) return { state: "unavailable", sha, pr: pr, url: url, detail: "the gh binary could not be started for pr checks", failed: [] };
 	if (checks.rc !== 0 && checks.rc !== 1 && checks.rc !== 8) return { state: "unavailable", sha, pr: pr, url: url, detail: `gh pr checks exited ${String(checks.rc)}`, failed: [] };
 	const rows = parseJson(checks.stdout);
 	if (!Array.isArray(rows)) return { state: "unavailable", sha, pr: pr, url: url, detail: "gh pr checks did not return a JSON array", failed: [] };
-	const failed: string[] = [];
-	let unsettled = 0;
-	let ciRows = 0;
-	let passed = 0;
-	let joined = false;
+	const fileDeclared = declared !== undefined && declared.sourceKind === "file";
+	const scopeNames = fileDeclared && declared.requiredChecks !== null ? declared.names : [workflow];
+	const scoped: ScopedRow[] = [];
 	for (const raw of rows) {
 		const row = rowObject(raw);
 		// A malformed row is not a pass: it makes the reading unavailable rather than silently dropped.
@@ -625,10 +612,24 @@ function rollupVerdict(repo: string, sha: string, pr: number, url: string | null
 		// the pull_request checks that ran for this PR; an explicit push or dispatch check on the same commit
 		// proves a different workflow ran. A row with no event field keeps the existing rollup contract.
 		if (pullRequestOnly && typeof row.event === "string" && row.event !== "pull_request") continue;
-		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "", [workflow])) continue;
+		if (!isCiWorkflow(typeof row.workflow === "string" ? row.workflow : "", scopeNames)) continue;
+		scoped.push({ name: typeof row.name === "string" ? row.name : "unnamed check", bucket: typeof row.bucket === "string" ? row.bucket : "" });
+	}
+	if (fileDeclared) {
+		if (declared.requiredChecks !== null)
+			return requiredChecksVerdict(sha, pr, url, scoped, declared.requiredChecks, declared.names.join(", "));
+		return expectedJobsVerdict(sha, pr, url, workflow, scoped, declaredExpectedJobs(workflow, workflowPath(repo, workflow), (path) => gitOut(repo, ["show", `origin/main:${path}`])));
+	}
+	// Legacy/default and kit-default paths keep the cli-contracts join and skipped tolerance exactly.
+	const failed: string[] = [];
+	let unsettled = 0;
+	let ciRows = 0;
+	let passed = 0;
+	let joined = false;
+	for (const row of scoped) {
 		ciRows++;
-		const name = typeof row.name === "string" ? row.name : "unnamed check";
-		const bucket = typeof row.bucket === "string" ? row.bucket : "";
+		const name = row.name;
+		const bucket = row.bucket;
 		if (bucket === "cancel") failed.push(`${name} (cancelled; re-run required)`);
 		else if (bucket === "fail" || FAILED_CONCLUSIONS[bucket] === true) failed.push(name);
 		// A skipped job is settled and cannot fail: a path-filtered or conditional job would otherwise hold a
