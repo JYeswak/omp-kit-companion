@@ -154,9 +154,6 @@ export const KNOWN_JOBS: Record<string, ServiceJobDef> = {
 	// command is operator data (fleet-watch.json `gateRationalize`: python3 gate_registry.py rationalize --out ...),
 	// so the kit never hardcodes a repo path; UNCONFIGURED until the operator sets it.
 	"gate-rationalize": { name: "gate-rationalize", label: "com.omp-kit.gate-rationalize", kind: "interval", intervalSeconds: 604800, runAtLoad: false, commandConfigKey: "gateRationalize" },
-	// AUTOCUT1 (ompkit-2uubn): hourly, cut a release from the newest origin/main commit with a full-suite PASS once
-	// the 12 h floor has passed, then install and read it back (scripts/autocut.sh run). Its command is operator
-	// data (fleet-watch.json `autocut`: sh <companion>/scripts/autocut.sh run --repo <companion>); UNCONFIGURED until set.
 	"autocut": { name: "autocut", label: "com.omp-kit.autocut", kind: "interval", intervalSeconds: 3600, runAtLoad: false, commandConfigKey: "autocut" },
 	// AUTOVERIFY1 (ompkit-hqn0r): every 5 min, the native close pass serially replays landed in_review beads under
 	// runHeavy admission with an independent verifier identity. No operator closePass argv is needed, so the ordinary
@@ -295,6 +292,7 @@ export function resolveOperatorCommand(home: string, key: string, configPath = f
 	if (cwd !== undefined && (!cleanArg(cwd) || !isAbsolute(cwd))) {
 		return { status: "INVALID", reason: `${key}.cwd must be an absolute path`, configPath };
 	}
+	if (key === "autocut" && argv.join(" ").includes("refs/remotes/origin/main") && /\barchive\b/.test(argv.join(" "))) return { status: "INVALID", reason: "AUTOCUT_LEGACY_ARCHIVE_MAIN: the autocut command still fetches mutable refs/remotes/origin/main through git archive; point it at the installed scripts/autocut-entry.sh", configPath };
 	return { status: "CONFIGURED", program: { argv: [...argv], cwd: typeof cwd === "string" ? cwd : home }, configPath };
 }
 
@@ -781,6 +779,7 @@ export interface RenderedPlist { label: string; text: string; launcher: string; 
 function configuredProgram(job: ServiceJobDef): ServiceProgram | null {
 	if (job.commandConfigKey === undefined) return null;
 	if (job.program === undefined) throw new Error(`${jobCodePrefix(job.name)}_UNCONFIGURED: ${job.name} has no ${job.commandConfigKey} command to render`);
+	if (job.name === "autocut" && job.program.argv.join(" ").includes("refs/remotes/origin/main") && /\barchive\b/.test(job.program.argv.join(" "))) throw new Error("AUTOCUT_LEGACY_ARCHIVE_MAIN: the autocut command still fetches mutable refs/remotes/origin/main through git archive; point it at the installed scripts/autocut-entry.sh");
 	return job.program;
 }
 
