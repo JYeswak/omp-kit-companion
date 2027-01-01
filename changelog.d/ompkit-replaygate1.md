@@ -1,0 +1,4 @@
+- Added: `scripts/check-bead-replayable.py` (REPLAYGATE1) refuses a bead whose acceptance is prose. Every checkbox box needs a backticked replay command and a named expected outcome, at least one box must be a planted negative, and a close reason must cite the export sha; `--bead`, `--json`, `--audit-history` and `--root DIR` are supported.
+- Changed: `scripts/close-guard.sh` runs the replay gate on every close (`--sub close`) and refuses prose acceptance, a missing planted negative, or a close reason with no export sha with `REPLAYGATE1` before the close reaches br.
+- Added: `--audit-history` reports the 2026-12-09 ratchet baseline (1,093 of 1,617 closed beads non-replayable, with its four reason counts) beside the live count.
+- Added: `docs/bead-acceptance-grammar.md` documents the replayable acceptance grammar, the expected-outcome predicates, the close reason sha rule and the checker modes.

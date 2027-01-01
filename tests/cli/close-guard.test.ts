@@ -42,7 +42,7 @@ async function setup() {
 		status: "in_progress", assignee: "DirectorDana", labels: [],
 		created_at: "2026-11-11T00:00:00Z", updated_at: "2026-11-11T00:00:00Z", created_by: ACTOR,
 		description: "WHAT: unpushed work. WHY: handoff fixture.",
-		acceptance_criteria: "- [ ] [a] [build] `printf ok` -> ok",
+		acceptance_criteria: "- [ ] [a] [build] `printf ok` -> ok; planted: fixture control",
 		dependencies: [], comments: [],
 	};
 	writeFileSync(join(dir, "bead.json"), JSON.stringify([bead]));

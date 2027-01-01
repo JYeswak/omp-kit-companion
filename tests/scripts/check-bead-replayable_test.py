@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Tests for scripts/check-bead-replayable.py (REPLAYGATE1, ompkit-14ice).
+
+Covers the built-in control corpus (per-reason counts), the bead check against a
+stub tracker, the planted refusal fixture naming the first offending line, the
+export-sha close-reason requirement, and the historical audit baseline.
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "check-bead-replayable.py"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+checker = _load("check_bead_replayable", SCRIPT)
+kitlib_tmp = _load("kitlib_tmp", ROOT / "scripts" / "kitlib_tmp.py")
+kitlib_run = _load("kitlib_run", ROOT / "scripts" / "kitlib_run.py")
+
+GOOD_ACCEPTANCE = (
+    "- [ ] [a] [build] control: the checker prints clean `printf clean` -> rc 0\n"
+    "- [ ] [b] [build] planted: a prose box is refused `printf '1 fail\\n'` -> rc 1"
+)
+EXPORT_SHA = "0123456789abcdef0123456789abcdef01234567"
+GOOD_REASON = f"verified by Reviewer (family: Test) on export {EXPORT_SHA}"
+
+
+class ReplayGateTest(unittest.TestCase):
+    def setUp(self) -> None:
+        scratch_root = ROOT / "var" / "agent-tmp"
+        scratch_root.mkdir(parents=True, exist_ok=True)
+        self._owned = kitlib_tmp.owned_tmp(
+            "replaygate-test", root=str(scratch_root), bead="ompkit-14ice"
+        )
+        self.tmp = Path(self._owned.path)
+        self.addCleanup(self._owned.cleanup)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.stub_show = self.tmp / "show.json"
+        self.stub_list = self.tmp / "list.json"
+        self.stub_show.write_text("[]\n", encoding="utf-8")
+        self.stub_list.write_text('{"issues": []}\n', encoding="utf-8")
+        stub = self.bin / "br"
+        stub.write_text(
+            "#!/bin/sh\n"
+            "case \"$1\" in\n"
+            "  list) cat \"$BR_STUB_LIST\" ;;\n"
+            "  *) cat \"$BR_STUB_SHOW\" ;;\n"
+            "esac\n",
+            encoding="utf-8",
+        )
+        os.chmod(stub, 0o755)
+
+    def _env(self) -> dict:
+        env = dict(os.environ)
+        env["PATH"] = f"{self.bin}{os.pathsep}{env.get('PATH', '')}"
+        env["BR_STUB_SHOW"] = str(self.stub_show)
+        env["BR_STUB_LIST"] = str(self.stub_list)
+        return env
+
+    def _cli(self, *args: str, cwd: Path | None = None, env: dict | None = None):
+        result = kitlib_run.run(
+            [sys.executable, str(SCRIPT), *args],
+            deadline_s=30,
+            cwd=str(cwd or ROOT),
+            env=env if env is not None else self._env(),
+            max_output_bytes=8 * 1024 * 1024,
+        )
+        out = (result.stdout + result.stderr).decode("utf-8", "replace")
+        return result.rc, out, result
+
+    def _write_show(self, bead: dict) -> None:
+        self.stub_show.write_text(json.dumps([bead]), encoding="utf-8")
+
+    # ---------------------------------------------------------------- controls
+
+    def test_control_json_flags_every_bad_shape_with_per_reason_counts(self) -> None:
+        rc, out, _ = self._cli("--json")
+        self.assertEqual(rc, 0, out)
+        doc = json.loads(out)
+        self.assertEqual(doc["schema"], "replaygate/v1")
+        self.assertEqual(doc["fail"], 0)
+        self.assertEqual(doc["counts"]["no-command"], 2)
+        self.assertEqual(doc["counts"]["no-expected-outcome"], 2)
+        self.assertEqual(doc["counts"]["no-planted-negative"], 1)
+        self.assertEqual(doc["counts"]["no-export-sha"], 1)
+        self.assertIn("0 fail", doc["summary"])
+
+    def test_control_text_prints_reason_counts_and_zero_fail(self) -> None:
+        rc, out, _ = self._cli()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("0 fail", out)
+        for reason in ("no-command", "no-expected-outcome", "no-planted-negative", "no-export-sha"):
+            self.assertIn(reason, out)
+
+    # ---------------------------------------------------------------- bead mode
+
+    def test_replayable_bead_with_planted_and_sha_passes(self) -> None:
+        self._write_show({
+            "id": "ompkit-0ckbe.23", "status": "closed",
+            "acceptance_criteria": (
+                "- [x] [a] [build] control: the doc check prints clean "
+                "`sh scripts/doc-status-check.sh .` -> rc 0 and prints \"clean\"\n"
+                "- [x] [b] [build] planted: the parent doc lacks front matter "
+                "`sh -c \"grep -q '^---$' docs/x.md\"` -> rc 1"
+            ),
+            "close_reason": "verified by VerifyCiFail on export 2fbe4d3c17: [a] clean; [b] rc 1",
+        })
+        rc, out, _ = self._cli("--bead", "ompkit-0ckbe.23")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("0 fail", out)
+
+    def test_prose_box_is_refused_naming_first_offending_line(self) -> None:
+        line = "- [ ] [a] [build] a prose sentence with no replay command"
+        self._write_show({
+            "id": "prose-1", "status": "closed",
+            "acceptance_criteria": line + "\n- [ ] [b] [build] another sentence",
+            "close_reason": GOOD_REASON,
+        })
+        rc, out, _ = self._cli("--bead", "prose-1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("acceptance line 1", out)
+        self.assertIn(json.dumps(line), out)
+        self.assertIn("no-command", out)
+
+    def test_backtick_without_expected_outcome_is_refused(self) -> None:
+        self._write_show({
+            "id": "no-outcome-1", "status": "closed",
+            "acceptance_criteria": (
+                "- [ ] [a] [build] control: `printf ok` describes this in prose\n"
+                "- [ ] [b] [build] planted: `printf '1 fail\\n'` -> rc 1"
+            ),
+            "close_reason": GOOD_REASON,
+        })
+        rc, out, _ = self._cli("--bead", "no-outcome-1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no-expected-outcome", out)
+
+    def test_missing_planted_negative_is_refused(self) -> None:
+        self._write_show({
+            "id": "no-plant-1", "status": "closed",
+            "acceptance_criteria": "- [ ] [a] [build] control: prints ok `printf ok` -> rc 0",
+            "close_reason": GOOD_REASON,
+        })
+        rc, out, _ = self._cli("--bead", "no-plant-1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no-planted-negative", out)
+
+    def test_close_reason_must_cite_export_sha(self) -> None:
+        self._write_show({
+            "id": "no-sha-1", "status": "in_review",
+            "acceptance_criteria": GOOD_ACCEPTANCE,
+            "close_reason": "",
+        })
+        rc, out, _ = self._cli("--bead", "no-sha-1", "--close-reason", "all green after a human read")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("no-export-sha", out)
+        rc, out, _ = self._cli("--bead", "no-sha-1", "--close-reason", GOOD_REASON)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("0 fail", out)
+
+    def test_close_reason_refusal_reports_all_reasons_at_once(self) -> None:
+        findings = checker.check_bead({
+            "id": "all-bad", "status": "in_review",
+            "acceptance_criteria": "- [ ] [a] [build] prose only",
+            "close_reason": "",
+        }, close_reason_override="closed without a sha")
+        reasons = {finding["reason"] for finding in findings}
+        self.assertEqual(
+            reasons,
+            {"no-command", "no-planted-negative", "no-export-sha"},
+        )
+
+    def test_planted_negative_phrase_in_body_counts(self) -> None:
+        findings = checker.check_bead({
+            "id": "phrase-1", "status": "closed",
+            "acceptance_criteria": (
+                "- [x] [a] [build] preserve the fixture payload; planted negative rejects a missing payload "
+                "`sh tests/replay.sh` -> rc 0"
+            ),
+            "close_reason": GOOD_REASON,
+        })
+        self.assertEqual(findings, [])
+
+    # ---------------------------------------------------------------- audit mode
+
+    def test_audit_history_reports_baseline_and_live_counts(self) -> None:
+        issues = [
+            {"id": "a", "status": "closed", "acceptance_criteria": GOOD_ACCEPTANCE, "close_reason": GOOD_REASON},
+            {"id": "b", "status": "closed", "acceptance_criteria": "", "close_reason": GOOD_REASON},
+            {"id": "c", "status": "closed",
+             "acceptance_criteria": "- [ ] [a] [build] prose box", "close_reason": GOOD_REASON},
+            {"id": "d", "status": "closed",
+             "acceptance_criteria": "- [ ] [a] [build] control: `printf ok` -> rc 0",
+             "close_reason": GOOD_REASON},
+            {"id": "e", "status": "closed", "acceptance_criteria": GOOD_ACCEPTANCE,
+             "close_reason": "closed with no export sha"},
+        ]
+        self.stub_list.write_text(json.dumps({"issues": issues}), encoding="utf-8")
+        rc, out, _ = self._cli("--audit-history", "--json")
+        self.assertEqual(rc, 0, out)
+        doc = json.loads(out)
+        self.assertEqual(doc["baseline"]["non_replayable"], 1093)
+        self.assertEqual(set(doc["baseline"]["reasons"]), {
+            "no-boxes", "unreplayable-box", "no-planted-negative", "no-export-sha"})
+        self.assertEqual(doc["current"]["closed"], 5)
+        self.assertEqual(doc["current"]["replayable"], 1)
+        self.assertEqual(doc["current"]["non_replayable"], 4)
+        self.assertEqual(doc["current"]["reasons"], {
+            "no-boxes": 1, "unreplayable-box": 1, "no-planted-negative": 1, "no-export-sha": 1})
+        self.assertIn("0 fail", doc["summary"])
+
+    def test_audit_history_text_prints_baseline_1093_and_four_reason_counts(self) -> None:
+        self.stub_list.write_text('{"issues": []}\n', encoding="utf-8")
+        rc, out, _ = self._cli("--audit-history")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("1093", out)
+        self.assertIn("no-boxes 247", out)
+        self.assertIn("unreplayable-box 767", out)
+        self.assertIn("no-planted-negative 70", out)
+        self.assertIn("no-export-sha 9", out)
+        self.assertIn("0 fail", out)
+
+    # ---------------------------------------------------------------- fixture mode
+
+    def test_shipped_replay_bad_fixture_is_refused_naming_first_line(self) -> None:
+        rc, out, _ = self._cli("--root", "tests/fixtures/replay-bad", cwd=ROOT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("0 fail", out)
+        self.assertIn("first offending line is acceptance line 1", out)
+        self.assertIn("prose-only acceptance box with no replay command and no expected outcome", out)
+
+    def test_fixture_pass_expectation_accepts_good_bead(self) -> None:
+        root = self.tmp / "good"
+        root.mkdir()
+        (root / "fixture.txt").write_text(json.dumps({
+            "id": "good-1", "status": "closed",
+            "acceptance_criteria": GOOD_ACCEPTANCE, "close_reason": GOOD_REASON,
+        }), encoding="utf-8")
+        (root / "expect.json").write_text('{"expect": "pass"}\n', encoding="utf-8")
+        rc, out, _ = self._cli("--root", str(root), cwd=ROOT)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("0 fail", out)
+        self.assertIn("ACCEPTED good-1", out)
+
+    def test_fixture_expectation_mismatch_fails(self) -> None:
+        root = self.tmp / "mismatch"
+        root.mkdir()
+        (root / "fixture.txt").write_text(json.dumps({
+            "id": "good-1", "status": "closed",
+            "acceptance_criteria": GOOD_ACCEPTANCE, "close_reason": GOOD_REASON,
+        }), encoding="utf-8")
+        (root / "expect.json").write_text('{"expect": "refuse"}\n', encoding="utf-8")
+        rc, out, _ = self._cli("--root", str(root), cwd=ROOT)
+        self.assertEqual(rc, 1, out)
+        self.assertIn("1 fail", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
