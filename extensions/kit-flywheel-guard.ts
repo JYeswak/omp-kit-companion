@@ -34,8 +34,8 @@ interface SpawnModelIdentity { provider: string; id: string }
 
 /**
  * kit-flywheel-guard: lifecycle invariants enforced at the act.
- * COMPACTION_REREAD (Kernel invariant 7) never blocks: session_compact rereads the nearest AGENTS.md and summarizes held beads
- * with bounded `br list` reads; unreadable trackers are reported, never fatal. Only applicable trackers are queried.
+ * COMPACTION_REREAD (Kernel invariant 7) never blocks: session_compact summarizes the working checkout, last bash command
+ * and held beads with bounded `br list` reads; unreadable trackers are reported, never fatal. Only applicable trackers are queried.
  * SELF_CLOSE_REFUSED (Kernel invariant 9): a `br|bd close` by the bead's assignee, filer or a DONE-first commenter refuses;
  * unknown identities and missing assignees warn and allow, while failed `br show` reads fail closed (ompkit-xa5s.13).
  * A filer-only close may pass on a non-author verification record naming an export sha, every box and the verifier family.
@@ -43,6 +43,7 @@ interface SpawnModelIdentity { provider: string; id: string }
  * BEAD_LINT_REFUSED (LINTEVERY1): `br create|update` runs scripts/br-create-lint.py or br-update-lint.py before execution;
  * exit 4 refuses with the failing checks and WHAT:/WHY: template; unavailable helpers warn BEAD_LINT_UNVERIFIED and allow.
  */
+// Test-only loader hook: extensions/kit-flywheel-guard.test.ts reads KIT_FLYWHEEL_GUARD_UNDER_TEST when scripts/plant-parent.sh swaps in the parent copy.
 
 export interface FlywheelExecResult { stdout: string; stderr?: string; code: number; killed?: boolean; }
 export interface FlywheelExecOptions { cwd?: string; timeout?: number; }
@@ -207,15 +208,6 @@ function rereadPathExists(path: string): boolean {
 	}
 }
 
-export function nearestAgentsMd(cwd: string): string | null {
-	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-		const candidate = join(dir, "AGENTS.md");
-		if (rereadPathExists(candidate)) return candidate;
-		// A nested stock repository does not inherit the toolkit checkout's rules.
-		if (rereadPathExists(join(dir, ".git")) || dirname(dir) === dir) return null;
-	}
-}
-
 /** The operator-setup producer of the recent owner-rules digest (J-2026-11-17-56). Detected, never required:
  * a stock install has no such file and gets the plain reminder. Unreadable discovery is also "absent",
  * since the reminder is advisory and must never fail a compaction. */
@@ -256,18 +248,11 @@ function trackerRereadApplies(cwd: string, env: Record<string, string | undefine
 	}
 }
 
-/** The user-level contract OMP's `.agents` provider loads in every session
- * (`<home>/.agents/AGENTS.md`). Detected, never required: a stock install has
- * no such file and gets the plain reminder. Unreadable discovery is also
- * "absent", since the reminder is advisory and must never fail a compaction. */
-export function userContractPath(home: string): string | null {
-	const candidate = join(home, ".agents", "AGENTS.md");
-	try {
-		if (!rereadPathExists(candidate)) return null;
-	} catch {
-		return null;
-	}
-	return candidate;
+const LAST_COMMAND_MAX = 240;
+function boundedCommand(command: string): string | null {
+	const flat = command.trim().split(/\s+/).filter(Boolean).join(" ");
+	if (flat === "") return null;
+	return flat.length > LAST_COMMAND_MAX ? `${flat.slice(0, LAST_COMMAND_MAX - 3)}...` : flat;
 }
 
 /** One compaction summary, delivered by the `session_compact` handler after it
@@ -275,9 +260,8 @@ export function userContractPath(home: string): string | null {
  * (title when the row has one); unreadable trackers render by path with their
  * exit code or timeout. Never fatal: failures are lines, not blocks. */
 function compactionSummaryMessage(summary: {
-	agentsPath: string | null;
-	userContract: string | null;
 	cwd: string;
+	lastCommand: string | null;
 	identities: string[];
 	held: ReadonlyMap<string, { status: string; title: string | null }>;
 	failures: readonly { path: string; why: string }[];
@@ -285,18 +269,12 @@ function compactionSummaryMessage(summary: {
 }): string {
 	const lines = [
 		"<system-reminder>",
-		`kit-flywheel-guard ${COMPACTION_REREAD}: the context was just compacted and the summary does not carry the rules.`,
+		`kit-flywheel-guard ${COMPACTION_REREAD}: the context was just compacted.`,
+		`Checkout: ${summary.cwd}`,
+		summary.lastCommand === null ? "Last command: none observed." : `Last command: ${summary.lastCommand}`,
 	];
-	if (summary.userContract !== null) {
-		lines.push(`User contract: ${summary.userContract} (loaded in every session; re-read it before continuing).`);
-	}
-	lines.push(
-		summary.agentsPath !== null
-			? `AGENTS.md: ${summary.agentsPath} (re-read it before continuing).`
-			: `AGENTS.md: none found above ${summary.cwd}.`,
-	);
 	if (summary.ownerRulesCommand !== null) {
-		lines.push(`Owner rules, last ${OWNER_RULES_DAYS * 24} h (J-2026-11-17-56): run \`${summary.ownerRulesCommand}\` after AGENTS.md and before your next mutation.`);
+		lines.push(`Owner rules, last ${OWNER_RULES_DAYS * 24} h (J-2026-11-17-56): run \`${summary.ownerRulesCommand}\` before your next mutation.`);
 	}
 	if (summary.identities.length === 0) {
 		lines.push("Held beads: none held (seat identity unknown, so the guard ran no bead query).");
@@ -312,11 +290,7 @@ function compactionSummaryMessage(summary: {
 		lines.push("Unreadable trackers:");
 		for (const failure of summary.failures) lines.push(`- ${failure.path} (${failure.why})`);
 	}
-	lines.push(
-		summary.userContract !== null
-			? "Before continuing: read the files above and confirm each held bead with `br show <id> --json`."
-			: "Before continuing: read the AGENTS.md above and confirm each held bead with `br show <id> --json`.",
-	);
+	lines.push("Before continuing: confirm each held bead with `br show <id> --json`.");
 	lines.push("</system-reminder>");
 	return lines.join("\n");
 }
@@ -2911,8 +2885,9 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 	const closeIntents = new Map<string, CloseAttempt[]>();
 	/** Every tracker a successful br call reached this session, by key: an empty list in one never vouches for the others. */
 	const sessionTrackers = new Map<string, TrackerRef>();
+	let lastCommand: string | null = null;
 	const editedUiProjects = new Set<string>(), shellUi = new FrontendShellObserver();
-	pi.on("session_switch", () => { editedUiProjects.clear(); shellUi.clear(); });
+	pi.on("session_switch", () => { editedUiProjects.clear(); shellUi.clear(); lastCommand = null; });
 	pi.on("assistant_message", async (event) => {
 		const { condition, notice } = readReadinessRule();
 		const isClaim = (block: { type: string; text?: string }) => block.type === "text" &&
@@ -2928,7 +2903,7 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		}
 	});
 	pi.on("session_start", (_event, ctx) => {
-		editedUiProjects.clear(); shellUi.clear();
+		editedUiProjects.clear(); shellUi.clear(); lastCommand = null;
 		const seat = grillSeat(ctx);
 		void shapeGrillReadyTools(pi, seat.chief, seat.ready).catch(() => {});
 		if (!env.AGENT_NAME?.trim()) return;
@@ -2978,20 +2953,8 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 				}
 			}
 		}
-		let agentsPath: string | null;
-		try {
-			agentsPath = nearestAgentsMd(ctx.cwd);
-		} catch {
-			agentsPath = null;
-		}
-		let userContract: string | null;
-		try {
-			userContract = userContractPath(home);
-		} catch {
-			userContract = null;
-		}
 		pi.sendMessage(
-			{ customType: "kit-flywheel-guard", content: compactionSummaryMessage({ agentsPath, userContract, cwd: ctx.cwd, identities, held, failures, ownerRulesCommand: ownerRulesDigestCommand(home) }), display: true,
+			{ customType: "kit-flywheel-guard", content: compactionSummaryMessage({ cwd: ctx.cwd, lastCommand, identities, held, failures, ownerRulesCommand: ownerRulesDigestCommand(home) }), display: true,
 				details: { behavior: COMPACTION_REREAD } },
 			// Idle: append to context now. Streaming (auto-compaction mid-run): inject at the next step boundary.
 			{ deliverAs: ctx.isIdle?.() === false ? "aside" : "nextTurn" },
@@ -3233,6 +3196,9 @@ export default async function kitFlywheelGuard(pi: FlywheelGuardApi, deps: Flywh
 		const attribution = observeNativeToolModel(ctx, event.toolCallId, event.toolName);
 		const verdict = await nativeGuardCall(event, ctx, attribution);
 		if (verdict?.block !== true && (event.toolName === "bash" || event.toolName === "shell")) {
+			const command = field(event.input, "command");
+			const recorded = typeof command === "string" ? boundedCommand(command) : null;
+			if (recorded !== null) lastCommand = recorded;
 			const raw = field(event.input, "cwd"), replay = typeof event.toolCallId === "string" ? pendingReplays.get(event.toolCallId) : undefined;
 			await shellUi.watch([ctx.cwd, ...(typeof raw === "string" ? [resolve(ctx.cwd, expandHome(raw, home))] : []), ...(replay?.cwd ? [replay.cwd] : [])]);
 		}

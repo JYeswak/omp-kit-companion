@@ -1,0 +1,1 @@
+- The post-compaction reminder no longer tells seats to re-read AGENTS.md, which OMP already loads into every system prompt; it now names the checkout and last bash command and keeps the held-bead and owner-rules digest pointers.
