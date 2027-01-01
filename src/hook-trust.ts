@@ -28,6 +28,9 @@ const HEREDOC_END = "\nEOF\n}";
 const MANIFEST_OPEN = "cat <<'INSTALLATION_MANIFEST'";
 const MANIFEST_END = "\nINSTALLATION_MANIFEST";
 const PUSHED_BEADS_MEMBER = "40-omp-kit-pushed-beads";
+// The tracked CFS pre-push chain runner, byte-pinned: it loops hooks.d/pre-push and executes each
+// executable member, so it is accepted as a canonical tracked entry body. Any other custom shell is not.
+const KNOWN_TRACKED_PRE_PUSH_SHA256 = "69818a8092286125a3917c2bbc8a18e78f249480d460b4c62eb99ac915f903d2";
 
 export type KitHookMember = { name: string; bytes: Uint8Array; executable: boolean };
 type InstallerText = { root: string; text: string };
@@ -149,7 +152,6 @@ function kitRoots(): string[] {
 	} catch {
 		// Running from source or a test binary, not an installed release.
 	}
-	roots.push(process.cwd());
 	return [...new Set(roots)];
 }
 
@@ -274,8 +276,11 @@ function dirMatchesKitMembers(dir: string, members: readonly KitHookMember[]): b
 		return false;
 	}
 	for (const entry of entries) {
-		if (/^\d{2}-omp-kit-/.test(entry.name) && !expected.has(entry.name)) return false;
 		if (entry.isSymbolicLink()) return false;
+		if (/^\d{2}-omp-kit-/.test(entry.name) && !expected.has(entry.name)) return false;
+		// A chain runner that loops `*` would execute any extra executable; only the exact expected
+		// entries (plus inert non-executable helpers) may live here.
+		if (!expected.has(entry.name) && entry.isFile() && isExecutableRegularFile(join(dir, entry.name))) return false;
 	}
 	return true;
 }
@@ -349,23 +354,6 @@ function checkoutEntryBody(kind: string): string {
 		+ `exec "$here/hooks.d/${kind}/99-omp-kit-managed" "$@"\n`;
 }
 
-/** A tracked shell chain runner loops over hooks.d/<kind> and executes each executable member. */
-function strictChainRunnerBody(text: string, kind: string): boolean {
-	const code = text.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
-	if (!code.includes(`hooks.d/${kind}`)) return false;
-	if (/^\s*(?:exit\s+0|true|:)\s*$/m.test(code)) return false;
-	const loop = /\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n]+)(?:;|\n)\s*do\b([\s\S]*?)\bdone\b/.exec(code);
-	if (loop === null) return false;
-	const variable = loop[1]!;
-	const list = loop[2]!;
-	const body = loop[3]!;
-	if (!list.includes("*")) return false;
-	if (!body.includes(`$${variable}`) && !body.includes(`\${${variable}}`)) return false;
-	if (!/(?:^|\s)-x\s|-perm\s+-u\+x/.test(body)) return false;
-	if (!new RegExp("\\$\\{?" + variable + "\\}?[^\\n]*\\|\\|\\s*exit\\b").test(body)) return false;
-	return true;
-}
-
 function prePushEntryRunsDispatcher(entry: string, kind: string): boolean {
 	if (!isExecutableRegularFile(entry)) return false;
 	let text: string;
@@ -377,7 +365,7 @@ function prePushEntryRunsDispatcher(entry: string, kind: string): boolean {
 	if (text === checkoutEntryBody(kind)) return true;
 	const runner = kitRunnerBody();
 	if (runner !== null && text === runner) return true;
-	return strictChainRunnerBody(text, kind);
+	return kind === "pre-push" && sha256(new TextEncoder().encode(text)) === KNOWN_TRACKED_PRE_PUSH_SHA256;
 }
 
 /**
