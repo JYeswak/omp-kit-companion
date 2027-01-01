@@ -1,25 +1,38 @@
 /**
- * Hook trust: whether a hooks dir carries kit members that will actually run for a push.
+ * Hook trust: whether a hooks dir carries the kit's actual pre-push chain for `repo`.
  *
- * PRHOOKGATE1 (ompkit-y6j5k.2.2) judged a hooks dir only by 40-/41-omp-kit-* files under it. KITHOOKDIRT1
- * keeps those members in the git-dir mirror ($GIT_DIR/omp-kit-hooks/hooks.d/<kind>) for a tracked hooks
- * path (CFS: .githooks) and leaves only the managed 99-omp-kit-managed dispatcher in the hooks dir. This
- * helper trusts that layout only when the dispatcher is byte-identical to the one the kit installs and the
- * mirror it resolves to for the pushing repository holds executable kit members. An ovnfs checkout resolves
- * its source mirror by the same ovnfs.source / alternates rules the dispatcher itself uses.
+ * PRHOOKGATE1 judged a hooks dir only by any 40-/41-omp-kit-* file under it. That trusted an empty file
+ * or an arbitrary pre-push entry. Trust now verifies the chain git will actually run:
+ * - KITHOOKDIRT1 tracked hooks: the real pre-push entry executes the exact kit-installed
+ *   99-omp-kit-managed dispatcher; the mirror it resolves (local, or through ovnfs.source / alternates
+ *   for an ovnfs checkout) is a non-symlink real directory holding the expected kit member set with the
+ *   kit's own content hashes;
+ * - legacy untracked hooks: the real pre-push entry is the exact kit chain runner and hooks.d/pre-push
+ *   holds the same expected kit member set with hashes.
+ * Hook refresh uses the broader installed-member recognition so a stale dispatcher/mirror is refreshed.
  */
-import { accessSync, constants, existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { accessSync, constants, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSync } from "./kitlib/run.ts";
 import { releaseRoot } from "./paths.ts";
 
 export const MANAGED_DISPATCHER = "99-omp-kit-managed";
 const DISPATCHER_FUNCTION = "managed_dispatcher_body() {";
-const DISPATCHER_HEREDOC = "emit_heredoc <<'EOF'";
-const DISPATCHER_HEREDOC_END = "\nEOF\n}";
+const RUNNER_FUNCTION = "runner_body() {";
+const WRAPPER_FUNCTION = "pushed_beads_wrapper() {";
+const MANIFEST_FUNCTION = "installation_manifest() {";
+const HEREDOC_OPEN = "emit_heredoc <<'EOF'";
+const HEREDOC_END = "\nEOF\n}";
+const MANIFEST_OPEN = "cat <<'INSTALLATION_MANIFEST'";
+const MANIFEST_END = "\nINSTALLATION_MANIFEST";
+const PUSHED_BEADS_MEMBER = "40-omp-kit-pushed-beads";
 
-/** True when dir holds a 40-/41-omp-kit-* member: proof the installer ran here. */
+export type KitHookMember = { name: string; bytes: Uint8Array; executable: boolean };
+type InstallerText = { root: string; text: string };
+
+/** True when dir holds a 40-/41-omp-kit-* member anywhere: proof the installer ran here. */
 export function dirHasKitMembers(dir: string): boolean {
 	const stack: string[] = [dir];
 	let seen = 0;
@@ -43,17 +56,25 @@ export function dirHasKitMembers(dir: string): boolean {
 	return false;
 }
 
-function isDirectory(path: string): boolean {
+function isDirectoryNoSymlink(path: string): boolean {
 	try {
-		return statSync(path).isDirectory();
+		return lstatSync(path).isDirectory();
 	} catch {
 		return false;
 	}
 }
 
-function isExecutableFile(path: string): boolean {
+function isRegularFileNoSymlink(path: string): boolean {
 	try {
-		if (!statSync(path).isFile()) return false;
+		return lstatSync(path).isFile();
+	} catch {
+		return false;
+	}
+}
+
+function isExecutableRegularFile(path: string): boolean {
+	try {
+		if (!lstatSync(path).isFile()) return false;
 		accessSync(path, constants.X_OK);
 		return true;
 	} catch {
@@ -61,7 +82,37 @@ function isExecutableFile(path: string): boolean {
 	}
 }
 
-/** Executable 40-/41- members: the dispatcher skips non-executable members, so trust requires one that can run. */
+function pathExists(path: string): boolean {
+	try {
+		lstatSync(path);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Walk `segments` below `base`, requiring every component to be a real (non-symlink) directory whose
+ * real path stays inside `base`. Returns null on a symlink, an absent path, or an escape.
+ */
+function safeChildDir(base: string, segments: readonly string[]): string | null {
+	try {
+		if (!isDirectoryNoSymlink(base)) return null;
+		const baseReal = realpathSync(base);
+		let cur = base;
+		for (const segment of segments) {
+			cur = join(cur, segment);
+			if (!isDirectoryNoSymlink(cur)) return null;
+			const real = realpathSync(cur);
+			if (real !== baseReal && !real.startsWith(baseReal + sep)) return null;
+		}
+		return cur;
+	} catch {
+		return null;
+	}
+}
+
+/** Executable 40-/41- members under a real directory; used only by refresh recognition. */
 function dirHasExecutableKitMembers(dir: string): boolean {
 	const stack: string[] = [dir];
 	let seen = 0;
@@ -79,7 +130,7 @@ function dirHasExecutableKitMembers(dir: string): boolean {
 			if (entry.name === ".git") continue;
 			if (entry.isSymbolicLink()) continue;
 			if (entry.isFile() && (entry.name.startsWith("40-omp-kit-") || entry.name.startsWith("41-omp-kit-"))
-				&& isExecutableFile(join(cur, entry.name))) return true;
+				&& isExecutableRegularFile(join(cur, entry.name))) return true;
 			if (entry.isDirectory() && stack.length < 64) stack.push(join(cur, entry.name));
 		}
 	}
@@ -102,30 +153,131 @@ function kitRoots(): string[] {
 	return [...new Set(roots)];
 }
 
-/**
- * The exact dispatcher body `install-commit-msg-bead.sh` installs, read from the active kit's own
- * generator so a dispatcher change cannot silently drift from this trust check.
- */
-export function kitManagedDispatcherBody(): string | null {
+function readInstallerText(): InstallerText | null {
 	for (const root of kitRoots()) {
 		const script = join(root, "scripts", "install-commit-msg-bead.sh");
-		if (!existsSync(script)) continue;
+		if (!isRegularFileNoSymlink(script)) continue;
 		try {
-			const text = readFileSync(script, "utf8");
-			const start = text.indexOf(DISPATCHER_FUNCTION);
-			if (start < 0) continue;
-			const heredoc = text.indexOf(DISPATCHER_HEREDOC, start);
-			if (heredoc < 0) continue;
-			const begin = text.indexOf("\n", heredoc);
-			if (begin < 0) continue;
-			const end = text.indexOf(DISPATCHER_HEREDOC_END, begin);
-			if (end < 0) continue;
-			return text.slice(begin + 1, end + 1);
+			return { root, text: readFileSync(script, "utf8") };
 		} catch {
 			// Try the next candidate root.
 		}
 	}
 	return null;
+}
+
+function extractHeredocFunction(text: string, functionMarker: string): string | null {
+	const start = text.indexOf(functionMarker);
+	if (start < 0) return null;
+	const heredoc = text.indexOf(HEREDOC_OPEN, start);
+	if (heredoc < 0) return null;
+	const begin = text.indexOf("\n", heredoc);
+	if (begin < 0) return null;
+	const end = text.indexOf(HEREDOC_END, begin);
+	if (end < 0) return null;
+	return text.slice(begin + 1, end + 1);
+}
+
+/**
+ * The exact dispatcher body `install-commit-msg-bead.sh` installs, read from the active kit's own
+ * generator so a dispatcher change cannot silently drift from this trust check.
+ */
+export function kitManagedDispatcherBody(): string | null {
+	const installer = readInstallerText();
+	return installer === null ? null : extractHeredocFunction(installer.text, DISPATCHER_FUNCTION);
+}
+
+/** The exact legacy untracked-hooks chain runner the installer writes as pre-push. */
+export function kitRunnerBody(): string | null {
+	const installer = readInstallerText();
+	return installer === null ? null : extractHeredocFunction(installer.text, RUNNER_FUNCTION);
+}
+
+function parseManifest(text: string): { group: string; chain: string; dest: string; source: string; mode: string }[] | null {
+	const start = text.indexOf(MANIFEST_FUNCTION);
+	if (start < 0) return null;
+	const open = text.indexOf(MANIFEST_OPEN, start);
+	if (open < 0) return null;
+	const begin = text.indexOf("\n", open);
+	if (begin < 0) return null;
+	const end = text.indexOf(MANIFEST_END, begin);
+	if (end < 0) return null;
+	const rows: { group: string; chain: string; dest: string; source: string; mode: string }[] = [];
+	for (const raw of text.slice(begin + 1, end).split("\n")) {
+		const line = raw.trim();
+		if (line === "") continue;
+		const parts = line.split(/\s+/);
+		if (parts.length !== 5) return null;
+		const [group, chain, dest, source, mode] = parts;
+		rows.push({ group: group!, chain: chain!, dest: dest!, source: source!, mode: mode! });
+	}
+	return rows;
+}
+
+function sha256(bytes: Uint8Array): string {
+	return createHash("sha256").update(bytes).digest("hex");
+}
+
+/**
+ * The kit's expected install member set for one hook kind, with exact bytes from the active kit's
+ * installer manifest and generated wrappers. Null means the active kit cannot prove its own members.
+ */
+export function kitHookMemberFiles(kind = "pre-push"): KitHookMember[] | null {
+	const installer = readInstallerText();
+	if (installer === null) return null;
+	const manifest = parseManifest(installer.text);
+	if (manifest === null) return null;
+	const members: KitHookMember[] = [];
+	const seen = new Set<string>();
+	for (const row of manifest) {
+		if (row.chain !== kind) continue;
+		if (seen.has(row.dest)) return null;
+		let bytes: Uint8Array;
+		try {
+			bytes = new Uint8Array(readFileSync(join(installer.root, row.source)));
+		} catch {
+			return null;
+		}
+		const executable = row.mode === "+x";
+		if (row.mode !== "+x" && row.mode !== "-x") return null;
+		members.push({ name: row.dest, bytes, executable });
+		seen.add(row.dest);
+	}
+	if (kind === "pre-push") {
+		const wrapper = extractHeredocFunction(installer.text, WRAPPER_FUNCTION);
+		if (wrapper === null || seen.has(PUSHED_BEADS_MEMBER)) return null;
+		members.push({ name: PUSHED_BEADS_MEMBER, bytes: new TextEncoder().encode(wrapper), executable: true });
+		seen.add(PUSHED_BEADS_MEMBER);
+	}
+	return members.length > 0 ? members : null;
+}
+
+function dirMatchesKitMembers(dir: string, members: readonly KitHookMember[]): boolean {
+	for (const member of members) {
+		const path = join(dir, member.name);
+		if (!isRegularFileNoSymlink(path)) return false;
+		const executable = isExecutableRegularFile(path);
+		if (executable !== member.executable) return false;
+		let actual: Uint8Array;
+		try {
+			actual = new Uint8Array(readFileSync(path));
+		} catch {
+			return false;
+		}
+		if (sha256(actual) !== sha256(member.bytes)) return false;
+	}
+	const expected = new Set(members.map((member) => member.name));
+	let entries;
+	try {
+		entries = readdirSync(dir, { withFileTypes: true });
+	} catch {
+		return false;
+	}
+	for (const entry of entries) {
+		if (/^\d{2}-omp-kit-/.test(entry.name) && !expected.has(entry.name)) return false;
+		if (entry.isSymbolicLink()) return false;
+	}
+	return true;
 }
 
 function gitText(repo: string, args: readonly string[]): string | null {
@@ -153,14 +305,15 @@ function samePhysical(a: string, b: string): boolean {
 /**
  * The member directory the managed dispatcher resolves for this pushing repo and kind, following the
  * same order as its shell body: local mirror, then for an ovnfs checkout the trusted source's mirror
- * (ovnfs.source or objects/info/alternates) or the source's ordinary hooks.d chain.
+ * (ovnfs.source or objects/info/alternates) or the source's ordinary hooks.d chain. Every resolved
+ * directory and the source root must be real directories, not symlinks, contained in their parent.
  */
 function resolvedDispatcherMirror(repo: string, kind: string): string | null {
 	const gitdir = gitText(repo, ["rev-parse", "--absolute-git-dir"]) ?? (process.env.GIT_DIR?.trim() || null);
-	if (gitdir === null || gitdir === "") return null;
-	const local = join(gitdir, "omp-kit-hooks", "hooks.d", kind);
-	// The dispatcher takes the first existing directory even when empty, so trust must not skip it.
-	if (isDirectory(local)) return local;
+	if (gitdir === null || gitdir === "" || !isDirectoryNoSymlink(gitdir)) return null;
+	const localPath = join(gitdir, "omp-kit-hooks", "hooks.d", kind);
+	// The dispatcher takes the first existing directory even when it is a symlink or empty.
+	if (pathExists(localPath)) return safeChildDir(gitdir, ["omp-kit-hooks", "hooks.d", kind]);
 	let sourceRepo = gitText(repo, ["config", "--local", "--get", "ovnfs.source"]) ?? "";
 	if (!isAbsolute(sourceRepo)) sourceRepo = "";
 	if (sourceRepo === "") {
@@ -173,47 +326,115 @@ function resolvedDispatcherMirror(repo: string, kind: string): string | null {
 		}
 	}
 	if (sourceRepo === "") return null;
+	if (!isDirectoryNoSymlink(sourceRepo)) return null;
 	const sourceTop = gitText(sourceRepo, ["rev-parse", "--show-toplevel"]);
 	if (sourceTop === null || sourceTop === "" || !samePhysical(sourceRepo, sourceTop)) return null;
 	const sourceGitdir = gitText(sourceRepo, ["rev-parse", "--absolute-git-dir"]);
-	if (sourceGitdir === null || sourceGitdir === "") return null;
-	for (const candidate of [join(sourceGitdir, "omp-kit-hooks", "hooks.d", kind), join(sourceGitdir, "hooks", "hooks.d", kind)]) {
-		if (isDirectory(candidate)) return candidate;
+	if (sourceGitdir === null || sourceGitdir === "" || !isDirectoryNoSymlink(sourceGitdir)) return null;
+	const candidates: string[][] = [["omp-kit-hooks", "hooks.d", kind], ["hooks", "hooks.d", kind]];
+	for (const segments of candidates) {
+		const candidate = join(sourceGitdir, ...segments);
+		if (!pathExists(candidate)) continue;
+		return safeChildDir(sourceGitdir, segments);
 	}
 	return null;
 }
 
+function checkoutEntryBody(kind: string): string {
+	return "#!/bin/sh\n"
+		+ "# HOOKCHECKOUT1: ovnfs-checkout hook entry. Runs the managed dispatcher beside it, which\n"
+		+ "# resolves the source repository kit members; no member is copied into this checkout.\n"
+		+ "set -u\n"
+		+ "here=$(CDPATH='' cd -- \"$(dirname -- \"$0\")\" && pwd -P) || exit 1\n"
+		+ `exec "$here/hooks.d/${kind}/99-omp-kit-managed" "$@"\n`;
+}
+
+/** A tracked shell chain runner loops over hooks.d/<kind> and executes each executable member. */
+function strictChainRunnerBody(text: string, kind: string): boolean {
+	const code = text.split("\n").filter((line) => !/^\s*#/.test(line)).join("\n");
+	if (!code.includes(`hooks.d/${kind}`)) return false;
+	if (/^\s*(?:exit\s+0|true|:)\s*$/m.test(code)) return false;
+	const loop = /\bfor\s+([A-Za-z_][A-Za-z0-9_]*)\s+in\s+([^;\n]+)(?:;|\n)\s*do\b([\s\S]*?)\bdone\b/.exec(code);
+	if (loop === null) return false;
+	const variable = loop[1]!;
+	const list = loop[2]!;
+	const body = loop[3]!;
+	if (!list.includes("*")) return false;
+	if (!body.includes(`$${variable}`) && !body.includes(`\${${variable}}`)) return false;
+	if (!/(?:^|\s)-x\s|-perm\s+-u\+x/.test(body)) return false;
+	if (!new RegExp("\\$\\{?" + variable + "\\}?[^\\n]*\\|\\|\\s*exit\\b").test(body)) return false;
+	return true;
+}
+
+function prePushEntryRunsDispatcher(entry: string, kind: string): boolean {
+	if (!isExecutableRegularFile(entry)) return false;
+	let text: string;
+	try {
+		text = readFileSync(entry, "utf8");
+	} catch {
+		return false;
+	}
+	if (text === checkoutEntryBody(kind)) return true;
+	const runner = kitRunnerBody();
+	if (runner !== null && text === runner) return true;
+	return strictChainRunnerBody(text, kind);
+}
+
 /**
- * Whether the repo has the kit hook members installed (including a stale managed dispatcher) so hook
- * refresh writes it. This is broader than PR trust: a stale dispatcher must still be refreshed.
+ * Whether the repo has the kit hook members installed (including a stale managed dispatcher or
+ * members) so hook refresh writes it. This is broader than PR trust.
  */
 export function hooksDirHasInstalledKitMembers(hooksDir: string, repo: string, kind = "pre-push"): boolean {
 	if (dirHasKitMembers(hooksDir)) return true;
 	const dispatcher = join(hooksDir, "hooks.d", kind, MANAGED_DISPATCHER);
-	if (!isExecutableFile(dispatcher)) return false;
+	if (!isExecutableRegularFile(dispatcher)) return false;
 	const mirror = resolvedDispatcherMirror(repo, kind);
 	return mirror !== null && dirHasExecutableKitMembers(mirror);
 }
 
 /**
- * True when this hooks dir carries kit members that will run for `repo`:
- * - the legacy layout: a 40-/41-omp-kit-* member directly inside the hooks dir;
- * - the KITHOOKDIRT1 layout: the exact kit-installed 99-omp-kit-managed dispatcher, and the mirror it
- *   resolves to for this pushing repo holds executable kit members.
+ * True when this hooks dir carries the kit's actual pre-push chain for `repo`:
+ * - tracked KITHOOKDIRT1 layout: the real pre-push entry runs the exact managed dispatcher and its
+ *   resolved mirror holds the exact expected kit member set;
+ * - legacy layout: the real pre-push entry is the exact kit chain runner and hooks.d/pre-push holds
+ *   the exact expected kit member set.
  */
 export function hooksDirHasTrustedKitMembers(hooksDir: string, repo: string, kind = "pre-push"): boolean {
-	if (dirHasKitMembers(hooksDir)) return true;
+	if (!isDirectoryNoSymlink(hooksDir)) return false;
+	const members = kitHookMemberFiles(kind);
+	if (members === null) return false;
 	const dispatcher = join(hooksDir, "hooks.d", kind, MANAGED_DISPATCHER);
-	if (!isExecutableFile(dispatcher)) return false;
-	const expected = kitManagedDispatcherBody();
-	if (expected === null) return false;
-	let actual: string;
+	if (pathExists(dispatcher)) {
+		const kindDir = safeChildDir(hooksDir, ["hooks.d", kind]);
+		if (kindDir === null || !isExecutableRegularFile(dispatcher)) return false;
+		const expected = kitManagedDispatcherBody();
+		if (expected === null) return false;
+		let actual: string;
+		try {
+			actual = readFileSync(dispatcher, "utf8");
+		} catch {
+			return false;
+		}
+		if (actual !== expected) return false;
+		if (!prePushEntryRunsDispatcher(join(hooksDir, kind), kind)) return false;
+		const mirror = resolvedDispatcherMirror(repo, kind);
+		return mirror !== null && dirMatchesKitMembers(mirror, members);
+	}
+	const runner = kitRunnerBody();
+	if (runner === null) return false;
+	const entry = join(hooksDir, kind);
+	if (!isExecutableRegularFile(entry)) return false;
+	let entryText: string;
 	try {
-		actual = readFileSync(dispatcher, "utf8");
+		entryText = readFileSync(entry, "utf8");
 	} catch {
 		return false;
 	}
-	if (actual !== expected) return false;
-	const mirror = resolvedDispatcherMirror(repo, kind);
-	return mirror !== null && dirHasExecutableKitMembers(mirror);
+	if (entryText !== runner) return false;
+	const commitMsgMembers = kitHookMemberFiles("commit-msg");
+	if (commitMsgMembers === null) return false;
+	const commitMsgDir = safeChildDir(hooksDir, ["hooks.d", "commit-msg"]);
+	if (commitMsgDir === null || !dirMatchesKitMembers(commitMsgDir, commitMsgMembers)) return false;
+	const chainDir = safeChildDir(hooksDir, ["hooks.d", kind]);
+	return chainDir !== null && dirMatchesKitMembers(chainDir, members);
 }

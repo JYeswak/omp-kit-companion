@@ -741,7 +741,7 @@ export async function prOpenCommand(request: ParsedCommand): Promise<CliResult> 
 	const candidateGate = await exactCandidatePrepushGate(repo, sha, base);
 	if (candidateGate !== null) return candidateGate;
 	const hooksPrefix = hooks.source === "own" ? [] : ["-c", `core.hooksPath=${hooks.dir}`];
-	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
+	const pushed = await kitlibRun(["git", ...hooksPrefix, "push", "origin", `HEAD:${branch}`], { cwd: repo, env: inheritedEnv(), deadline_s: prPushDeadlineSeconds(), max_output_bytes: 1 << 20 });
 	if (pushed.rc !== 0) return refusal(2, { code: "PR_PUSH_REFUSED", message: `The candidate was not pushed to ${branch}: ${decoder.decode(pushed.stderr).trim().slice(0, 400) || `git exited ${String(pushed.rc)}`}`, remediation: "Resolve the push refusal (the branch is fast-forward-only; no force is performed here) and retry." }, { branch, sha });
 	// PRBRANCH1: bind the digest to the hosted base tip, not the checkout's possibly stale origin/<base>.
 	const baseCommit = hostedBaseCommit(repo, base);

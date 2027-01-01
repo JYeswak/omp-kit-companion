@@ -6,9 +6,10 @@ import { fixtureDeadlineS, fixtureDiskObservation, runFixture, runFixtureAsync, 
 import { pollUntil } from "../../src/kitlib/poll.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
 import { createHash } from "node:crypto";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { COMMANDS } from "../../src/commands.ts";
 import { boardChannel, boardChannelFileKey } from "../../src/fleet-guard/board-reservations.ts";
+import { kitHookMemberFiles, kitRunnerBody } from "../../src/hook-trust.ts";
 
 // PRBRANCH1 (J-2026-12-11-34): every fixture in this suite pushes to an isolated local bare remote that no
 // pull request can carry. In-process land runs read the test process env, so the scope is declared here as
@@ -233,7 +234,7 @@ const FIXTURE_TEMPLATES = join(ownedTmp("land1-git-templates").path, "empty");
 mkdirSync(FIXTURE_TEMPLATES, { recursive: true });
 
 export function git(cwd: string, args: string[], planted = false): string {
-	const gitArgv = ["git", "-c", `init.templatedir=${FIXTURE_TEMPLATES}`, "-c", "user.name=LAND1 test", "-c", "user.email=land1@example.invalid", ...args];
+	const gitArgv = ["git", "-c", `init.templatedir=${FIXTURE_TEMPLATES}`, "-c", "core.hooksPath=/dev/null", "-c", "user.name=LAND1 test", "-c", "user.email=land1@example.invalid", ...args];
 	const env: Record<string, string> = { GIT_TERMINAL_PROMPT: "0" };
 	for (const [key, value] of Object.entries(process.env)) if (value !== undefined) env[key] ??= value;
 	const run = runFixture(gitArgv, { cwd, env, label: `git ${args[0]}`, floor_s: GIT_FIXTURE_FLOOR_S,
@@ -289,10 +290,28 @@ try {
 	// A bare template under an explicit empty init.templatedir has no hooks/ to clone, and fixture
 	// helpers install their own hooks in the work tree and in each bare origin: both keep an empty one.
 	mkdirSync(join(templateWork, ".git", "hooks"), { recursive: true });
-	// PRHOOKGATE1 (ompkit-y6j5k.2.2): a checkout that carries kit hook members is judged by its own
-	// pre-push chain. The fixtures declare that state with one member; the dedicated hook-gate cases
-	// remove it to exercise the hookless path and the canonical core.hooksPath route.
-	writeFileSync(join(templateWork, ".git", "hooks", "40-omp-kit-fixture"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+	// PRHOOKGATE1 (ompkit-y6j5k.2.2): a checkout that carries the kit hook chain is judged by its own
+	// pre-push chain. Install the exact legacy kit chain (runner + verified member set + replay helper);
+	// the dedicated hook-gate cases remove it to exercise the hookless and canonical routes.
+	const fixtureRunner = kitRunnerBody();
+	const fixtureMembers = kitHookMemberFiles("pre-push");
+	if (fixtureRunner === null || fixtureMembers === null) throw new Error("kit pre-push hooks are unavailable");
+	writeFileSync(join(templateWork, ".git", "hooks", "pre-push"), fixtureRunner, { mode: 0o755 });
+	mkdirSync(join(templateWork, ".git", "hooks", "hooks.d", "pre-push"), { recursive: true });
+	mkdirSync(join(templateWork, ".git", "hooks", "hooks.d", "commit-msg"), { recursive: true });
+	const fixtureCommitMsgMembers = kitHookMemberFiles("commit-msg");
+	if (fixtureCommitMsgMembers === null) throw new Error("kit commit-msg hooks are unavailable");
+	for (const member of fixtureCommitMsgMembers) {
+		const dest = join(templateWork, ".git", "hooks", "hooks.d", "commit-msg", member.name);
+		mkdirSync(dirname(dest), { recursive: true });
+		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
+		chmodSync(dest, member.executable ? 0o755 : 0o644);
+	}
+	for (const member of fixtureMembers) {
+		const dest = join(templateWork, ".git", "hooks", "hooks.d", "pre-push", member.name);
+		writeFileSync(dest, member.bytes, { mode: member.executable ? 0o755 : 0o644 });
+		chmodSync(dest, member.executable ? 0o755 : 0o644);
+	}
 	mkdirSync(join(templateWork, ".git", "info"), { recursive: true });
 	writeFileSync(join(templateWork, ".git", "info", "exclude"), "/var/agent-tmp/\n", { flag: "a" });
 	mkdirSync(join(templateWork, "var", "agent-tmp"), { recursive: true });
