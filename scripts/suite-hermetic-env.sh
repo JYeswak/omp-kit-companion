@@ -99,11 +99,41 @@ if "\n" in options.suite or "\r" in options.suite:
 # $HOME, so every fixture python3 recompiled and rewrote its imports (18.5 s of one 23.2 s create guard under
 # load). Both environment modes share one bytecode cache per archive, inside its gitignored var/; bytecode is
 # keyed on source path and mtime, so one archive's cache never serves another's sources.
-pycache = archive / "var" / "pycache"
+# EXPORTVAR1 (ompkit-t6c6z): an archive carries only the gate's declared var/agent-tmp scratch.
+# var/pycache is suite-hermetic's own bytecode cache and is accepted only once this boundary has
+# created its ownership marker. A supplied archive with copied checkout pycache or any other var/
+# path is refused before a suite runs; no mutable root-mtime fallback is trusted.
+var_dir = archive / "var"
+if var_dir.is_symlink():
+    refuse("archive var directory is a symlink")
+pycache = var_dir / "pycache"
+if pycache.is_symlink():
+    refuse("archive bytecode cache is a symlink")
+if var_dir.exists():
+    try:
+        entries = sorted(var_dir.iterdir())
+    except OSError as error:
+        refuse("cannot inspect archive var directory: " + str(error))
+    for entry in entries:
+        if entry.name == "agent-tmp":
+            continue
+        if entry.name == "pycache" and entry.is_dir() and not entry.is_symlink():
+            continue
+        refuse("archive var/ holds a path the gate did not create: " + entry.relative_to(archive).as_posix())
+marker = pycache / ".suite-hermetic-owned"
+if pycache.exists():
+    if marker.is_symlink() or not marker.is_file():
+        refuse("archive var/pycache has no suite-hermetic ownership marker (checkout scratch travelled into the export)")
+else:
+    try:
+        pycache.mkdir(parents=True)
+    except OSError as error:
+        refuse("cannot create the archive bytecode cache: " + str(error))
 try:
-    pycache.mkdir(parents=True, exist_ok=True)
+    if not marker.exists():
+        marker.write_text("suite-hermetic cache\n", encoding="utf-8")
 except OSError as error:
-    refuse("cannot create the archive bytecode cache: " + str(error))
+    refuse("cannot mark the archive bytecode cache: " + str(error))
 
 
 def mark_exec() -> None:

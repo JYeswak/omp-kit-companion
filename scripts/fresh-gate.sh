@@ -2195,7 +2195,6 @@ make_work() {
 		{ printf 'FRESH-GATE: RED: cannot write the owner record in %s\n' "$WORK" >&2; rm -rf "$WORK"; WORK=; return 1; }
 	return 0
 }
-
 selftest() (
 	require_gate_functions
 	make_work
@@ -2293,16 +2292,15 @@ if [ "$ADMISSION" = 1 ]; then
 		exit 1
 	fi
 fi
+# EXPORTVAR1 (ompkit-t6c6z): the export is the commit plus only the gate's own var/agent-tmp; checkout var/ never travels, and any other var/ path is refused.
 if [ -z "${FRESH_GATE_LIB:-}" ] && [ -z "$ARCHIVE_DIR" ]; then
 	make_work
-	ARCHIVE_DIR="$WORK/archive"
-	mkdir -p "$ARCHIVE_DIR"
-	archive_tar="$WORK/source.tar"
-	git -C "${FRESH_GATE_REPO:-$ROOT}" archive --format=tar "$COMMIT" >"$archive_tar"
-	tar -xf "$archive_tar" -C "$ARCHIVE_DIR"
+	ARCHIVE_DIR="$WORK/archive" && mkdir -p "$ARCHIVE_DIR/var/agent-tmp" && : >"$ARCHIVE_DIR/var/agent-tmp/.export-stamp" && git -C "${FRESH_GATE_REPO:-$ROOT}" archive --format=tar "$COMMIT" -- . ':(exclude)var' | tar -xf - -C "$ARCHIVE_DIR" || exit 1
+	export_predated=$(find "$ARCHIVE_DIR/var" -mindepth 1 ! -path "$ARCHIVE_DIR/var/agent-tmp" ! -path "$ARCHIVE_DIR/var/agent-tmp/*" -print 2>/dev/null | head -n 1); [ -z "$export_predated" ] || { fail "export carries var/ that the gate did not create: $export_predated"; exit 1; }
 else
 	make_work
-	ARCHIVE_DIR=$(CDPATH='' cd -- "$ARCHIVE_DIR" && pwd -P)
+	ARCHIVE_DIR=$(CDPATH='' cd -- "$ARCHIVE_DIR" && pwd -P) || exit 1
+	[ -n "${FRESH_GATE_LIB:-}" ] || { mkdir -p "$ARCHIVE_DIR/var/agent-tmp" && { [ -e "$ARCHIVE_DIR/var/agent-tmp/.export-stamp" ] || : >"$ARCHIVE_DIR/var/agent-tmp/.export-stamp"; } || exit 1; export_var_carried=$(find "$ARCHIVE_DIR/var" -mindepth 1 ! -path "$ARCHIVE_DIR/var/agent-tmp" ! -path "$ARCHIVE_DIR/var/agent-tmp/*" -print 2>/dev/null | head -n 1); [ -z "$export_var_carried" ] || { fail "export carries var/ that the gate did not create: $export_var_carried"; exit 1; }; }
 fi
 if [ -z "${FRESH_GATE_LIB:-}" ] && { [ ! -f "$ARCHIVE_DIR/scripts/build-manifest.sh" ] || [ ! -f "$ARCHIVE_DIR/scripts/ttsr-harness.ts" ]; }; then
 	fail "archive is missing the gate scripts"

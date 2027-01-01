@@ -356,7 +356,7 @@ fi
 gate_body() {
 gate_t0=$(date +%s)
 archive="$archive_root/tree"
-git -C "$ROOT" archive "$local_sha" | tar -xf - -C "$archive"
+mkdir -p "$archive/var/agent-tmp" && : >"$archive/var/agent-tmp/.export-stamp" && git -C "$ROOT" archive "$local_sha" -- . ':(exclude)var' | tar -xf - -C "$archive" || exit 1
 set -- --archive-dir "$archive"
 if [ -n "${base_ref:-}" ]; then
 	changed=$(git -C "$ROOT" diff --no-renames --name-only "$base_ref" "$local_sha")
@@ -398,7 +398,7 @@ gate_scripts="$archive"
 if [ -n "${base_ref:-}" ]; then
 	base_archive="$base_root/tree"
 	trusted_base=${trusted_ref:-$base_ref}
-	git -C "$ROOT" archive "$trusted_base" | tar -xf - -C "$base_archive" || { printf 'pre-push-gate: cannot extract base archive\n' >&2; exit 1; }
+	git -C "$ROOT" archive "$trusted_base" -- . ':(exclude)var' | tar -xf - -C "$base_archive" || { printf 'pre-push-gate: cannot extract base archive\n' >&2; exit 1; }
 	gate_scripts="$base_archive"
 fi
  # PUSHIDENTITY1: resolve the pushing seat first from the base archive; refuse an unidentified push before judging.
