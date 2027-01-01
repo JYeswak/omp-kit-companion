@@ -97,13 +97,29 @@ if "\n" in options.suite or "\r" in options.suite:
 
 # PYCACHE1 (ompkit-fp72.120.16.249): fixtures give python3 fresh HOMEs, and Apple's python3 keeps bytecode under
 # $HOME, so every fixture python3 recompiled and rewrote its imports (18.5 s of one 23.2 s create guard under
-# load). Both environment modes share one bytecode cache per archive, inside its gitignored var/; bytecode is
-# keyed on source path and mtime, so one archive's cache never serves another's sources.
-pycache = archive / "var" / "pycache"
+# load). Each suite owns its bytecode cache inside its owned scratch, keyed on source path and mtime.
+# EXPORTVAR1 (ompkit-t6c6z): an archive carries only the gate's declared var/agent-tmp scratch. Any
+# other var/ path, including a marked pycache copied from a prior run, is refused before the suite runs;
+# the cache never lives in the shared archive and no mutable root-mtime fallback is trusted.
+var_dir = archive / "var"
+if var_dir.is_symlink():
+    refuse("archive var directory is a symlink")
+if var_dir.exists():
+    try:
+        entries = sorted(var_dir.iterdir())
+    except OSError as error:
+        refuse("cannot inspect archive var directory: " + str(error))
+    for entry in entries:
+        if entry.name == "agent-tmp":
+            continue
+        refuse("archive var/ holds a path the gate did not create: " + entry.relative_to(archive).as_posix())
+pycache = scratch / "pycache"
+if pycache.is_symlink():
+    refuse("suite bytecode cache is a symlink")
 try:
     pycache.mkdir(parents=True, exist_ok=True)
 except OSError as error:
-    refuse("cannot create the archive bytecode cache: " + str(error))
+    refuse("cannot create the suite bytecode cache: " + str(error))
 
 
 def mark_exec() -> None:
