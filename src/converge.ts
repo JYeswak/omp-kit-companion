@@ -19,8 +19,8 @@ export type ConvergeOptions = {
 	resolutions?: Readonly<Record<string, "ours" | "theirs">>;
 	beforePush?: (candidateSha: string, baseSha: string) =>
 		{ allow: boolean; reason?: string } | Promise<{ allow: boolean; reason?: string }>;
-	/** Bound in seconds for the publication push alone (pre-push hooks run under it); absent is unbounded; a timeout is unverified and the remote is verified before retrying (LANDPATCH1). */
-	pushDeadlineS?: number;
+	/** LANDPUSHENV1 (CONVERGE_PUSH_ENV_MODULE): explicit child env for the publication push, merged over the inherited environment on both push paths. Bound in seconds for the publication push alone (pre-push hooks run under it); absent is unbounded; a timeout is unverified and the remote is verified before retrying (LANDPATCH1). */
+	pushEnv?: Record<string, string>; pushDeadlineS?: number;
 	/** CONVERGEWAIT1: how long to poll a live peer's converge lock before CONVERGE_BUSY; absent or 0 refuses at once; land waits. */
 	lockWaitMs?: number; verifiedCopy?: ConvergeCopyProof; // only a caller that verified the dead canonical owner and its copy may take it over
 };
@@ -720,11 +720,11 @@ export async function convergeRepository(options: ConvergeOptions): Promise<Conv
 			const transport = result.transport_ms ??= { push: 0, hosted_verify: 0 };
 			const pushStarted = performance.now();
 			if (options.pushDeadlineS === undefined) {
-				const pushed = git(repo, ["push", "--porcelain", plan.remote, `${head}:refs/heads/main`]);
+				const pushed = git(repo, ["push", "--porcelain", plan.remote, `${head}:refs/heads/main`], undefined, options.pushEnv);
 				pushCode = pushed.code; pushErr = pushed.err;
 			} else {
 				const pushEnv: Record<string, string> = {};
-				for (const [key, value] of Object.entries(environment())) if (value !== undefined) pushEnv[key] = value;
+				for (const [key, value] of Object.entries(environment(options.pushEnv))) if (value !== undefined) pushEnv[key] = value;
 				const run = await kitlibRun(["git", "push", "--porcelain", plan.remote, `${head}:refs/heads/main`], {
 					cwd: repo, env: pushEnv, deadline_s: options.pushDeadlineS,
 					max_output_bytes: 8 * 1024 * 1024, max_total_bytes: 8 * 1024 * 1024,

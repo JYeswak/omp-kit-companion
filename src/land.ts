@@ -2065,7 +2065,7 @@ async function publishQualifiedCandidate(
 			return { code: 77, data: { overall: "UNRUN", commit: candidate, candidate_sha: candidate, pushed_sha: null, owner, paths, base, check: checkResult, phases: landPhaseEvidence(repo, candidate, convergenceStarted) }, errors: [{ code: gate.outcome === "intent-failed" ? "PRE_TRANSPORT_INTENT_PERSIST_FAILED" : "LAND_UNRESOLVED_POST_TRANSPORT", message: gate.outcome === "intent-failed" ? "The transport-intent row could not be durably recorded before any push, so no transport was attempted." : gate.message, remediation: gate.outcome === "intent-failed" ? "Restore the land-tip-events journal and retry; nothing was pushed." : gate.remediation }], verification: "UNVERIFIED" };
 		}
 		const convergence = await convergeRepository({
-			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS, verifiedCopy: input.pushRepo === undefined ? undefined : exactParentCopyProof(repo, input.pushRepo),
+			repo: input.pushRepo ?? repo, apply: true, push: true, pushDeadlineS: input.pushDeadlineS, lockWaitMs: LAND_CONVERGE_WAIT_MS, verifiedCopy: input.pushRepo === undefined ? undefined : exactParentCopyProof(repo, input.pushRepo), pushEnv: { OMP_LAND_REPOSITORY: repo, get OMP_LAND_CANDIDATE_SHA() { return checkedCandidateSha ?? candidate; } },
 			beforePush: async (candidateSha, baseSha) => {
 				// The approved range cannot absorb a convergence merge.
 				if (input.pushRepo !== undefined && (candidateSha !== candidate || baseSha !== base))

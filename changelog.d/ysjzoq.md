@@ -1,0 +1,1 @@
+- `land` now passes `OMP_LAND_REPOSITORY` and `OMP_LAND_CANDIDATE_SHA` to the publication `git push` hook environment so pre-push package linking uses the original repository and the actual pushed commit.
