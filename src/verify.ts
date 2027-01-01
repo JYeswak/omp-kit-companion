@@ -415,8 +415,8 @@ function judgeReplayedWitness(expected: string, result: RunResult | null, out: s
 	return { verdict, detail: judged?.detail ?? "incomplete run" };
 }
 
-/** MIXEDWITNESS1 (ompkit-29ndto): mixed-tree replay uses only changed test paths under tests/. */
-export const witnessTestPaths = (output: string): string[] => output.split("\0").filter(path => path.startsWith("tests/") && !path.split("/").includes(".."));
+/** MIXEDWITNESS1 (ompkit-doud3r): repo test paths, including app test dirs and scripts/sandbox/tests, not only root tests/. */
+export { witnessTestPaths } from "./verify-witness.ts";
 
 /** A path token: absolute, `~`, or `$HOME`/`${HOME}` rooted, starting a word or after `=`/`:`/`(`/a quote. */
 const PATH_TOKEN = /(?<=^|[\s'"=:(])(?:(?:~|\$\{HOME\}|\$HOME)(?=[\s/'";|&<>()`]|$)|\/)[^\s'";|&<>()`]*/g;
