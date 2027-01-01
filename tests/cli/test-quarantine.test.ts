@@ -64,6 +64,41 @@ test("planted: an entry past its expiry fails the check; inside its window it pa
 	expect(cli(["check"], [entry({ quarantined: "2026-10-05", expires: TODAY })]).code).toBe(0);
 });
 
+test("expiry-warning: warns three days before expiry naming the entry test and owner", () => {
+	const threeDays = cli(["check"], [entry({ quarantined: "2026-10-10", expires: "2026-10-22" })]);
+	expect(threeDays.code, threeDays.out).toBe(0);
+	expect(threeDays.out).toContain(`WARNING ${FAILING}: expires in 3d (bead ompkit-v66l.27.2, owner CIFlake)`);
+	expect(threeDays.out).not.toContain("EXPIRED");
+	// Four days out is still quiet.
+	const fourDays = cli(["check"], [entry({ quarantined: "2026-10-10", expires: "2026-10-23" })]);
+	expect(fourDays.code, fourDays.out).toBe(0);
+	expect(fourDays.out).not.toContain("WARNING");
+	// The gate output carries the same named warning while staying green.
+	const cases = readJunit(readFileSync(junit, "utf8"));
+	const early = gate(checkRegistry(registry(entry({ quarantined: "2026-10-10", expires: "2026-10-22" })), TODAY), cases, 1);
+	expect(early.exitCode, early.lines.join("\n")).toBe(0);
+	expect(early.lines).toContain(`WARNING ${FAILING}: expires in 3d (bead ompkit-v66l.27.2, owner CIFlake); fix it or refresh the evidence`);
+});
+
+test("planted-expiry-warning: a synthetic entry expiring in two days warns before EXPIRED", () => {
+	const twoDays = cli(["check"], [entry({ quarantined: "2026-10-10", expires: "2026-10-21" })]);
+	expect(twoDays.code, twoDays.out).toBe(0);
+	expect(twoDays.out).toContain(`WARNING ${FAILING}: expires in 2d (bead ompkit-v66l.27.2, owner CIFlake)`);
+	expect(twoDays.out).not.toContain("EXPIRED");
+	// The day after expiry still fails.
+	const after = cli(["check"], [entry({ quarantined: "2026-10-08", expires: "2026-10-18" })]);
+	expect(after.code).toBe(1);
+	expect(after.out).toContain(`${FAILING}: EXPIRED 1d ago (bead ompkit-v66l.27.2, owner CIFlake)`);
+	expect(after.out).not.toContain("WARNING");
+});
+
+test("expiry-warning: entries missing an owner are refused and emit no warning", () => {
+	const missing = cli(["check"], [{ ...entry({ quarantined: "2026-10-10", expires: "2026-10-21" }), owner: "" }]);
+	expect(missing.code).toBe(1);
+	expect(missing.out).toContain(`${FAILING}: missing owner`);
+	expect(missing.out).not.toContain("WARNING");
+});
+
 test("entries without evidence, bead, exit condition or a bounded window are refused", () => {
 	const errors = (value: unknown) => checkRegistry(JSON.stringify({ schema_version: 1, entries: [value] }), TODAY).errors;
 	expect(errors(entry({ expires: "2026-10-30" }))).toEqual([`${FAILING}: quarantine window 15d exceeds 14d`]);

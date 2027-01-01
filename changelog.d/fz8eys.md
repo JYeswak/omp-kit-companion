@@ -1,0 +1,1 @@
+- Warn three days before a `tests/quarantine.json` entry expires, naming the quarantined test, bead, and owner in the existing check and gate output while expired entries still fail.

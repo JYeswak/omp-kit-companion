@@ -7,7 +7,8 @@
  *   bun scripts/test-quarantine.ts run --junit FILE [--file F] [--today D] [--report OUT] -- bun test ARGS...
  *
  * check: every entry is complete (test id, category, owner, bead, evidence, repro, reason,
- *   remove_when), spans at most 14 days, and has not expired. An expired entry fails.
+ *   remove_when), spans at most 14 days, and has not expired. An expired entry fails; an
+ *   entry expiring within EXPIRY_WARNING_DAYS is reported as a warning naming its owner.
  * gate: check, then judge one bun JUnit report. Nothing is skipped: a quarantined test runs and
  *   is reported (QUARANTINED-FAIL or QUARANTINED-PASS); only its failure stops failing the step.
  *   Any other failing test fails, bun's exit status must be explained by failing testcases, and
@@ -24,6 +25,7 @@ import { dirname, resolve } from "node:path";
 import { run } from "../src/kitlib/run.ts";
 
 export const MAX_QUARANTINE_DAYS = 14;
+export const EXPIRY_WARNING_DAYS = 3;
 export const CATEGORIES = ["FLAKE-TIMING", "FLAKE-ENV", "FLAKE-RACE", "FLAKE-RES", "FLAKE-EXT", "FLAKE-LOGIC"] as const;
 const DEFAULT_FILE = resolve(import.meta.dir, "..", "tests", "quarantine.json");
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -88,12 +90,12 @@ export function checkRegistry(raw: string, today: string): RegistryReport {
 		if (from > now) { report.errors.push(`${name}: quarantined ${entry.quarantined} is after today ${today}`); continue; }
 		if (report.live.has(entry.test!) || report.entries.some(row => row.test === entry.test)) { report.errors.push(`${name}: duplicate entry`); continue; }
 		const daysRemaining = (until - now) / DAY_MS;
-		const status = daysRemaining < 0 ? "expired" : daysRemaining <= 2 ? "expiring-soon" : "active";
+		const status = daysRemaining < 0 ? "expired" : daysRemaining <= EXPIRY_WARNING_DAYS ? "expiring-soon" : "active";
 		report.entries.push({ test: entry.test!, bead: entry.bead!, owner: entry.owner!, expires: entry.expires!, days_remaining: daysRemaining, status });
 		if (status === "expired") report.errors.push(`${name}: EXPIRED ${-daysRemaining}d ago (bead ${entry.bead}, owner ${entry.owner}); fix the test or remove the entry`);
 		else {
 			report.live.set(entry.test!, entry as QuarantineEntry);
-			if (status === "expiring-soon") report.warnings.push(`${name}: expires in ${daysRemaining}d (bead ${entry.bead}); fix it or refresh the evidence`);
+			if (status === "expiring-soon") report.warnings.push(`${name}: expires in ${daysRemaining}d (bead ${entry.bead}, owner ${entry.owner}); fix it or refresh the evidence`);
 		}
 	}
 	return report;
