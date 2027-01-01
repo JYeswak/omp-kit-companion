@@ -99,7 +99,7 @@ test("REPLAYABLE1 planted: a box whose first backticked span is quoted obligatio
 		expect({ box, rc: res.rc }).toEqual({ box, rc: 4 });
 		expect(res.err).toContain(`box 1 ${JSON.stringify(box)} has a first backticked span not followed by -> <expected> or expect: <expected>, so verify would run that text unjudged; quote an obligation's own backticks with single quotes, or put Replay \`<cmd>\` -> <expected>; first`);
 	}
-	expectAdmitted(await create("- [ ] [a] [build] Replay `true` -> rc 0; the seat moves it with 'br update <id> --status in_review'; planted negative refused"));
+	expectAdmitted(await create("- [ ] [a] [build] Replay `true` -> rc 0; the seat moves it with 'br update rp-1 --status in_review'; planted negative refused"));
 	expectAdmitted(await create("- [ ] [a] [build] the widget builds `true` expect: rc 0; planted negative refused"));
 });
 
