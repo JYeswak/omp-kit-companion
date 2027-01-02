@@ -1,14 +1,15 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { digestBuildDir, readPassingFrontend } from "../../src/frontend-looks.ts";
 import { run } from "../../src/kitlib/run.ts";
+import { ownedTmp } from "../../src/kitlib/tmp.ts";
+import { fixtureDeadlineS } from "./fixture-process.ts";
 
 const text = (bytes: Uint8Array) => Buffer.from(bytes).toString("utf8");
 async function git(dir: string, ...args: string[]): Promise<string> {
-	const result = await run(["git", "--no-optional-locks", ...args], { cwd: dir, deadline_s: 10 });
+	const result = await run(["git", "--no-optional-locks", ...args], { cwd: dir, deadline_s: fixtureDeadlineS(10) });
 	expect(result.rc, text(result.stderr)).toBe(0);
 	return text(result.stdout);
 }
@@ -54,14 +55,15 @@ function record(dir: string, options: { buildDigest?: string; extraDir?: string 
 }
 
 async function makeRepo(): Promise<{ dir: string; sha: string; cleanup: () => void }> {
-	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "frontend-looks-records-"));
+	const scratch = ownedTmp("frontend-looks-records");
+	const dir = scratch.path;
 	await git(dir, "init", "-q");
 	await git(dir, "config", "core.hooksPath", "/dev/null");
 	await git(dir, "config", "user.email", "fixture@example.invalid");
 	await git(dir, "config", "user.name", "Fixture");
 	repoTemplate(dir);
 	await commit(dir, "base");
-	return { dir, sha: "", cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+	return { dir, sha: "", cleanup: () => scratch.cleanup() };
 }
 
 test("readPassingFrontend finds the record belonging to the changed page, not only the repo root", async () => {
