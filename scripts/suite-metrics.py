@@ -27,7 +27,7 @@ from typing import Sequence
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib_run import run
 from kitlib_tmp import local_scratch_root, owned_tmp
-import pysafe
+import pysafe; from fullgate1_admission import forbidden_local_mac
 JUDGE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 JUDGING_FILES = (
     "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py",
@@ -176,9 +176,9 @@ def environment_digest(environment: dict[str, str]) -> str:
                                    separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(environment_bytes).hexdigest()
 
-
 def runtime_identity() -> str:
     """Bind executable versions and the environment inputs admitted to the full-suite runner."""
+    if forbidden_local_mac(): raise ValueError("FULLGATE1: NOT_RUN local pressure/full suite refused on forbidden Mac hardware")
     prefix, environment = runtime_parts()
     return f"{prefix}/env-{environment_digest(environment)}"
 
