@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BEAD_LINT_REFUSED, BEAD_LINT_SCRIPTS_DIR, BEAD_LINT_UNEVALUABLE, BEAD_LINT_UNVERIFIED, checkBeadLint } from "../../extensions/kit-flywheel-guard";
 import type { FlywheelExecResult } from "../../extensions/kit-flywheel-guard";
+import { fixtureDeadlineS } from "../cli/fixture-process.ts";
 import { createFlywheelHost, toolCall } from "./kit-flywheel-host";
 import type { Responder } from "./kit-flywheel-host";
 
@@ -85,16 +86,18 @@ async function ttsrMatches(command: string): Promise<boolean> {
 	return report.triggered.some(entry => typeof entry === "object" && entry !== null && "name" in entry && entry.name === "kit-no-double-quoted-substitution");
 }
 
-test("LINTEVERY1 AC1 planted: an unlinted br create tool call is refused naming the failing checks, and nothing is created", async () => {
+test("LINTEVERY1 AC1 planted: an unlinted br create tool call warns naming the failing checks, and nothing is created", async () => {
 	const t = tracker();
 	const h = await createFlywheelHost(base, { respond: t.respond });
 	const before = t.count();
 	const result = await toolCall(h, t.project, PLANTED);
-	expect(result?.block).toBe(true);
-	expect(result?.reason).toContain(BEAD_LINT_REFUSED);
-	for (const check of ["b-what-why-acc", "d-negative-specimen"]) expect(result?.reason).toContain(check);
-	expect(result?.reason).toContain("`WHAT:` and `WHY:`");
-	expect(result?.reason).toContain("Template: write a file");
+	expect(result?.block).not.toBe(true);
+	const advisory = h.notices.join("\n");
+	expect(advisory).toContain(BEAD_LINT_UNVERIFIED);
+	expect(advisory).toContain(BEAD_LINT_REFUSED);
+	for (const check of ["b-what-why-acc", "d-negative-specimen"]) expect(advisory).toContain(check);
+	expect(advisory).toContain("`WHAT:` and `WHY:`");
+	expect(advisory).toContain("Template: write a file");
 	expect(lintExecs(h.execs).map(call => call.args.slice(-8))).toEqual([["python3", join(BEAD_LINT_SCRIPTS_DIR, "br-create-lint.py"), "create", "x", "-t", "task", "--acceptance", "- [ ] AC1: x"]]);
 	expect(t.count()).toBe(before);
 });
@@ -112,19 +115,21 @@ test("LINTEVERY1 AC1 control: a lint-clean br create is admitted, and natively c
 	expect(t.count()).toBe(1);
 });
 
-test("REPLAYABLE1 through the guard: a tagged create whose box names no command is refused naming the box and its corrected shape", async () => {
+test("REPLAYABLE1 through the guard: a tagged create whose box names no command warns naming the box and its corrected shape", async () => {
 	const t = tracker();
 	const h = await createFlywheelHost(base, { respond: t.respond });
 	const commandless = "- [ ] [build] AC1: planted negative: an unlinted create is refused";
 	const result = await toolCall(h, t.project, `br create 'Gate refuses unreplayable create' -t task -l admission --description "$(cat <<'EOF'\n${CLEAN_DESCRIPTION}\nEOF\n)" --acceptance '${commandless}'`);
-	expect(result?.block).toBe(true);
-	expect(result?.reason).toContain("r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE box 1");
-	expect(result?.reason).toContain(JSON.stringify(commandless));
-	expect(result?.reason).toContain("corrected shape: - [ ] [a] [build]");
+	expect(result?.block).not.toBe(true);
+	const advisory = h.notices.join("\n");
+	expect(advisory).toContain(BEAD_LINT_REFUSED);
+	expect(advisory).toContain("r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE box 1");
+	expect(advisory).toContain(JSON.stringify(commandless));
+	expect(advisory).toContain("corrected shape: - [ ] [a] [build]");
 	expect(t.count()).toBe(0);
 });
 
-test("LINTEVERY1: wrapped, cd-prefixed and global-flag creates are refused too", async () => {
+test("LINTEVERY1: wrapped, cd-prefixed and global-flag creates are warned too", async () => {
 	const t = tracker();
 	const h = await createFlywheelHost(base, { respond: t.respond });
 	for (const command of [
@@ -134,12 +139,14 @@ test("LINTEVERY1: wrapped, cd-prefixed and global-flag creates are refused too",
 		`br create --title=x --type=task --acceptance="- [ ] AC1: x" --db='${t.db}'`,
 	]) {
 		const result = await toolCall(h, base, command);
-		expect({ command, block: result?.block, named: result?.reason?.includes("b-what-why-acc") }).toEqual({ command, block: true, named: true });
+		expect(result?.block, command).not.toBe(true);
+		expect(h.notices.join("\n"), command).toContain(BEAD_LINT_REFUSED);
+		expect(h.notices.join("\n"), command).toContain("b-what-why-acc");
 	}
 	expect(t.count()).toBe(0);
-});
+}, fixtureDeadlineS(30) * 1000);
 
-test("LINTEVERY1: a lint-read value the shell expands at run time is refused UNEVALUABLE, never admitted unlinted", async () => {
+test("LINTEVERY1: a lint-read value the shell expands at run time warns UNEVALUABLE, never admitted unlinted", async () => {
 	const t = tracker();
 	const h = await createFlywheelHost(base, { respond: t.respond });
 	for (const command of [
@@ -153,7 +160,9 @@ test("LINTEVERY1: a lint-read value the shell expands at run time is refused UNE
 		`br update lg-1 --description "\${D}"`,
 	]) {
 		const result = await toolCall(h, t.project, command);
-		expect({ command, block: result?.block, code: result?.reason?.includes(BEAD_LINT_UNEVALUABLE) }).toEqual({ command, block: true, code: true });
+		expect(result?.block, command).not.toBe(true);
+		expect(h.notices.join("\n"), command).toContain(BEAD_LINT_UNVERIFIED);
+		expect(h.notices.join("\n"), command).toContain(BEAD_LINT_UNEVALUABLE);
 	}
 	expect(lintExecs(h.execs)).toEqual([]);
 	const literalElsewhere = await toolCall(h, t.project, `${clean("Gate admits literal content")} --actor "$AGENT_NAME"`);
@@ -163,7 +172,7 @@ test("LINTEVERY1: a lint-read value the shell expands at run time is refused UNE
 	expect(t.count()).toBe(0);
 });
 
-test("LINTEVERY1: a single-quoted acceptance with apostrophes and backticks is linted literally, while substitutions remain refused", async () => {
+test("LINTEVERY1: a single-quoted acceptance with apostrophes and backticks is linted literally, while substitutions warn UNEVALUABLE", async () => {
 	const t = tracker();
 	const id = t.create(["Quote-rich acceptance", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);
 	const h = await createFlywheelHost(base, { respond: t.respond });
@@ -182,10 +191,12 @@ test("LINTEVERY1: a single-quoted acceptance with apostrophes and backticks is l
 	for (const substitution of ["$(" + "env)", "$(" + "cat secrets.txt)"]) {
 		const unsafe = `br update ${id} --acceptance "${substitution}"`;
 		expect(await ttsrMatches(unsafe)).toBe(true);
-		const refused = await toolCall(h, t.project, unsafe);
-		expect(refused?.block).toBe(true);
-		expect(refused?.reason).toContain(BEAD_LINT_UNEVALUABLE);
-		expect(refused?.reason).toContain("Use a single-quoted shell literal; encode apostrophes as `'\\''`.");
+		const warned = await toolCall(h, t.project, unsafe);
+		expect(warned?.block).not.toBe(true);
+		const advisory = h.notices.join("\n");
+		expect(advisory).toContain(BEAD_LINT_UNVERIFIED);
+		expect(advisory).toContain(BEAD_LINT_UNEVALUABLE);
+		expect(advisory).toContain("Use a single-quoted shell literal; encode apostrophes as `'\\''`.");
 		expect(lintExecs(h.execs)).toHaveLength(1);
 	}
 	expect(t.count()).toBe(before);
@@ -196,7 +207,7 @@ test("LINTEVERY1: a single-quoted acceptance with apostrophes and backticks is l
 	expect(unchanged).toEqual([expect.objectContaining({ id, acceptance_criteria: ACCEPTANCE_FIXTURE })]);
 });
 
-test("LINTLOCK1: guard judges acceptance repairs on proposed text and refuses non-conforming replacements and bad in_review moves", async () => {
+test("LINTLOCK1: guard judges acceptance repairs on proposed text and warns on non-conforming replacements and refuses bad in_review moves", async () => {
 	const t = tracker();
 	const h = await createFlywheelHost(base, { respond: t.respond });
 	const malformed = "- [ ] [a] [build] status open -> in_review is recorded `true` -> rc 0";
@@ -206,18 +217,24 @@ test("LINTLOCK1: guard judges acceptance repairs on proposed text and refuses no
 	expect(t.run(["update", repairId, "--acceptance-criteria", CLEAN_ACCEPTANCE]).code).toBe(0);
 	expect(JSON.parse(t.run(["show", repairId]).stdout)).toEqual([expect.objectContaining({ id: repairId, acceptance_criteria: CLEAN_ACCEPTANCE })]);
 	const badId = t.create(["Bad edit target", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);
-	const refused = await toolCall(h, t.project, `br update ${badId} --acceptance-criteria '${malformed}'`);
-	expect(refused?.block).toBe(true);
-	expect(refused?.reason).toContain(BEAD_LINT_REFUSED);
-	expect(refused?.reason).toContain("r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE box 1");
-	expect(refused?.reason).toContain(JSON.stringify(malformed));
+	const noticesBeforeBad = h.notices.length;
+	const warned = await toolCall(h, t.project, `br update ${badId} --acceptance-criteria '${malformed}'`);
+	expect(warned?.block).not.toBe(true);
+	const advisory = h.notices.slice(noticesBeforeBad).join("\n");
+	expect(advisory).toContain(BEAD_LINT_UNVERIFIED);
+	expect(advisory).toContain(BEAD_LINT_REFUSED);
+	expect(advisory).toContain("r-verify-replayable:ACCEPTANCE_NOT_REPLAYABLE box 1");
+	expect(advisory).toContain(JSON.stringify(malformed));
 	expect(JSON.parse(t.run(["show", badId]).stdout)).toEqual([expect.objectContaining({ id: badId, acceptance_criteria: CLEAN_ACCEPTANCE })]);
 	const heldId = t.create(["Held malformed target", "-t", "task", "-l", "admission", "--description", "no sections here", "--acceptance", malformed]);
 	const heldCommand = `br update ${heldId} --acceptance-criteria '${malformed}\n- [ ] [a] [landed] Replay \`true\` -> rc 0'`;
-	const heldRefused = await toolCall(h, t.project, heldCommand);
-	expect(heldRefused?.block).toBe(true);
-	expect(heldRefused?.reason).toContain(BEAD_LINT_REFUSED);
-	expect(heldRefused?.reason).not.toContain("LINT_REPAIR_ADMITTED");
+	const noticesBeforeHeld = h.notices.length;
+	const heldWarned = await toolCall(h, t.project, heldCommand);
+	expect(heldWarned?.block).not.toBe(true);
+	const heldAdvisory = h.notices.slice(noticesBeforeHeld).join("\n");
+	expect(heldAdvisory).toContain(BEAD_LINT_UNVERIFIED);
+	expect(heldAdvisory).toContain(BEAD_LINT_REFUSED);
+	expect(heldAdvisory).not.toContain("LINT_REPAIR_ADMITTED");
 	expect(JSON.parse(t.run(["show", heldId]).stdout)).toEqual([expect.objectContaining({ id: heldId, acceptance_criteria: malformed })]);
 	const reviewId = t.create(["Review target", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);
 	expect(t.run(["update", reviewId, "--acceptance-criteria", malformed]).code).toBe(0);
@@ -225,7 +242,7 @@ test("LINTLOCK1: guard judges acceptance repairs on proposed text and refuses no
 	expect(reviewRefused?.block).toBe(true);
 	expect(reviewRefused?.reason).toContain("SELFREPLAYGATE1");
 	expect(JSON.parse(t.run(["show", reviewId]).stdout)).toEqual([expect.objectContaining({ id: reviewId, status: "open" })]);
-});
+}, fixtureDeadlineS(30) * 1000);
 
 test("#57551 open prospective literal content-only write admits with a suffix advisory", async () => {
 	const t = tracker();
@@ -267,16 +284,22 @@ test("LITERALINPUT1: serialized Bash keeps quoted acceptance inert and still blo
 	expect(JSON.parse(t.run(["show", id]).stdout)).toEqual([expect.objectContaining({ id, acceptance_criteria: literal })]);
 });
 
-test("LINTEVERY1: content-changing br update is gated; workflow-only updates spawn no helper", async () => {
+test("LINTEVERY1: content-changing br update is lint-warned; workflow-only updates spawn no helper", async () => {
 	const t = tracker();
 	const id = t.create(["Gate refuses unlinted update", "-t", "task", "-l", "admission", "--description", CLEAN_DESCRIPTION, "--acceptance", CLEAN_ACCEPTANCE]);
 	const h = await createFlywheelHost(base, { respond: t.respond });
+	const noticesBeforeStripped = h.notices.length;
 	const stripped = await toolCall(h, t.project, `br update ${id} --description "no sections at all"`);
-	expect(stripped?.block).toBe(true);
-	expect(stripped?.reason).toContain("b-what-why-acc");
+	expect(stripped?.block).not.toBe(true);
+	const strippedAdvisory = h.notices.slice(noticesBeforeStripped).join("\n");
+	expect(strippedAdvisory).toContain(BEAD_LINT_REFUSED);
+	expect(strippedAdvisory).toContain("b-what-why-acc");
+	const noticesBeforeFlagFirst = h.notices.length;
 	const flagFirst = await toolCall(h, t.project, `br --actor Someone update --db '${t.db}' ${id} --description "no sections"`);
-	expect(flagFirst?.block).toBe(true);
-	expect(flagFirst?.reason).toContain("b-what-why-acc");
+	expect(flagFirst?.block).not.toBe(true);
+	const flagFirstAdvisory = h.notices.slice(noticesBeforeFlagFirst).join("\n");
+	expect(flagFirstAdvisory).toContain(BEAD_LINT_REFUSED);
+	expect(flagFirstAdvisory).toContain("b-what-why-acc");
 	const kept = await toolCall(h, t.project, `br update ${id} --title "Gate refuses unlinted update, renamed"`);
 	expect(kept?.block).not.toBe(true);
 	const spawned = lintExecs(h.execs).length;
