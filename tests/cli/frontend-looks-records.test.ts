@@ -18,11 +18,11 @@ async function commit(dir: string, message: string): Promise<string> {
 	await git(dir, "commit", "-q", "-m", message);
 	return (await git(dir, "rev-parse", "HEAD")).trim();
 }
-function repoTemplate(dir: string): void {
+function repoTemplate(dir: string, surface: "client" | "private" = "client"): void {
 	fs.mkdirSync(path.join(dir, ".omp"), { recursive: true });
-	fs.writeFileSync(path.join(dir, ".omp", "frontend.toml"), 'globs = ["apps/one/public/**"]\nsurface = "client"\n');
+	fs.writeFileSync(path.join(dir, ".omp", "frontend.toml"), `globs = ["apps/one/public/**"]\nsurface = "${surface}"\n`);
 	fs.mkdirSync(path.join(dir, "apps", "one", "public", "screenshots"), { recursive: true });
-	fs.writeFileSync(path.join(dir, "apps", "one", "public", "index.html"), "<button>clock</button>\n");
+	fs.writeFileSync(path.join(dir, "apps", "one", "public", "index.html"), "<h1>Staff checked each shift: the clock shipped with one tap saved</h1><button>clock</button>\n");
 	fs.writeFileSync(path.join(dir, "apps", "one", "public", "screenshots", "shot.png"),
 		Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJj0AAAAASUVORK5CYII=", "base64"));
 }
@@ -35,7 +35,7 @@ function record(dir: string, options: { buildDigest?: string; extraDir?: string 
 	})) };
 	const foundations = {
 		story, buildDir: "public", questionsNotAsked: [{ question: "Who uses it?", answer: "staff" }],
-		foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`F${i}`, { choice: "default" }])),
+		foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`F${i}`, { choice: "default", verifier: { argv: ["sh", "-c", "exit 0"] } }])),
 	};
 	const foundationsText = JSON.stringify(foundations, null, 2) + "\n";
 	fs.writeFileSync(path.join(recordDir, "frontend.foundations.json"), foundationsText);
@@ -54,14 +54,14 @@ function record(dir: string, options: { buildDigest?: string; extraDir?: string 
 	}, null, 2) + "\n");
 }
 
-async function makeRepo(): Promise<{ dir: string; sha: string; cleanup: () => void }> {
+async function makeRepo(surface: "client" | "private" = "client"): Promise<{ dir: string; sha: string; cleanup: () => void }> {
 	const scratch = ownedTmp("frontend-looks-records");
 	const dir = scratch.path;
 	await git(dir, "init", "-q");
 	await git(dir, "config", "core.hooksPath", "/dev/null");
 	await git(dir, "config", "user.email", "fixture@example.invalid");
 	await git(dir, "config", "user.name", "Fixture");
-	repoTemplate(dir);
+	repoTemplate(dir, surface);
 	await commit(dir, "base");
 	return { dir, sha: "", cleanup: () => scratch.cleanup() };
 }
@@ -72,6 +72,24 @@ test("readPassingFrontend finds the record belonging to the changed page, not on
 		fs.writeFileSync(path.join(repo.dir, "apps", "one", "public", "index.html"), "<button>save</button>\n");
 		record(repo.dir);
 		const sha = await commit(repo.dir, "change page and record");
+		const result = await readPassingFrontend(repo.dir, run, sha, []);
+		expect("refusal" in result ? result.refusal : "").toBe("");
+		expect(result.screenshots.get("<default>")?.size).toBe(1);
+	} finally { repo.cleanup(); }
+});
+
+test("nested receipt replay reads the receipt beside the record and resolves its build from the record dir", async () => {
+	const repo = await makeRepo("private");
+	try {
+		fs.writeFileSync(path.join(repo.dir, "apps", "one", "public", "index.html"), "<h1>Staff checked each shift: the clock shipped with one tap saved</h1><button>receipt</button>\n");
+		record(repo.dir);
+		const sha = await commit(repo.dir, "nested receipt page");
+		const cli = path.join(import.meta.dir, "..", "..", "src", "cli.ts");
+		const checked = await run([process.execPath, cli, "frontend", "check", "--in", "apps/one/frontend.foundations.json"], {
+			cwd: repo.dir, deadline_s: fixtureDeadlineS(30),
+		});
+		expect(checked.rc, text(checked.stderr)).toBe(0);
+		expect(fs.existsSync(path.join(repo.dir, "apps", "one", "frontend.receipt.json"))).toBe(true);
 		const result = await readPassingFrontend(repo.dir, run, sha, []);
 		expect("refusal" in result ? result.refusal : "").toBe("");
 		expect(result.screenshots.get("<default>")?.size).toBe(1);

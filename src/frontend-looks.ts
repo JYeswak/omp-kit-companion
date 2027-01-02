@@ -354,7 +354,8 @@ async function replayLook(context: CheckContext, name: string, reference: string
 } | { refusal: string }> {
 	const { project, commit, run } = context;
 	const base = basename(name);
-	const criteriaPath = join(project, name), receiptPath = join(project, dirname(name), receiptName(base));
+	const recordDir = resolve(project, dirname(name));
+	const criteriaPath = join(project, name), receiptPath = join(recordDir, receiptName(base));
 	if (!existsSync(receiptPath)) return { refusal: "missing passing frontend receipt" };
 	if ([lstatSync(criteriaPath), lstatSync(receiptPath)].some(info => !info.isFile() || info.size > MAX_RECEIPT_BYTES)) {
 		return { refusal: "non-regular or oversized decisions or receipt" };
@@ -364,11 +365,11 @@ async function replayLook(context: CheckContext, name: string, reference: string
 	const receiptBytes = readFileSync(receiptPath);
 	const receipt = JSON.parse(receiptBytes.toString("utf8")) as Partial<FrontendReceipt>;
 	if (receipt.version !== 1 || receipt.check !== CHECK_ID || receipt.overall !== "VERIFIED" ||
-		receipt.decisionsFile !== name || receipt.look !== lookOf(base) || receipt.projectDir !== project ||
+		receipt.decisionsFile !== base || receipt.look !== lookOf(base) || receipt.projectDir !== recordDir ||
 		receipt.sourceCommit !== commit || receipt.criteriaDigest !== sha256Hex(bytes) ||
 		typeof doc.buildDir !== "string" || receipt.buildDir !== doc.buildDir ||
 		!isComplete(receipt.results)) return { refusal: "no passing exact-export receipt" };
-	const build = realpathSync(resolve(project, doc.buildDir));
+	const build = realpathSync(resolve(recordDir, doc.buildDir));
 	if (relativePathWithinRoot(project, build) === null) return { refusal: "unbound build directory" };
 	const current = digestBuildDir(build, true);
 	if ("error" in current || current.digest !== receipt.buildDigest || current.files !== receipt.buildFiles ||
@@ -379,7 +380,8 @@ async function replayLook(context: CheckContext, name: string, reference: string
 
 	const flags = new Map<string, string | true>([["--in", criteriaPath], ["--evidence", receiptPath]]);
 	if (Object.values(receipt.results).some(row => row.kind === "judge")) {
-		const approval = await judgeApproval(context, receipt.approvalFile, {
+		const approvalFile = receipt.approvalFile === undefined ? undefined : relative(project, resolve(recordDir, receipt.approvalFile));
+		const approval = await judgeApproval(context, approvalFile, {
 			buildDir: doc.buildDir, buildDigest: current.digest, criteriaDigest: receipt.criteriaDigest, screenshotDigests: current.screenshots,
 		});
 		if ("refusal" in approval) return approval;
@@ -388,7 +390,7 @@ async function replayLook(context: CheckContext, name: string, reference: string
 		flags.set("--approval", approval.path);
 	}
 	const findings: string[] = [];
-	const result = await checkFrontend(flags, { cwd: project, reference, run, out: () => {}, err: (text: string) => findings.push(text) });
+	const result = await checkFrontend(flags, { cwd: recordDir, reference, run, out: () => {}, err: (text: string) => findings.push(text) });
 	if (result !== 0) return { refusal: `replay refused: ${findings[0] ?? "frontend checker failed"}` };
 	if (!readFileSync(receiptPath).equals(receiptBytes)) return { refusal: "receipt changed during verification" };
 	return { build, ...current };
@@ -676,8 +678,9 @@ export async function checkFrontendLooks(args: {
 			one.delete("--look");
 			one.delete("--all");
 			one.set("--in", file);
+			const fileDir = dirname(resolve(args.cwd, file));
 			if (selection.files.length > 1 && args.flags.has("--require-approval") && !args.flags.has("--approval")) {
-				one.set("--approval", file === FRONTEND_CRITERIA ? "frontend.approval.json" : lookOf(file) + ".frontend.approval.json");
+				one.set("--approval", relative(args.cwd, join(fileDir, file === FRONTEND_CRITERIA ? "frontend.approval.json" : lookOf(file) + ".frontend.approval.json")));
 			}
 			const prefix = selection.files.length > 1 ? file + ": " : "";
 			const sealedPath = scratch === null ? null : join(scratch.path, "evidence-" + index + ".json");
@@ -707,7 +710,7 @@ export async function checkFrontendLooks(args: {
 				status = 1;
 				continue;
 			}
-			const path = join(args.cwd, receiptName(file));
+			const path = join(fileDir, receiptName(basename(file)));
 			try {
 				writeFrontendReceipt(path, sealedReceipt);
 			} catch {
