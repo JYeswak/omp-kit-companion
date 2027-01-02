@@ -1,0 +1,18 @@
+{
+  "schema": "ompdaemon-retention.v1",
+  "rows": [
+    {
+      "id": "omp-run-daemon-services",
+      "path": "~/.omp/run/daemon/services",
+      "retention_class": "omp-run-daemon-service-delivery",
+      "record_globs": ["delivery-*", "teal-*"],
+      "max_age_days": 90,
+      "max_bytes": 1073741824,
+      "owner_row": {
+        "surface": "OMP runtime daemon service records (~/.omp/run/daemon/services)",
+        "owner": "omp-runtime",
+        "contract": "docs/ompdaemon-retention.md"
+      }
+    }
+  ]
+}
