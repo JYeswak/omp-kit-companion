@@ -1311,9 +1311,9 @@ def _drive(args: argparse.Namespace) -> int:
                 target = latest_sign or pending
                 recovery_ids.add(str(target["id"]))
                 publisher_id = _existing_publisher_id(repository, previous, target)
-                if publisher_id is None:
-                    publisher_id = _native_dispatch(repository, "release-train.yml", "main", {"candidate_run_id": str(target["id"])})
-                publisher_runs[publisher_id] = target["display_title"].split()[0]
+                # The serialized custody watcher owns dispatch; prepare only records an existing publisher.
+                if publisher_id is not None:
+                    publisher_runs[publisher_id] = target["display_title"].split()[0]
         return _store_plan(args, {"kind": "resume", "source_sha": sha, "version": version, "train_id": train_id,
                                  "train_attempt": allocation["train_attempt"], "qualification_run_id": canonical["qualification_run_id"],
                                  "rehearsal": "false", "publisher_floor": publisher_floor, "recovery_ids": sorted(recovery_ids),
@@ -1443,14 +1443,14 @@ def _watch_plan(args: argparse.Namespace) -> int:
     rehearsal = plan["rehearsal"]
     qualification_id = plan["qualification_run_id"]
     publisher_floor = plan["publisher_floor"]
-    recovery_ids = set(plan["recovery_ids"])
     publisher_runs = dict(plan.get("publisher_runs", {}))
     prefetched: dict[str, dict[str, Any]] = {}
-    for publisher_id, phase in publisher_runs.items():
+    for publisher_id, phase in list(publisher_runs.items()):
         outcome = _api(repository, f"actions/runs/{publisher_id}")
-        if any((outcome.get("path") != OWNER_WORKFLOW, outcome.get("event") != "workflow_dispatch", outcome.get("head_branch") != "main", outcome.get("repository", {}).get("full_name") != repository)): raise ValueError("publication outcome came from a different native producer")
+        if any((outcome.get("path") != OWNER_WORKFLOW, outcome.get("event") not in ("workflow_dispatch", "workflow_run"), outcome.get("head_branch") != "main", outcome.get("repository", {}).get("full_name") != repository)): raise ValueError("publication outcome came from a different native producer")
+        if outcome.get("status") == "completed" and outcome.get("conclusion") == "skipped": publisher_runs.pop(publisher_id); plan["publisher_runs"] = publisher_runs; _store_plan(args, plan); continue
         prefetched[publisher_id] = outcome
-        if phase != "sign" and outcome.get("status") == "completed" and outcome.get("conclusion") != "success": raise ValueError("exact native publisher failed; preserve artifacts for bounded recovery")
+        if phase != "sign" and outcome.get("status") == "completed" and outcome.get("conclusion") not in ("success", "skipped"): raise ValueError("exact native publisher failed; preserve artifacts for bounded recovery")
     if rehearsal != "true":
         allocation, canonical, _ = _load_owner_authority(repository, train_id, plan["train_attempt"])
         if (canonical.get("qualification_run_id") != qualification_id
@@ -1459,16 +1459,17 @@ def _watch_plan(args: argparse.Namespace) -> int:
     deadline = time.monotonic() + args.timeout
     qualify_title = release_title("rehearse" if rehearsal == "true" else "qualify", version, sha, train_id)
     sign_title = release_title("sign", version, sha, train_id)
-    forwarded_signs = set(recovery_ids)
+    forwarded_signs: set[str] = set()
     while time.monotonic() < deadline:
         # Release existence or an index-only match is never publication proof.
         # Observe the exact publisher returned by native dispatch, including
         # its latest attempt; its sign-phase job verifies every required byte.
-        for publisher_id, phase in publisher_runs.items():
+        for publisher_id, phase in list(publisher_runs.items()):
             outcome = prefetched.pop(publisher_id, None) or _api(repository, f"actions/runs/{publisher_id}")
-            if (outcome.get("path") != OWNER_WORKFLOW or outcome.get("event") != "workflow_dispatch"
+            if (outcome.get("path") != OWNER_WORKFLOW or outcome.get("event") not in ("workflow_dispatch", "workflow_run")
                     or outcome.get("head_branch") != "main" or outcome.get("repository", {}).get("full_name") != repository):
                 raise ValueError("publication outcome came from a different native producer")
+            if outcome.get("status") == "completed" and outcome.get("conclusion") == "skipped": publisher_runs.pop(publisher_id, None); plan["publisher_runs"] = publisher_runs; _store_plan(args, plan); continue
             if phase != "sign":
                 if outcome.get("status") == "completed" and outcome.get("conclusion") != "success":
                     raise ValueError("exact native publisher failed; preserve artifacts for bounded recovery")
@@ -1508,8 +1509,7 @@ def _watch_plan(args: argparse.Namespace) -> int:
         _timestamp(since)
         attempt_started = _timestamp(qualified.get("run_started_at"))
         observed = _run_rows(repository, "release.yml", since=since)
-        publishers = (_run_rows(repository, "release-train.yml", "workflow_run", since=since)
-                      + _run_rows(repository, "release-train.yml", "workflow_dispatch", since=since))
+        publishers = [row for row in (_run_rows(repository, "release-train.yml", "workflow_run", since=since) + _run_rows(repository, "release-train.yml", "workflow_dispatch", since=since)) if not (row.get("status") == "completed" and row.get("conclusion") == "skipped")]
         signs = [row for row in observed if row.get("display_title") == sign_title and _attempt_order(row)[0] >= attempt_started]
         current = [qualified, max(signs, key=_attempt_order, default={})]
         for row in current:
@@ -1528,9 +1528,8 @@ def _watch_plan(args: argparse.Namespace) -> int:
                 plan["publisher_runs"] = publisher_runs
                 _store_plan(args, plan)
                 forwarded_signs.add(str(row["id"]))
-                recovery_ids.add(str(row["id"]))
         if any(row.get("display_title") in (f"Publish {qualify_title}", f"Publish {sign_title}")
-               and int(row["id"]) > publisher_floor and row.get("status") == "completed" and row.get("conclusion") != "success" for row in publishers):
+               and int(row["id"]) > publisher_floor and row.get("status") == "completed" and row.get("conclusion") not in ("success", "skipped") for row in publishers):
             raise ValueError("independent candidate publisher failed; preserve its artifacts for recovery")
         if (not signs and "qualify" not in publisher_runs.values() and _delivery_overdue(qualified)
                 and not any(row.get("display_title") == f"Publish {qualify_title}" for row in publishers)):
