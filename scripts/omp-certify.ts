@@ -169,7 +169,7 @@ function pack(name: string, version: string, work: string): string {
 	return join(dir, "package");
 }
 function fileSha(root: string, path: string): string {
-	try { return createHash("sha256").update(readFileSync(join(root, path))).digest("hex"); } catch { fail(`pinned source missing from package: ${path}`); }
+	try { return createHash("sha256").update(existsSync(join(root, path)) ? readFileSync(join(root, path)) : "").digest("hex"); } catch { fail(`pinned source unreadable in package: ${path}`); } // an unshipped pin hashes as no bytes (memory-audit.ts ABSENT_SOURCE_SHA256): a reviewable change, not a crash
 }
 const ROLE: Record<Gate, string> = {
 	readiness: "memory config: which backend runs, the default (off), the no-op fallback, and legacy `memories.enabled: false` mapping to off",
@@ -290,7 +290,7 @@ async function runPass(role: PassRole, key: string, model: string, file: PinFile
 	}
 }
 function unifiedDiff(before: string, after: string): string {
-	const diff = run(["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "-U3", before, after]);
+	const diff = run(["git", "diff", "--no-index", "--no-color", "--no-ext-diff", "-U3", before, existsSync(after) ? after : "/dev/null"]);
 	if (diff.code > 1) fail(`git diff --no-index failed: ${diff.stderr.trim()}`);
 	return diff.stdout;
 }

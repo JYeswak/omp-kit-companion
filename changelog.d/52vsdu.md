@@ -1,0 +1,1 @@
+Fixed: `omp-kit memory audit` and the memory readiness report accept OMP 19.8.15 (reviewed source tuple, the two new store tables, a `~` in `mnemopi.dbPath`), and `omp-certify review` reports a pinned source file a release no longer ships instead of stopping.
