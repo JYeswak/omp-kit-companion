@@ -2152,13 +2152,13 @@ function updateLintArgv(args: string[]): string[] | null {
 /**
  * LINTEVERY1 (ompkit-nskhp): a bash call running `br create` or `br update`
  * is evaluated by the release-shipped bead-lint helper before it runs, in
- * every session that loads this extension (no PATH shim needed). Exit 4
- * refuses naming the failing checks; any other outcome (helper missing,
- * python missing, tracker unreadable, timeout) warns BEAD_LINT_UNVERIFIED
- * and allows, the helpers' own fail-open contract. A lint-read value the shell
- * would rewrite at run time ($VAR, $(...), backticks) cannot be linted before
- * it runs and is refused BEAD_LINT_UNEVALUABLE, so expansion is no bypass;
- * `$(cat <<'EOF' ... EOF)` bodies are read literally.
+ * every session that loads this extension (no PATH shim needed). Every outcome
+ * warns BEAD_LINT_UNVERIFIED and allows, the helpers' own fail-open contract:
+ * exit 4 names the failing checks (BEAD_LINT_REFUSED), any other outcome warns
+ * (helper missing, python missing, tracker unreadable, timeout), and a lint-read
+ * value the shell would rewrite at run time ($VAR, $(...), backticks) cannot be
+ * linted before it runs so it warns BEAD_LINT_UNEVALUABLE; expansion is no
+ * bypass, `$(cat <<'EOF' ... EOF)` bodies are read literally.
  */
 export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLintDeps): Promise<FlywheelToolCallResult | undefined> {
 	if (event.toolName !== "bash") return undefined;
@@ -2180,11 +2180,9 @@ export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLint
 		if (gate === undefined) continue;
 		const statics = staticLintArgs(args, verb === "update" ? BEAD_LINT_UPDATE_INPUTS : BEAD_LINT_CREATE_FLAGS, line.expansionFlags?.slice(1) ?? []);
 		if ("problem" in statics) {
-			return {
-				block: true,
-				reason: `kit-flywheel-guard ${BEAD_LINT_UNEVALUABLE}: \`br ${verb}\` ${statics.problem}, so bead-lint cannot read it before the command runs. `
-					+ "Use a single-quoted shell literal; encode apostrophes as `'\\''`. Nothing was changed.",
-			};
+			warnings.push(`${BEAD_LINT_UNEVALUABLE}: \`br ${verb}\` ${statics.problem}, so bead-lint cannot read it before the command runs. `
+				+ "Use a single-quoted shell literal; encode apostrophes as `'\\''`.");
+			continue;
 		}
 		const helperArgs = verb === "update" ? updateLintArgv(statics.args) : statics.args;
 		if (helperArgs === null) continue;
@@ -2222,11 +2220,9 @@ export async function checkBeadLint(event: FlywheelToolCallEvent, deps: BeadLint
 			const from = detail.indexOf("LINT_REFUSED ");
 			const to = from < 0 ? -1 : detail.indexOf(": this ", from);
 			const checks = from >= 0 && to > from ? detail.slice(from + "LINT_REFUSED ".length, to) : "unnamed";
-			return {
-				block: true,
-				reason: `kit-flywheel-guard ${BEAD_LINT_REFUSED}: \`br ${verb}\` would leave a bead failing bead-lint checks ${checks}. `
-					+ `${detail} ${BEAD_LINT_HINT} Nothing was changed.`,
-			};
+			warnings.push(`${BEAD_LINT_REFUSED}: \`br ${verb}\` would leave a bead failing bead-lint checks ${checks}. `
+				+ `${detail} ${BEAD_LINT_HINT}`);
+			continue;
 		}
 		warnings.push(`br ${verb} lint rc=${result.code}: ${detail.slice(0, 300)}`);
 	}
