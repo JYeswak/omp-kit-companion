@@ -4,33 +4,21 @@ from __future__ import annotations
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
-import fcntl
-import hashlib
-import importlib.util
-import json
-import os
+import fcntl, hashlib, importlib.util, json, os, re, sqlite3, sys, time
 from pathlib import Path
-import re
-import sqlite3
-import sys
-import time
-QUIET_S = 0
-OVERDUE_S = 3600
+QUIET_S = 0; OVERDUE_S = 3600
 RUN_S = 7200  # Existing heavy admission + suite bound.
 PUBLICATION_S = 120  # Bound an unaccepted pre-push hint.
 BOARD_URL = "http://127.0.0.1:4178/api/board"
 OID = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 PROFILE = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,31}")
 BEAD = re.compile(r"ompkit-[a-z0-9][a-z0-9.]{0,63}")
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS frontier (id INTEGER PRIMARY KEY CHECK (id = 1), sha TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS requests (
-    id INTEGER PRIMARY KEY, sha TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, owner TEXT,
-    done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)),
-    overdue INTEGER NOT NULL DEFAULT 0 CHECK (overdue IN (0, 1))
-);
-CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;
-"""
+SCHEMA = "CREATE TABLE IF NOT EXISTS frontier (id INTEGER PRIMARY KEY CHECK (id = 1), sha TEXT NOT NULL); " \
+    "CREATE TABLE IF NOT EXISTS requests (id INTEGER PRIMARY KEY, sha TEXT NOT NULL UNIQUE, created INTEGER NOT NULL, owner TEXT, done INTEGER NOT NULL DEFAULT 0 CHECK (done IN (0, 1)), overdue INTEGER NOT NULL DEFAULT 0 CHECK (overdue IN (0, 1)), reason TEXT); " \
+    "CREATE INDEX IF NOT EXISTS open_requests ON requests(id) WHERE done=0;"
+def migrate(db: sqlite3.Connection) -> None:
+    columns = {row[1] for row in db.execute("PRAGMA table_info(requests)")}
+    if "reason" not in columns: db.execute("ALTER TABLE requests ADD COLUMN reason TEXT"); db.commit()
 def log(message: str) -> None: print(f"release-verdict: {message}", flush=True)
 def successful(result: RunResult) -> bool: return result.rc == 0 and not result.timed_out and not result.killed and not result.truncated
 def git(root: Path, *args: str, deadline: int = 30) -> str:
@@ -232,6 +220,13 @@ def autocut_stall_watch_main(root: Path, log_arg: str, state_arg: str, claims_ar
             return 0
         time.sleep(min(remaining, 0.05 if cycle <= 5 else 0.5))
     return 0
+def stable_tree(root: Path, sha: str) -> str | None:
+    try: tree = git(root, "rev-parse", f"{sha}^{{tree}}"); return tree if OID.fullmatch(tree) else None
+    except (RuntimeError, OSError, ValueError): return None
+def stable_log_pointer(root: Path, sha: str, evidence: dict) -> str:
+    if (tree := stable_tree(root, sha)): return f"{tree}.main.*.log {STORE_NOTE}"
+    if isinstance(evidence.get("log"), str) and evidence.get("log"): return f"*.main.*.log in {board_sanitize(str(Path(evidence['log']).parent))}"
+    return f"*.main.*.log {STORE_NOTE}"
 def notify(root: Path, sha: str, owner: str | None, evidence: dict | None) -> bool:
     author = trailer(root, sha, "Agent", PROFILE) or owner
     mention = f"@[local:user:josh+{author.lower()}] " if author else ""
@@ -239,15 +234,10 @@ def notify(root: Path, sha: str, owner: str | None, evidence: dict | None) -> bo
     if evidence is None:
         detail = "No verified terminal main-suite verdict after 60 minutes."
     else:
-        file_ref = board_text(evidence["file"], 160)
-        head = f"{mention}VERDICT {sha} {status}. First failing file: {file_ref}. Log: "
-        full_log = board_sanitize(evidence["log"])
-        if len(head) + len(full_log) <= BOARD_POST_LIMIT:
-            log_ref = full_log
-        else:
-            log_ref = f"{board_sanitize(Path(evidence['log'] or 'unknown').name)} {STORE_NOTE}"
+        file_ref = board_text(evidence.get("file") or "unknown", 160)
+        log_ref = board_text(stable_log_pointer(root, sha, evidence), 240)
         detail = f"First failing file: {file_ref}. Log: {log_ref}"
-    args = ["vb", "post", "omp-kit", f"{mention}VERDICT {sha} {status}. {detail}",
+    args = ["vb", "post", "omp-kit", f"{mention}VERDICT {sha} {status}. {detail}"[:BOARD_POST_LIMIT],
             "--url", BOARD_URL, "--no-sync", "--label", "kind=verdict",
             "--idempotency-key", f"land-qualification:{sha}:{status}"]
     bead = trailer(root, sha, "Bead", BEAD)
@@ -326,43 +316,49 @@ def enqueue(db: sqlite3.Connection, root: Path, rows: list[tuple[str, str]],
         if owner is not None:
             db.execute("UPDATE requests SET owner=COALESCE(owner, ?) WHERE sha=?", (owner, expected))
         db.execute("INSERT OR REPLACE INTO frontier(id, sha) VALUES (1, ?)", (rows[0][0],))
-def judge(root: Path, sha: str) -> dict | None:
+def refusal_label(result: RunResult, text: str) -> str:
+    lower = text.lower()
+    if "suite_lease" in lower or "no suite lease" in lower: kind = "LEASE_REFUSED"
+    elif "resource_deferred" in lower or "admission" in lower or "heavy-work" in lower or "heavy_" in lower: kind = "ADMISSION_REFUSED"
+    elif "unable to access" in lower or "could not resolve host" in lower or "could not read from remote" in lower or "fatal: repository" in lower or "transport" in lower: kind = "TRANSPORT_REFUSED"
+    elif result.timed_out: kind = "EXECUTION_TIMEOUT"
+    elif result.killed: kind = "EXECUTION_KILLED"
+    else: kind = "EXECUTION_REFUSED"
+    detail = " ".join(text.split())[:240]; return f"{kind}: {detail}" if detail else f"{kind}: rc={result.rc}"
+def judge_with_reason(root: Path, sha: str) -> tuple[dict | None, str | None]:
     cap = 16 << 20
     remaining = {"stdout": cap, "stderr": cap}
+    tail = bytearray()
     def relay(stream: str, chunk: bytes) -> None:
-        kept = min(remaining[stream], len(chunk))
-        if kept == 0:
-            return
-        remaining[stream] -= kept
-        output = sys.stdout.buffer if stream == "stdout" else sys.stderr.buffer
-        output.write(chunk if kept == len(chunk) else chunk[:kept])
-        output.flush()
+        tail.extend(chunk); kept = min(remaining[stream], len(chunk))
+        del tail[:max(0, len(tail) - 65536)]
+        if kept == 0: return
+        remaining[stream] -= kept; output = sys.stdout.buffer if stream == "stdout" else sys.stderr.buffer
+        output.write(chunk if kept == len(chunk) else chunk[:kept]); output.flush()
     result = run(["omp-kit", "heavy", "--label", "release-verdict", "--lane", "remote-verdict", "--max-runtime", str(RUN_S), "--",
                   *producer("--commit", sha, "--no-fetch")],
                  cwd=root, env=producer_env(root), deadline_s=RUN_S, max_output_bytes=cap,
                  on_output=relay)
     if result.stream_dropped_bytes or result.sink_error is not None:
         log("qualification progress delivery was incomplete; use the retained verdict log")
-    evidence = readback(root, sha)
+    evidence = readback(root, sha); reason = None
     if evidence is None:
-        log(f"qualification did not complete for {sha} rc={result.rc} timed_out={result.timed_out}")
+        reason = refusal_label(result, tail.decode("utf-8", "replace")); log(f"qualification did not complete for {sha} rc={result.rc} timed_out={result.timed_out}")
     elif evidence["result"] == "PASS" and (root / "src/release-ready.ts").is_file():
-        ready = run(["bun", str(root / "src/release-ready.ts"), "--repo", str(root)], cwd=root, deadline_s=120)
-        sys.stdout.buffer.write(ready.stdout)
-        sys.stderr.buffer.write(ready.stderr)
-    return evidence
+        ready = run(["bun", str(root / "src/release-ready.ts"), "--repo", str(root)], cwd=root, deadline_s=120); sys.stdout.buffer.write(ready.stdout); sys.stderr.buffer.write(ready.stderr)
+    return evidence, reason
+def judge(root: Path, sha: str) -> dict | None: return judge_with_reason(root, sha)[0]
+def record_refusal(db: sqlite3.Connection, root: Path, sha: str, reason: str) -> None: db.execute("UPDATE requests SET reason=?, overdue=0 WHERE sha=? AND done=0", (reason, sha)); db.commit(); log(f"qualification refused for {sha}: {reason}")
 def settle(db: sqlite3.Connection, root: Path, sha: str, owner: str | None, evidence: dict,
            notify_fail: bool = True) -> None:
     if evidence["result"] == "PASS" or not notify_fail or notify(root, sha, owner, evidence):
-        with db:
-            db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
+        with db: db.execute("UPDATE requests SET done=1, reason=NULL WHERE sha=?", (sha,))
         log(f"qualification finished for {sha} {evidence['result']}")
 def covered(db: sqlite3.Connection, shas: list[str], tip: str) -> None:
     for sha in shas:
         if sha == tip:
             continue
-        with db:
-            db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
+        with db: db.execute("UPDATE requests SET done=1, reason=NULL WHERE sha=?", (sha,))
         log(f"covered by {tip}: {sha}")
 def attach_culprit(root: Path, sha: str, evidence: dict | None) -> bool:
     files = culprit_files(root, evidence)
@@ -416,8 +412,9 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
         sha = full[middle]
         evidence = readback(root, sha)
         if evidence is None:
-            evidence = judge(root, sha)
+            evidence, reason = judge_with_reason(root, sha)
             if evidence is None:
+                if reason: record_refusal(db, root, sha, reason)
                 log(f"bisect could not judge {sha}; the batch stays open for the next run")
                 return None
         evidence_at[sha] = evidence
@@ -429,10 +426,13 @@ def bisect(db: sqlite3.Connection, root: Path, order: list[str], owners: dict[st
     culprit = full[lo]
     evidence = evidence_at.get(culprit)
     if evidence is None:
-        evidence = readback(root, culprit) or judge(root, culprit)
+        evidence = readback(root, culprit)
         if evidence is None:
-            log(f"bisect could not judge the culprit {culprit}; the batch stays open for the next run")
-            return None
+            evidence, reason = judge_with_reason(root, culprit)
+            if evidence is None:
+                if reason: record_refusal(db, root, culprit, reason)
+                log(f"bisect could not judge the culprit {culprit}; the batch stays open for the next run")
+                return None
     if evidence["result"] == "FAIL":
         attach_culprit(root, culprit, evidence)
     if notify(root, culprit, owners.get(culprit), evidence):
@@ -470,8 +470,7 @@ def apply_tip_verdict(db: sqlite3.Connection, root: Path, rows: list, tip_sha: s
     for sha in order:
         if sha in terminal_seen or sha == culprit:
             continue
-        with db:
-            db.execute("UPDATE requests SET done=1 WHERE sha=?", (sha,))
+        with db: db.execute("UPDATE requests SET done=1, reason=NULL WHERE sha=?", (sha,))
         terminal_seen.add(sha)
         log(f"settled after bisect: {sha}")
     return "handled"
@@ -485,11 +484,12 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
     deadline = time.monotonic() + 3 * RUN_S
     with ThreadPoolExecutor(max_workers=1) as pool:
         while time.monotonic() < deadline:
-            finished_sha, finished_evidence = None, None
+            finished_sha, finished_evidence, finished_reason = None, None, None
             tip_read_back = False
             progressed = False
             if active is not None and active[1].done():
-                finished_sha, finished_evidence = active[0], active[1].result(timeout=0)
+                finished_evidence, finished_reason = active[1].result(timeout=0)
+                finished_sha = active[0]
                 active = None
             if active is None and finished_sha is None:
                 tip_now = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
@@ -501,21 +501,23 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         if read_back is not None:
                             finished_sha, finished_evidence = tip_now_sha, read_back
                             tip_read_back = True
-            rows = db.execute("SELECT sha, created, owner, overdue FROM requests WHERE done=0"
+            rows = db.execute("SELECT sha, created, owner, overdue, reason FROM requests WHERE done=0"
                               " ORDER BY sha = (SELECT sha FROM frontier WHERE id=1) DESC, id DESC").fetchall()
             now = int(time.time())
             if finished_sha is not None:
                 tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
                 tip_sha = tip[0] if tip is not None else None
-                if finished_sha == tip_sha and finished_evidence is not None:
+                if finished_evidence is None and finished_reason is not None:
+                    record_refusal(db, root, finished_sha, finished_reason)
+                elif finished_sha == tip_sha and finished_evidence is not None:
                     verdict_kind = apply_tip_verdict(db, root, rows, finished_sha, finished_evidence,
                                                      terminal_seen, settle_tip=not tip_read_back)
                     progressed = True
                     if verdict_kind == "left-open":
                         log("batch left open: the bisect could not judge a midpoint")
                         return
-            for sha, created, owner, overdue in rows:
-                if sha in terminal_seen:
+            for sha, created, owner, overdue, reason in rows:
+                if sha in terminal_seen or reason is not None or (sha == finished_sha and finished_evidence is None and finished_reason is not None):
                     continue
                 due = not overdue and sha not in checked_due and now >= created + OVERDUE_S
                 if due:
@@ -527,8 +529,7 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                         continue
                     checked_due.add(sha)
                     if notify(root, sha, owner, None):
-                        with db:
-                            db.execute("UPDATE requests SET overdue=1 WHERE sha=?", (sha,))
+                        with db: db.execute("UPDATE requests SET overdue=1 WHERE sha=?", (sha,))
                         progressed = True
             tip = db.execute("SELECT sha FROM frontier WHERE id=1").fetchone()
             tip_sha = tip[0] if tip is not None else None
@@ -539,7 +540,7 @@ def drain(db: sqlite3.Connection, root: Path, lock: PrivateLock) -> None:
                     terminal_seen.add(tip_sha)
                     progressed = True
                 else:
-                    active = (tip_sha, pool.submit(judge, root, tip_sha))
+                    active = (tip_sha, pool.submit(judge_with_reason, root, tip_sha))
                     attempted.add(tip_sha)
                     progressed = True
                     log(f"qualification started for {tip_sha}")
@@ -563,6 +564,10 @@ def commit_exact(state, root, rows, expected, base, owner) -> bool:
     with closing(sqlite3.connect(path, timeout=60)) as db: db.executescript(SCHEMA); enqueue(db, root, rows, expected, base, owner, exact=True)
     return True
 def detach(commit=None) -> None:
+    if os.environ.get("OMP_KIT_RELEASE_VERDICT_FOREGROUND") == "1":
+        if commit is not None and not commit():
+            raise RuntimeError("release-verdict: exact qualification commit was not acknowledged")
+        return
     read_fd, write_fd = os.pipe()
     pid = os.fork()
     if pid:
@@ -574,8 +579,7 @@ def detach(commit=None) -> None:
         os._exit(0 if ok else 1)
     os.close(read_fd); ok = False
     try:
-        os.setsid()
-        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        os.setsid(); sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
         import pysafe  # noqa: E402  (sibling module; released and checkout layouts both keep it beside this file)
         pysafe.reaper_child_reset()
         ok = commit() if commit is not None else True
@@ -585,14 +589,10 @@ def detach(commit=None) -> None:
         finally:
             os.close(write_fd)
 def record_timestamp(value: object) -> float | None:
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or not value: return None
+    try: parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError: return None
+    if parsed.tzinfo is None: parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.timestamp()
 POLICY_STORE_BLOB = "f9782fe618353d48f7af4538b40b74fb2dd5d704"
 def status_cutover_rank(root: Path, rows: list[tuple[str, str]]) -> int | None:
@@ -775,7 +775,7 @@ def main(argv: list[str]) -> int:
     if exact:
         detach(lambda: commit_exact(state, root, rows, expected, base, owner))
     with closing(sqlite3.connect(state / "requests-v1.sqlite3", timeout=60)) as db:
-        db.executescript(SCHEMA)
+        db.executescript(SCHEMA); migrate(db)
         if not exact:
             enqueue(db, root, rows, expected, base, owner, exact=False)
         try:
