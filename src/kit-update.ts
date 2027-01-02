@@ -3,14 +3,12 @@ import type { KeyObject } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { run } from "./kitlib/run.ts";
+import { run } from "./kitlib/run.ts"; import { runInstallPostcheck } from "./install-postcheck.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
 import { replaceKitLink, switchScriptsLink, type KitScriptsLinkReport } from "./kit-scripts-link.ts";
 export type { KitScriptsLinkReport };
 import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport, type RegexBudgetStageDiagnostics } from "./full-test-runner.ts";
-import { bundledTestVerdict, releaseAcceptsTestVerdict } from "./test-verdict.ts";
-import { isRecord } from "./type-guards.ts";
 import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate, reconcileKitUpdateReceipt, writePrivate } from "./mutations.ts";
 import { enclosingOmpPackageVersion, observeOmpLauncherVersion, resolveSeatOmp, resolveSeatOmpIdentity, type SeatOmpSource } from "./paths.ts";
 import type { PresentationResult } from "./output.ts";
@@ -44,7 +42,7 @@ export type KitUpdatePlan = KitUpdateInput & {
 export type KitUpdateRefusal = { status: "REFUSED" | "NETWORK_UNAVAILABLE"; exitCode: 2 | 4; reason: string; provenance: "UNVERIFIED" };
 export type KitUpdatePreview = KitUpdatePlan | KitUpdateRefusal;
 /** DEFERRED: heavy admission refused a ladder stage, so the release was never judged; it is not PASS and not a FAIL verdict. */
-export type KitPostcheck = { status: "PASS" | "FAIL" | "DEFERRED" | "NOT_RUN"; matcher: "PASS" | "FAIL" | "NOT_RUN"; live: "PASS" | "FAIL" | "NOT_RUN"; report?: FullTestReport; reason?: string; cause?: FullTestCause };
+export type KitPostcheck = { status: "PASS" | "FAIL" | "DEFERRED" | "NOT_RUN"; matcher: "PASS" | "FAIL" | "NOT_RUN"; live: "PASS" | "FAIL" | "NOT_RUN"; report?: FullTestReport; reason?: string; cause?: FullTestCause; basis?: string };
 /** RELMLDSA2: how the release's detached signature was judged before activation; absent on a CURRENT plan. */
 export type KitReleaseSignature = "PQ_VERIFIED" | "UNSIGNED_PQ";
 /** KITPREFIXSCRIPT1: the stable prefix/scripts link follows the active release when it ships scripts/. */
@@ -371,55 +369,9 @@ export function updatePostcheckEnv(env: Record<string, string | undefined> = pro
 	return { ...env, PATH: pathValue ? `${seat.pathDir}:${pathValue}` : seat.pathDir };
 }
 
-/** The updater judges the isolated candidate before relink; a wholly absent rule installation is not drift. */
-function isPreRelinkRuleGap(envelope: Record<string, unknown>, data: Record<string, unknown>, report: FullTestReport): boolean {
- const blockers = data.diagnostic_blockers, findings = report.fast?.diagnostics;
- if (!isRecord(envelope.meta) || envelope.meta.schema_version !== "1" || data.overall !== "UNVERIFIED" ||
-  report.proof_scope !== "ISOLATED_FIXTURE_ONLY" || report.fast?.status !== "PASS" || !Array.isArray(blockers) ||
-  blockers.length !== 1 || blockers[0] !== "installed_rules:DEGRADED" || !isRecord(findings) ||
-  !Object.values(findings).every(finding => isRecord(finding) && typeof finding.reason === "string")) return false;
- const { kit, manifest, omp, installed_rules: installed } = findings, evidence = installed?.evidence;
- return kit?.status === "OK" && manifest?.status === "OK" && omp?.status === "OK" && installed?.status === "DEGRADED" &&
-  installed.reason === "Kit rules have not all been applied" && isRecord(evidence) && evidence.ownership === "UNVERIFIED" &&
-  Array.isArray(evidence.missing) && evidence.missing.length > 0 && evidence.missing.length === evidence.expected &&
-  evidence.missing.every(rule => typeof rule === "string" && rule.length > 0) &&
-  ["matching", "drifted", "unsafe", "owned", "ownershipDrift"].every(key => Array.isArray(evidence[key]) && evidence[key].length === 0) &&
-  bundledTestVerdict(report).diagnostic_blockers.length === 1;
-}
-
 /** Run one postcheck in the authenticated target's runtime; the target owns its stages. */
-export async function runKitPostcheck(input: { executablePath: string; home: string; stateRoot: string; project?: string }): Promise<FullTestReport> {
- const argv = [input.executablePath, "test", "--full", "--json"];
- if (input.project) argv.push("--project", input.project);
- const seatEnv = updatePostcheckEnv({ ...process.env, HOME: input.home });
- const env: Record<string, string> = {};
- for (const [key, value] of Object.entries(seatEnv)) if (value !== undefined) env[key] = value;
- env.HOME = input.home;
- env.OMP_KIT_POSTCHECK_STATE_ROOT = input.stateRoot;
- const result = await run(argv, { deadline_s: 1200, max_output_bytes: 16 * 1024 * 1024, env, cwd: input.home });
- const invalid = (cause: string) => new Error("KIT_POSTCHECK_REPORT_INVALID", { cause });
- if (result.timed_out) throw new Error("KIT_POSTCHECK_TIMEOUT", { cause: "transport.timeout" });
- if (result.truncated || result.killed || result.rc === null) throw invalid(result.truncated ? "transport.truncated" : result.killed ? "transport.killed" : "transport.no_exit");
- let parsed: unknown;
- try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout)); }
- catch { throw invalid("envelope.utf8_or_json"); }
- if (!isRecord(parsed) || !isRecord(parsed.data)) throw invalid("envelope.data");
- const data = parsed.data, report = data.test as FullTestReport | undefined;
- if (!report || !["PASS", "FAIL", "BLOCKED", "DEFERRED"].includes(report.status)) throw invalid("report.status");
- if (![0, 1, 3].includes(report.exitCode) || report.exitCode !== result.rc || (report.status === "PASS") !== (result.rc === 0))
-  throw invalid("report.exitCode");
- if (report.status === "PASS") {
-  if (data.overall !== "PASS" && !isPreRelinkRuleGap(parsed, data, report)) throw invalid("verdict.overall");
-  if (!releaseAcceptsTestVerdict({ overall: "PASS", unprovable: data.unprovable }).ok) throw invalid("verdict.unprovable");
- }
- if (!Array.isArray(report.failures) || !report.failures.every(failure => typeof failure === "string")) throw invalid("report.failures");
- const proofs = report.fast?.proofs;
- if (!proofs?.G1_registration || !proofs.G2_payload || !proofs.G3_quiet_prefix || !report.proofs?.G4_live) throw invalid("report.proofs");
- if (!isRecord(report.stages) || !Object.keys(report.stages).length || !Object.values(report.stages).every(stage =>
-  isRecord(stage) && ["PASS", "FAIL", "NOT_RUN", "DEFERRED"].some(status => status === stage.status))) throw invalid("report.stages");
- if (!Array.isArray(report.snapshots?.home?.changed_paths) || !Array.isArray(report.snapshots?.project?.changed_paths)) throw invalid("report.snapshots");
- if (report.omp_version !== null && typeof report.omp_version !== "string") throw invalid("report.omp_version");
- return report;
+export async function runKitPostcheck(input: { executablePath: string; home: string; stateRoot: string; project?: string; version?: string; archiveSha256?: string }): Promise<FullTestReport> {
+ return runInstallPostcheck(input);
 }
 
 const notRun = (): KitPostcheck => ({ status: "NOT_RUN", matcher: "NOT_RUN", live: "NOT_RUN" });
@@ -565,6 +517,8 @@ async function authenticateUpdateArchive(plan: KitUpdatePlan, archive: Buffer): 
  * KIT_POSTCHECK_DEFERRED and live NOT_RUN: the release was not judged, which is neither its pass nor its failure.
  */
 export function judgeKitPostcheck(report: FullTestReport, omp: { identityKnown: boolean; changed: boolean }): KitPostcheck {
+ const basis = (report as unknown as { basis?: string }).basis;
+ if (basis) return { status: report.status === "PASS" ? "PASS" : "FAIL", matcher: "NOT_RUN", live: "NOT_RUN", report, basis, ...(report.status === "PASS" ? {} : { reason: "KIT_POSTCHECK_SMOKE_FAILED" }) };
  const matcher = report.fast.status === "PASS" && report.fast.proofs.G1_registration.status === "PASS" && report.fast.proofs.G2_payload.status === "PASS" && report.fast.proofs.G3_quiet_prefix.status === "PASS" ? "PASS" : "FAIL";
  // POSTCHECKLOAD1: a regex-budget stage DEFERRED because the host was too slow to judge
  // (REFERENCE_RATIO_ABOVE_CLAMP, carried in the stage reason by classifyLadder) is an unverified release,
@@ -678,7 +632,7 @@ export async function applyKitUpdate(plan: KitUpdatePlan, options: { retryHeld?:
    recordVerifiedRelease(plan.prefix, plan.release);
    const scriptsLink = switchLink(plan.prefix, staged.version);
    if (!matches(plan.prefix, next)) throw new Error("KIT_POSTIMAGE_CHANGED");
-   const report = await runKitPostcheck({ executablePath: next.binary, home: plan.home, stateRoot: plan.stateRoot, project: plan.project });
+   const report = await runKitPostcheck({ executablePath: next.binary, home: plan.home, stateRoot: plan.stateRoot, project: plan.project, version: next.version, archiveSha256: plan.release.asset.sha256 });
    const observedOmp = selectedOmpSnapshot(plan.home);
    const ompIdentityKnown = selectedOmp !== null && observedOmp !== null && report.omp_version !== null && report.omp_version === selectedOmp.version;
    const ompChanged = selectedOmp !== null && observedOmp !== null &&
@@ -793,7 +747,7 @@ export function kitUpdateEnvelope(plan: KitUpdatePlan, outcome: KitUpdateResult)
  return { code: outcome.exitCode, data: { overall: outcome.status === "PARTIAL" && !deferred ? "FAIL" : "UNVERIFIED",
   scope: "kit", action: outcome.status, receipt_id: outcome.receiptId, active_version: outcome.activeVersion,
   provenance: outcome.provenance, signature: outcome.signature ?? null, matcher: outcome.postcheck.matcher, live: outcome.postcheck.live,
-  postcheck: outcome.postcheck.status, reason: activationUnverified ? "KIT_ACTIVATION_UNVERIFIED" : outcome.postcheck.reason ?? null, postcheck_detail: postcheckDetail },
+  postcheck: outcome.postcheck.status, postcheck_basis: outcome.postcheck.basis ?? null, reason: activationUnverified ? "KIT_ACTIVATION_UNVERIFIED" : outcome.postcheck.reason ?? null, postcheck_detail: postcheckDetail },
   ...(outcome.signature === "UNSIGNED_PQ" ? { warnings: [UNSIGNED_PQ_WARNING] } : {}),
   ...(activationUnverified ? { errors: [{ code: "KIT_ACTIVATION_UNVERIFIED",
    message: `Kit update to ${plan.release.version} left activation unverified; see postcheck_detail`,
