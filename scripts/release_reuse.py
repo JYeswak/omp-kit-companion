@@ -1311,9 +1311,9 @@ def _drive(args: argparse.Namespace) -> int:
                 target = latest_sign or pending
                 recovery_ids.add(str(target["id"]))
                 publisher_id = _existing_publisher_id(repository, previous, target)
-                if publisher_id is None:
-                    publisher_id = _native_dispatch(repository, "release-train.yml", "main", {"candidate_run_id": str(target["id"])})
-                publisher_runs[publisher_id] = target["display_title"].split()[0]
+                # The serialized custody watcher owns dispatch; prepare only records an existing publisher.
+                if publisher_id is not None:
+                    publisher_runs[publisher_id] = target["display_title"].split()[0]
         return _store_plan(args, {"kind": "resume", "source_sha": sha, "version": version, "train_id": train_id,
                                  "train_attempt": allocation["train_attempt"], "qualification_run_id": canonical["qualification_run_id"],
                                  "rehearsal": "false", "publisher_floor": publisher_floor, "recovery_ids": sorted(recovery_ids),

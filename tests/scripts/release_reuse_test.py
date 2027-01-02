@@ -1752,7 +1752,7 @@ class RollingReleaseTest(unittest.TestCase):
         assert plan is not None
         self.assertEqual((plan["kind"], plan["version"]), ("resume", BASE_VERSION))
         self.assertEqual(plan["recovery_ids"], ["777"])
-        dispatch.assert_called_once()
+        dispatch.assert_not_called()
 
     def test_new_allocation_waits_for_native_idle_then_refreshes_reserved_versions(self) -> None:
         with self.published_floor_case(with_remote=True) as (args, root, source, dispatch):
@@ -1901,8 +1901,8 @@ class RollingReleaseTest(unittest.TestCase):
     def test_unrelated_publisher_does_not_discharge_recovery(self) -> None:
         plan, error, _, dispatch = self._drive_publisher(self._publisher(status="in_progress", conclusion=None, title="Promote run 999999"))
         self.assertIsNone(error)
-        self.assertEqual(plan["publisher_runs"], {"9001": "qualify"})
-        dispatch.assert_called_once()
+        self.assertEqual(plan["publisher_runs"], {})
+        dispatch.assert_not_called()
 
     def test_matching_publisher_with_unknown_or_foreign_identity_refuses_new_effects(self) -> None:
         for change in ({"path": ".github/workflows/foreign.yml"},
@@ -1949,7 +1949,7 @@ class RollingReleaseTest(unittest.TestCase):
             extra_release={"tag_name": f"v{BASE_VERSION}", "draft": True, "prerelease": True})
         self.assertIsNone(error)
         self.assertEqual((plan["kind"], plan["version"]), ("resume", BASE_VERSION))
-        dispatch.assert_called_once()
+        dispatch.assert_not_called()
 
     def test_actual_all_skipped_authority_groups_do_not_trap_recovery_on_the_old_cut(self) -> None:
         plan, error, source, dispatch = self._drive_prior_cut(lambda _s: self._prior_cut(sign={"conclusion": "success"}))
@@ -1980,7 +1980,7 @@ class RollingReleaseTest(unittest.TestCase):
                 self.assertIsNone(error)
                 self.assertEqual(plan["kind"], "resume", "an unproven cut must keep its normal recovery, never be abandoned")
                 self.assertEqual(plan["version"], BASE_VERSION)
-                dispatch.assert_called_once()
+                dispatch.assert_not_called()
         with self.subTest("an in-flight qualification is never touched"):
             plan, error, _, dispatch = self._drive_prior_cut(
                 lambda _s: self._prior_cut(qualification={"status": "in_progress", "conclusion": None}))
