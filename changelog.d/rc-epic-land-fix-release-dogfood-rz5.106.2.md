@@ -1,0 +1,1 @@
+- Docs carry front-matter status again (5 current, 3 superseded by docs/skillpick-final.md) and docs/INDEX.md matches; the doc-status gate is clean.
