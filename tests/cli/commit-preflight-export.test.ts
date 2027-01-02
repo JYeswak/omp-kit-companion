@@ -2,9 +2,9 @@
 // Nothing executes on the Studio: without a remote worker the run refuses EXPORT_REMOTE_UNAVAILABLE
 // and leaves no export behind. Planted negative: the old Studio-local fallback would have run the
 // suite and printed PASS export-test lines.
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { resolveOmpIdentity } from "../../src/paths.ts";
 import { ownedTmp } from "../../src/kitlib/tmp.ts";
@@ -12,7 +12,21 @@ import { fixtureDeadlineS, preflightPathWithoutRch, runFixtureAsync } from "./fi
 
 const source = resolve(import.meta.dir, "../..");
 const scratch = ownedTmp("commit-preflight-export");
-afterAll(() => scratch.cleanup());
+const exportRoot = join(scratch.path, "repo", "var", "agent-tmp");
+const exportPrefixes = ["commit-preflight-export.", "fresh-gate.export-test."];
+const cleanupExports = () => {
+	for (const root of [exportRoot, scratch.path]) {
+		if (!existsSync(root)) continue;
+		for (const name of readdirSync(root)) {
+			if (exportPrefixes.some(prefix => name.startsWith(prefix))) rmSync(join(root, name), { recursive: true, force: true });
+		}
+	}
+};
+afterEach(cleanupExports);
+afterAll(() => {
+	cleanupExports();
+	scratch.cleanup();
+});
 const repo = join(scratch.path, "repo");
 const noRemotePath = preflightPathWithoutRch(scratch.path);
 const env: Record<string, string | undefined> = {
@@ -31,9 +45,8 @@ const env: Record<string, string | undefined> = {
 	OMP_KIT_TEST_DISK_FREE_BYTES: String(4 * 1024 ** 4),
 };
 const suite = "tests/cli/layout.test.py";
-const exportRoot = join(repo, "var", "agent-tmp");
 const exportsLeft = () => existsSync(exportRoot)
-	? readdirSync(exportRoot).filter(name => name.startsWith("commit-preflight-export."))
+	? readdirSync(exportRoot).filter(name => exportPrefixes.some(prefix => name.startsWith(prefix)))
 	: [];
 const isolatedExport = (name: string) => ({
 	XDG_STATE_HOME: join(scratch.path, `${name}-state`),
