@@ -3,6 +3,7 @@ import { basename, join } from "node:path";
 import { Readable } from "node:stream";
 import { finished } from "node:stream/promises";
 import { MAIN_RED_STATE_NAME } from "./main-red.ts";
+import { reconcileReleaseQualification } from "./release-reconcile.ts";
 import { SERVICE_LAUNCHER_NAME } from "./service-launcher.ts";
 import { randomUUID } from "node:crypto";
 import { constants as sqliteConstants, Database } from "bun:sqlite";
@@ -549,9 +550,10 @@ export type ServiceTickResult = {
 	job: string;
 };
 
-export async function dispatchServiceTick(job: string, _ctx: ServiceTickContext): Promise<ServiceTickResult> {
+export async function dispatchServiceTick(job: string, ctx: ServiceTickContext): Promise<ServiceTickResult> {
 	if (job === "ci-poller") {
-		return { dispatched: true, job, detail: { stateFile: MAIN_RED_STATE_NAME } };
+		const releaseQualification = await reconcileReleaseQualification({ home: ctx.home, run: ctx.run });
+		return { dispatched: true, job, detail: { stateFile: MAIN_RED_STATE_NAME, release_qualification: releaseQualification } };
 	}
 	return { dispatched: false, job };
 }

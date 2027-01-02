@@ -1009,6 +1009,7 @@
     "tests/cli/release-validate-tag.test.sh": 1086,
     "tests/cli/release-verdict-batch.test.ts": 19461,
     "tests/cli/release-verdict-exact.test.ts": 1309,
+    "tests/cli/release-verdict-reconcile.test.ts": 9435,
     "tests/cli/release-verdict-reuse.test.sh": 112217,
     "tests/cli/release-verdict-selfcopy.test.sh": 1612,
     "tests/cli/release-verdict-start-env.test.ts": 1165,
