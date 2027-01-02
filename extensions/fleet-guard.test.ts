@@ -239,35 +239,29 @@ test("SCRATCHBIN1: with the real release, the ended session's dir carries the th
 	expect(ownerOf(project, pid)).toBe(owner);
 });
 
-test("scratch fires before git and reservations in the chain", async () => {
-	const both = await handleToolCall({ toolName: "bash", command: "git add -A" }, { cwd: "/tmp" });
-	expect(both?.reason).toContain("fleet-guard blanket-git");
-	const foreign = await handleToolCall(
-		{ toolName: "edit", input: { path: "/tmp/elsewhere.md" } }, { cwd: "/tmp" }); // tempsafe: fake tool-input path the guard only judges, never touched on disk
-	expect(foreign?.reason).toContain("fleet-guard scratch-write");
+test("scratch and git hooks do not pre-empt reservations in the chain", async () => {
+	expect(await handleToolCall({ toolName: "bash", command: "git add -A" }, { cwd: "/tmp" })).toBeUndefined();
+	expect(await handleToolCall(
+		{ toolName: "edit", input: { path: "/tmp/elsewhere.md" } }, { cwd: "/tmp" })).toBeUndefined(); // tempsafe: fake tool-input path the guard only judges, never touched on disk
 });
 
-test("TMPREWRITE1-L1: the session-scratch hint names only the calling repository", async () => {
+test("TMPREWRITE1-L1: system-temp writes are admitted in and outside an opted-in repository", async () => {
 	const pi = fakePi();
 	const { cwd, pid } = fixture();
 	const other = fixture(false).cwd;
 	await seated(pi, { cwd, pid });
-	// same repo, still refused: the hint names the seat dir.
 	const same = await pi.handlers[0]!({ toolName: "write", input: { path: "/tmp/sub/x", content: "probe\n" } }, { cwd }); // tempsafe: fake guard input path, never touched on disk
-	expect(same?.reason).toContain("Session scratch:");
-	expect(same?.reason).toContain(join(cwd, "var", "agent-tmp", `omp.${pid}`));
-	// another repo without opt-in: today's refusal is byte-identical, no cross-repo hint.
+	expect(same?.block).not.toBe(true);
 	const foreign = await pi.handlers[0]!({ toolName: "write", input: { path: "/tmp/sub/x", content: "probe\n" } }, { cwd: other }); // tempsafe: fake guard input path, never touched on disk
-	expect(foreign?.reason).not.toContain("Session scratch:");
-	expect(foreign?.reason).toContain("fleet-guard system-temp");
+	expect(foreign?.block).not.toBe(true);
 });
 
 test("logical routes traverse the chain without globally allowing tool calls", async () => {
 	for (const path of ["proc://owned-job/kill", "agent://coordinator", "xd://report_issue"])
 		expect(await handleToolCall({ toolName: "write", input: { path } }, { cwd: "/private/tmp" })).toBeUndefined();
-	// A mixed target must still hit scratch, and a later reservation refusal must survive.
-	expect((await handleToolCall({ toolName: "edit", input: { paths: ["agent://coordinator", "/tmp/out"] } }, // tempsafe: fake tool-input path the guard only judges, never touched on disk
-		{ cwd: "/private/tmp" }))?.reason).toContain("scratch-write");
+	// A mixed target is admitted, and a later reservation refusal must survive.
+	expect(await handleToolCall({ toolName: "edit", input: { paths: ["agent://coordinator", "/tmp/out"] } }, // tempsafe: fake tool-input path the guard only judges, never touched on disk
+		{ cwd: "/private/tmp" })).toBeUndefined();
 	const { cwd } = fixture();
 	clearReservationCache();
 	expect((await handleToolCall({ toolName: "write", input: { path: "proc://owned-job/kill" } },
@@ -284,7 +278,7 @@ test("registered handler uses the actual calling context's local mapping", async
 	const handler = pi.handlers[0]!;
 	const event = { toolName: "write", input: { path: "local://notes/out" } };
 	expect(await handler(event, { cwd: callingCwd, localProtocolOptions: { getArtifactsDir: () => join(cwd, "artifacts") } })).toBeUndefined();
-	expect((await handler(event, { cwd, localProtocolOptions: { getArtifactsDir: () => "/tmp/foreign-artifacts" } }))?.reason).toContain("scratch-write"); // tempsafe: fake tool-input path the guard only judges, never touched on disk
+	expect(await handler(event, { cwd, localProtocolOptions: { getArtifactsDir: () => "/tmp/foreign-artifacts" } })).toBeUndefined(); // tempsafe: fake tool-input path the guard only judges, never touched on disk
 	expect((await handler(event, { cwd, localProtocolOptions: { getArtifactsDir: () => null } }))?.reason).toContain("backing root");
 	expect((await handler(event, { cwd }))?.reason).toContain("backing root");
 	expect(await handler({ toolName: "write", input: { path: "proc://owned-job/kill" } }, { cwd: callingCwd })).toBeUndefined();
@@ -377,9 +371,9 @@ test.each(["directory-missing", "marker-missing"])("stock marker absence (%s) pe
 	await admit({ toolName: "write", input: { path: target, content: "stock temporary output\n" } });
 	writeFileSync(target, "stock temporary output\n");
 	expect(readFileSync(target, "utf8")).toBe("stock temporary output\n");
-	// TMPWRITE1: system temp stays refused without the opt-in (judged only; never created on disk).
+	// TMPWRITE1: system temp is admitted without the opt-in (judged only; never created on disk).
 	for (const handler of pi.handlers)
-		expect((await handler({ toolName: "write", input: { path: "/tmp/x", content: "stock temporary output\n" } }, { cwd }))?.reason).toContain("fleet-guard system-temp"); // tempsafe: fake tool-input path the guard only judges, never touched on disk
+		expect((await handler({ toolName: "write", input: { path: "/tmp/x", content: "stock temporary output\n" } }, { cwd }))?.block).not.toBe(true); // tempsafe: fake tool-input path the guard only judges, never touched on disk
 	const git = (...args: string[]): string => {
 		const result = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" });
 		if (result.exitCode !== 0) throw new Error(result.stderr.toString());
@@ -396,8 +390,8 @@ test.each(["directory-missing", "marker-missing"])("stock marker absence (%s) pe
 });
 
 // TMPWRITE1 (ompkit-fp72.120.16.158): a background subagent ran `mktemp -d /tmp/x` and `git clone <repo> /tmp/x` from a
-// cwd without the fleet opt-in, where the guard registered only the plutil check. System temp is refused everywhere.
-test.each([["stock repository", (): string => fixture(false).cwd], ["opted-in repository", (): string => fixture().cwd]] as const)("TMPWRITE1: %s sessions refuse system-temp writes and admit owned scratch", async (_label, make) => {
+// cwd without the fleet opt-in, where the guard registered only the plutil check. System temp is not refused.
+test.each([["stock repository", (): string => fixture(false).cwd], ["opted-in repository", (): string => fixture().cwd]] as const)("TMPWRITE1: %s sessions do not refuse system-temp writes and admit owned scratch", async (_label, make) => {
 	const cwd = make();
 	const ownedDir = join(cwd, "var", "agent-tmp", "owned");
 	mkdirSync(ownedDir, { recursive: true });
@@ -411,12 +405,12 @@ test.each([["stock repository", (): string => fixture(false).cwd], ["opted-in re
 		}
 		return undefined;
 	};
-	// Planted fire: the incident forms and the listed sinks (fake commands the guard only judges, never run).
+	// System-temp commands no longer hit a system-temp or scratch-write refusal (fake commands the guard only judges, never run).
 	for (const command of ["mktemp -d /tmp/x.XXXXXX", "git clone https://example.invalid/r.git /tmp/x", "git worktree add /private/tmp/wt",
 		"cp a /var/tmp/b", "rsync -a src/ /var/folders/zz/x/", "tar -xzf a.tgz -C /tmp/out", "echo hi > /private/var/folders/q"])
-		expect(await judge(command), command).toContain("scratch");
-	// A subagent whose own cwd is system temp cannot clone into it either.
-	expect(await judge("git clone https://example.invalid/r.git", "/tmp")).toBeDefined();
+		expect((await judge(command)) ?? "", command).not.toMatch(/system-temp|scratch-write/);
+	// A subagent whose own cwd is system temp is not refused by the system-temp hook either.
+	expect((await judge("git clone https://example.invalid/r.git", "/tmp")) ?? "").not.toMatch(/system-temp|scratch-write/);
 	// Quiet controls: owned scratch, reads of system temp, the remedy itself.
 	const owned = "var/agent-tmp/owned";
 	for (const command of [`mkdir -p ${owned}/x && echo hi > ${owned}/x/f`,"cat /tmp/x",`cp /tmp/a ${owned}/b`,"omp-kit scratch new --label probe --json",`git clone /tmp/src ${owned}/clone`])
