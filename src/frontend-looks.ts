@@ -416,7 +416,12 @@ async function scopedRecords(project: string, commit: string, run: FrontendRun):
 		...changed.filter((path) => RECORD_FILE.test(basename(path))),
 	])];
 	if (candidates.length === 0) return null;
-	const groups = await groupFrontendRecords(dirTree(project), candidates);
+	const grouped = await groupFrontendRecords(dirTree(project), candidates);
+	const groups = grouped.map((group) => {
+		if (group.present || !group.paths.every((path) => RECORD_FILE.test(basename(path)))) return group;
+		const dir = dirname(group.paths[0] ?? "").replace(/^\.$/, "");
+		return foundLooks(join(project, dir)).length > 0 ? { ...group, dir, present: true } : group;
+	});
 	const missing = groups.filter((group) => !group.present);
 	if (missing.length > 0) {
 		return { refusal: `no frontend record belongs to ${missing.flatMap((group) => group.paths).join(", ")}` };
