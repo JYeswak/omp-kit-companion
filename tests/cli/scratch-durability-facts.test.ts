@@ -200,30 +200,19 @@ test("owned scratch admits raw allocators and paths outside scratch stay unchang
 test("SCRATCHNEW1: template-less mktemp -d -p/--tmpdir under scratch is refused, owned dir admits", async () => {
 	const f = outsideScratchFixture();
 	const bash = (command: string) => handleToolCall({ toolName: "bash", input: { command } }, f.context);
-	const darwin = process.platform === "darwin";
+	// The ownership guard judges every dialect: template-less allocation under the unowned scratch root refuses.
 	for (const command of ["mktemp -d -p var/agent-tmp", "mktemp -d --tmpdir=var/agent-tmp"]) {
 		const block = await bash(command);
 		expect(block?.block, command).toBe(true);
-		if (darwin) {
-			expect(block?.reason, command).toContain("was not created by `omp-kit scratch new`");
-			expect(block?.reason, command).toContain("omp-kit scratch new --label");
-		} else {
-			expect(block?.reason, command).toContain("portable mktemp dialect");
-		}
+		expect(block?.reason, command).toContain("was not created by `omp-kit scratch new`");
+		expect(block?.reason, command).toContain("omp-kit scratch new --label");
 	}
 	const owned = `var/agent-tmp/facts.${process.pid}`;
-	if (darwin) {
-		expect(await bash(`mktemp -d -p ${owned}`)).toBeUndefined();
-		expect(await bash(`mktemp -d --tmpdir=${owned}`)).toBeUndefined();
-	} else {
-		for (const command of [`mktemp -d -p ${owned}`, `mktemp -d --tmpdir=${owned}`]) {
-			const block = await bash(command);
-			expect(block?.block, command).toBe(true);
-			expect(block?.reason, command).toContain("portable mktemp dialect");
-		}
-		// The portable dialect admits a template without -p/--tmpdir; it reaches the ownership guard and admits.
-		expect(await bash(`mktemp -d ${owned}/tmp.XXXXXX`)).toBeUndefined();
-	}
+	// The removed mktemp-dialect hook refusal leaves the template-less destination forms to the ownership guard, which admits the owned dir.
+	expect(await bash(`mktemp -d -p ${owned}`)).toBeUndefined();
+	expect(await bash(`mktemp -d --tmpdir=${owned}`)).toBeUndefined();
+	// A template without -p/--tmpdir reaches the ownership guard and admits too.
+	expect(await bash(`mktemp -d ${owned}/tmp.XXXXXX`)).toBeUndefined();
 }, fixtureDeadlineS(60) * 1_000);
 
 test("SCRATCHNEW1: a symlink alias into scratch cannot hide raw allocators; owned dir admits", async () => {
