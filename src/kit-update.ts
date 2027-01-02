@@ -3,7 +3,7 @@ import type { KeyObject } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { run } from "./kitlib/run.ts";
+import { run } from "./kitlib/run.ts"; import { localInstallPostcheck } from "./install-postcheck.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
 import { replaceKitLink, switchScriptsLink, type KitScriptsLinkReport } from "./kit-scripts-link.ts";
@@ -389,7 +389,7 @@ function isPreRelinkRuleGap(envelope: Record<string, unknown>, data: Record<stri
 
 /** Run one postcheck in the authenticated target's runtime; the target owns its stages. */
 export async function runKitPostcheck(input: { executablePath: string; home: string; stateRoot: string; project?: string }): Promise<FullTestReport> {
- const argv = [input.executablePath, "test", "--full", "--json"];
+ const quick = await localInstallPostcheck({ ...input, ompVersion: selectedOmpSnapshot(input.home)?.version ?? null }); if (quick) return quick; const argv = [input.executablePath, "test", "--full", "--json"];
  if (input.project) argv.push("--project", input.project);
  const seatEnv = updatePostcheckEnv({ ...process.env, HOME: input.home });
  const env: Record<string, string> = {};

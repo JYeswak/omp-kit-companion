@@ -78,7 +78,7 @@ import { inspectProjectTrust } from "./project-trust.ts";
 import { applyProjectAdd, applyProjectGoal, planProjectAdd, planProjectGoal, projectStatus, projectStatusAll, undoProjectAdd } from "./project-add.ts";
 import { PROFILE_RECIPE_KINDS, renderRecipe } from "./profile-recipes.ts";
 import { confirmMutation, renderOutput, type PresentationResult } from "./output.ts";
-import { isPostcheckProfile, readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTest, type FullTestCause, type FullTestReport } from "./full-test-runner.ts";
+import { isPostcheckProfile, readLiveVerdictIds, redactFullTestCause, redactFullTestText, runFullTest, type FullTestCause, type FullTestReport } from "./full-test-runner.ts"; import { localFullSuiteRefusal } from "./full-suite-admission.ts";
 import { ompFingerprint, recordTestReceipt, type OmpFingerprint } from "./omp-watch.ts"; import { cleanupOffNotice, ensureStateRootDir, inspectStateRoot, repairStateRootMode, type StateRootIssue } from "./state-root.ts";
 import { graphHygieneCommand } from "./graph-hygiene.ts";
 import { runFastTest, type FastTestReport } from "./test-runner.ts";
@@ -2965,7 +2965,7 @@ async function fastTestCommand(request: ParsedCommand): Promise<CliResult> {
 	if (external && request.flags.has("--record"))
 		return refusal("INVALID_FLAG", "--record applies to the bundled test only", "Drop --record, or run omp-kit test --record without external packs.");
 	if (external) return externalTestCommand(request);
-	const full = request.flags.has("--full");
+	const full = request.flags.has("--full"); const refusal = full ? localFullSuiteRefusal() : null; if (refusal) return { code: 3, data: { overall: "NOT_RUN" }, errors: [{ code: "LOCAL_FULL_SUITE_FORBIDDEN", message: refusal, remediation: "Run the full suite on a remote worker; no child was started on this Mac." }], verification: "UNVERIFIED" };
 	const identity = kitIdentity();
 
 	const home = process.env.HOME;
