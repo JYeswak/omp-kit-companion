@@ -259,13 +259,9 @@ test("verified FAIL mentions the author once; overdue is separate and missing au
 	// is recorded without a second post. Four posts would mean the tip was re-judged after it was settled.
 	expect(posts.map(row => row[0])).toEqual(["post", "post", "post"]);
 	expect(posts.map(row => row[1])).toEqual(["omp-kit", "omp-kit", "omp-kit"]);
-	// Depth-independent: a shallow root fits the whole log path in the
-	// 600-char post; a deep one carries the store pointer instead.
-	const fullPost = `@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${evidence.log}`;
-	const logName = evidence.log.split("/").at(-1)!;
-	const expectedPost = fullPost.length <= 600 ? fullPost
-		: `@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${logName} in the release-verdict store`;
-	expect(posts[0]![2]).toBe(expectedPost);
+	// QUALRECONCILE1: the body names the exact tree's main-role record family, never a per-run log path.
+	const tree = f.git("rev-parse", `${red}^{tree}`);
+	expect(posts[0]![2]).toBe(`@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${tree}.main.*.log in the release-verdict store`);
 	expect(posts[0]![2]!.length).toBeLessThanOrEqual(600);
 	// Newest first: `held` (the tip) is judged before the older `missing` request, and its overdue post comes while it is held.
 	expect(posts[1]![2]).toBe(`VERDICT ${held} PENDING/OVERDUE. No verified terminal main-suite verdict after 60 minutes.`);
@@ -305,7 +301,7 @@ test("three pending requests: the worker starts only the tip, which covers the o
 	expect(f.evidence(oldest)).toBeNull();
 }, fixtureDeadlineS(180) * 1000);
 
-test("a store path too long for the 600-char post becomes a resolvable pointer, never a cut path", () => {
+test("a deep store path keeps the stable tree pointer, never a per-run path", () => {
 	const f = fixture();
 	const red = f.commit("attributed red under a deep store", "LandingSeat");
 	// Grow the store path until the whole message exceeds the 600-char Board
@@ -335,9 +331,10 @@ test("a store path too long for the 600-char post becomes a resolvable pointer, 
 	expect(out).toContain("NOTIFY_OK");
 	const post = f.read("board-posts").trim().split("\n").map(line => line.split("\t"))[0]![2]!;
 	const full = `@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${logPath}`;
+	const tree = f.git("rev-parse", `${red}^{tree}`);
 	expect(full.length).toBeGreaterThan(600);
 	expect(post.length).toBeLessThanOrEqual(600);
-	expect(post).toBe(`@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${name} in the release-verdict store`);
+	expect(post).toBe(`@[local:user:josh+landingseat] VERDICT ${red} FAIL. First failing file: ${f.suite}. Log: ${tree}.main.*.log in the release-verdict store`);
 	expect(post.endsWith(".log in the release-verdict store")).toBe(true);
 	expect(post).not.toContain(logPath);
 	expect(post).not.toContain(logPath.slice(0, 270));

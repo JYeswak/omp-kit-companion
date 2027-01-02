@@ -715,7 +715,7 @@ export async function runCiPollerServiceJob(
 		mainRedError = error instanceof Error ? error.message : String(error);
 	}
 	release();
-	return { code: 0, data: { overall: "OK", job: jobName, ...pollResult, mainRed, mainRedError, dispatched }, verification: "UNVERIFIED" };
+	return { code: 0, data: { overall: "OK", job: jobName, ...pollResult, mainRed, mainRedError, ...(dispatched.dispatched ? dispatched.detail : {}), dispatched }, verification: "UNVERIFIED" };
 }
 
 /** Exact gate-list ownership: a sibling repository whose path is a prefix must not match. */
