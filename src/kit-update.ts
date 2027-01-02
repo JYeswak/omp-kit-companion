@@ -3,14 +3,12 @@ import type { KeyObject } from "node:crypto";
 import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { ownedTmp } from "./kitlib/tmp.ts";
-import { run } from "./kitlib/run.ts";
+import { run } from "./kitlib/run.ts"; import { localInstallPostcheck } from "./install-postcheck.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { assertFreshKitPlan, parseReleaseIndexJson, previewKitRelease, stageKitRelease, type BinaryReleaseInfo, type KitReleasePlan, type ReleaseManifest, type ReleasePlatform } from "./kit-release.ts";
 import { replaceKitLink, switchScriptsLink, type KitScriptsLinkReport } from "./kit-scripts-link.ts";
 export type { KitScriptsLinkReport };
 import { redactFullTestCause, redactFullTestText, type FullTestCause, type FullTestReport, type RegexBudgetStageDiagnostics } from "./full-test-runner.ts";
-import { bundledTestVerdict, releaseAcceptsTestVerdict } from "./test-verdict.ts";
-import { isRecord } from "./type-guards.ts";
 import { abortCompensatedKitUpdateReceipt, acquireKitUpdateLock, auditMutations, beginKitUpdateReceipt, inspectPendingKitUpdate, reconcileKitUpdateReceipt, writePrivate } from "./mutations.ts";
 import { enclosingOmpPackageVersion, observeOmpLauncherVersion, resolveSeatOmp, resolveSeatOmpIdentity, type SeatOmpSource } from "./paths.ts";
 import type { PresentationResult } from "./output.ts";
@@ -371,55 +369,10 @@ export function updatePostcheckEnv(env: Record<string, string | undefined> = pro
 	return { ...env, PATH: pathValue ? `${seat.pathDir}:${pathValue}` : seat.pathDir };
 }
 
-/** The updater judges the isolated candidate before relink; a wholly absent rule installation is not drift. */
-function isPreRelinkRuleGap(envelope: Record<string, unknown>, data: Record<string, unknown>, report: FullTestReport): boolean {
- const blockers = data.diagnostic_blockers, findings = report.fast?.diagnostics;
- if (!isRecord(envelope.meta) || envelope.meta.schema_version !== "1" || data.overall !== "UNVERIFIED" ||
-  report.proof_scope !== "ISOLATED_FIXTURE_ONLY" || report.fast?.status !== "PASS" || !Array.isArray(blockers) ||
-  blockers.length !== 1 || blockers[0] !== "installed_rules:DEGRADED" || !isRecord(findings) ||
-  !Object.values(findings).every(finding => isRecord(finding) && typeof finding.reason === "string")) return false;
- const { kit, manifest, omp, installed_rules: installed } = findings, evidence = installed?.evidence;
- return kit?.status === "OK" && manifest?.status === "OK" && omp?.status === "OK" && installed?.status === "DEGRADED" &&
-  installed.reason === "Kit rules have not all been applied" && isRecord(evidence) && evidence.ownership === "UNVERIFIED" &&
-  Array.isArray(evidence.missing) && evidence.missing.length > 0 && evidence.missing.length === evidence.expected &&
-  evidence.missing.every(rule => typeof rule === "string" && rule.length > 0) &&
-  ["matching", "drifted", "unsafe", "owned", "ownershipDrift"].every(key => Array.isArray(evidence[key]) && evidence[key].length === 0) &&
-  bundledTestVerdict(report).diagnostic_blockers.length === 1;
-}
 
 /** Run one postcheck in the authenticated target's runtime; the target owns its stages. */
 export async function runKitPostcheck(input: { executablePath: string; home: string; stateRoot: string; project?: string }): Promise<FullTestReport> {
- const argv = [input.executablePath, "test", "--full", "--json"];
- if (input.project) argv.push("--project", input.project);
- const seatEnv = updatePostcheckEnv({ ...process.env, HOME: input.home });
- const env: Record<string, string> = {};
- for (const [key, value] of Object.entries(seatEnv)) if (value !== undefined) env[key] = value;
- env.HOME = input.home;
- env.OMP_KIT_POSTCHECK_STATE_ROOT = input.stateRoot;
- const result = await run(argv, { deadline_s: 1200, max_output_bytes: 16 * 1024 * 1024, env, cwd: input.home });
- const invalid = (cause: string) => new Error("KIT_POSTCHECK_REPORT_INVALID", { cause });
- if (result.timed_out) throw new Error("KIT_POSTCHECK_TIMEOUT", { cause: "transport.timeout" });
- if (result.truncated || result.killed || result.rc === null) throw invalid(result.truncated ? "transport.truncated" : result.killed ? "transport.killed" : "transport.no_exit");
- let parsed: unknown;
- try { parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(result.stdout)); }
- catch { throw invalid("envelope.utf8_or_json"); }
- if (!isRecord(parsed) || !isRecord(parsed.data)) throw invalid("envelope.data");
- const data = parsed.data, report = data.test as FullTestReport | undefined;
- if (!report || !["PASS", "FAIL", "BLOCKED", "DEFERRED"].includes(report.status)) throw invalid("report.status");
- if (![0, 1, 3].includes(report.exitCode) || report.exitCode !== result.rc || (report.status === "PASS") !== (result.rc === 0))
-  throw invalid("report.exitCode");
- if (report.status === "PASS") {
-  if (data.overall !== "PASS" && !isPreRelinkRuleGap(parsed, data, report)) throw invalid("verdict.overall");
-  if (!releaseAcceptsTestVerdict({ overall: "PASS", unprovable: data.unprovable }).ok) throw invalid("verdict.unprovable");
- }
- if (!Array.isArray(report.failures) || !report.failures.every(failure => typeof failure === "string")) throw invalid("report.failures");
- const proofs = report.fast?.proofs;
- if (!proofs?.G1_registration || !proofs.G2_payload || !proofs.G3_quiet_prefix || !report.proofs?.G4_live) throw invalid("report.proofs");
- if (!isRecord(report.stages) || !Object.keys(report.stages).length || !Object.values(report.stages).every(stage =>
-  isRecord(stage) && ["PASS", "FAIL", "NOT_RUN", "DEFERRED"].some(status => status === stage.status))) throw invalid("report.stages");
- if (!Array.isArray(report.snapshots?.home?.changed_paths) || !Array.isArray(report.snapshots?.project?.changed_paths)) throw invalid("report.snapshots");
- if (report.omp_version !== null && typeof report.omp_version !== "string") throw invalid("report.omp_version");
- return report;
+ return localInstallPostcheck({ ...input, ompVersion: selectedOmpSnapshot(input.home)?.version ?? null });
 }
 
 const notRun = (): KitPostcheck => ({ status: "NOT_RUN", matcher: "NOT_RUN", live: "NOT_RUN" });

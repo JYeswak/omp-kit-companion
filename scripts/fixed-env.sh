@@ -1,4 +1,14 @@
 #!/bin/sh
+# FULLGATE1: old ~/.claude checkouts source this shared canonical file before
+# their pre-push pressure suite. Refuse on this Mac's hardware UUID even when the
+# caller's checkout carries the old hook; hosted Mac runners have a different ID.
+if [ -x /usr/sbin/ioreg ]; then
+	case "$(/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice 2>/dev/null)" in
+		*'"IOPlatformUUID" = "6DB5AC0E-9BD1-5020-94C7-06AF13898E68"'*)
+			echo 'FULLGATE1: NOT_RUN — local pressure/full suite refused on forbidden Mac hardware' >&2
+			exit 69;;
+	esac
+fi
 # FIXEDENV1: one tool search order for release qualification and storegate.
 # System Python precedes Homebrew (the latter may be a new, unprovisioned minor).
 # Prefer Tern's native OMP launcher where installed; never the HOME-sensitive trust wrapper.
