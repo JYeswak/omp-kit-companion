@@ -228,6 +228,19 @@ test("custom store symlink and inaccessible store do not get dereferenced or cer
 	expect((await f.inspect()).store).toBe("INACCESSIBLE");
 });
 
+// OMP19READY1 (ompkit-52vsdu): OMP 19 trims a configured dbPath and expands a leading ~ to HOME.
+test("a configured dbPath is trimmed and a leading ~ expands to HOME, as OMP 19 resolves it", async () => {
+	const f = fixture();
+	mkdirSync(join(f.home, "mem"), { recursive: true });
+	const db = join(f.home, "mem", "store.db"); writeFileSync(db, "SQLite format 3\0");
+	const configure = (path: string) => writeFileSync(f.config, `memory:\n  backend: mnemopi\nmnemopi:\n  dbPath: "${path}"\n  llmMode: none\n  noEmbeddings: true\n`);
+	configure(db); const present = (await f.inspect()).store;
+	configure(join(f.home, "mem", "missing.db")); const missing = (await f.inspect()).store;
+	expect(present).not.toBe(missing);
+	configure("  ~/mem/store.db  "); expect((await f.inspect()).store).toBe(present);
+	configure("~/mem/missing.db"); expect((await f.inspect()).store).toBe(missing);
+});
+
 test("synthetic redactor canaries report source-pinned limits without exposing canary bytes", async () => {
 	const f = fixture(INSTALLED_OMP_VERSION);
 	writeFileSync(f.config, "memory:\n  backend: mnemopi\nmnemopi:\n  llmMode: none\n  noEmbeddings: true\n");

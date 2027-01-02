@@ -101,6 +101,11 @@ const MEMORY_CONFIG_SOURCE_FINGERPRINTS = new Set([
 	// remains authoritative, but a legacy mnemosyne object is refused below;
 	// migrated provider.memoryModel remains an unverified model role.
 	"64c3de6e80b7dd24207024c2a4c3f075bc4bdfb4663f4633abbbff3d5e978b29:3eb39ad1b2ef2c84b06d79a24371d1fe053db064d86e6a36f5cb321148a8bc76:0d740c1ea27a5903d6e41d10f3582940d7496b11b3ebcf617b7ef47522e47771",
+	// OMP 19.8.15: memory-backend/settings.ts and resolve.ts are byte-equal to 18.11.3. In config/settings.ts the
+	// legacy `memories.enabled` -> memory.backend mapping (false -> off) and the mnemosyne -> mnemopi rename are
+	// unchanged lines; the diff against 18.11.3 touches no memory key. Hand-reviewed from the npm packs by
+	// TernRestore (ompkit-52vsdu).
+	"64c3de6e80b7dd24207024c2a4c3f075bc4bdfb4663f4633abbbff3d5e978b29:3eb39ad1b2ef2c84b06d79a24371d1fe053db064d86e6a36f5cb321148a8bc76:7e402cd889666838818d51f3ff076e774c25a11a1fbed85d7862ff0a4cb54532",
 ]);
 const MEMORY_CONFIG_SOURCE_FILES = [
 	"src/memory-backend/settings.ts",
@@ -456,7 +461,10 @@ export async function inspectMemoryReadiness(input: MemoryReadinessInput): Promi
 	if (xdgApp && name !== "default" && state(join(xdgApp, "profiles")) === "unsafe")
 		return unknown("XDG state profile is unsafe", "Inspect the named XDG state location without following links.");
 	const stateRoot = xdgRoot && state(xdgRoot) === "directory" ? xdgRoot : agentDir;
-	const dbPath = typeof m.dbPath === "string" && m.dbPath.trim() ? resolve(input.project!, m.dbPath) : join(stateRoot, "memories", "mnemopi", "mnemopi.db");
+	// OMP 19 trims a configured dbPath and expands a leading `~` to HOME (mnemopi/config.ts loadMnemopiConfig).
+	const configuredDb = typeof m.dbPath === "string" ? m.dbPath.trim() : "";
+	const expandedDb = configuredDb === "~" ? home : /^~[\\/]/.test(configuredDb) ? join(home, configuredDb.slice(2)) : configuredDb;
+	const dbPath = expandedDb ? resolve(input.project!, expandedDb) : join(stateRoot, "memories", "mnemopi", "mnemopi.db");
 	const store = inspectStore(dbPath, [home, resolve(input.project!), ...(xdgRoot ? [xdgRoot] : [])]);
 	const degraded = redactor.status === "MISSES" || store === "INACCESSIBLE" || store === "UNKNOWN_SCHEMA" ||
 		cass.observed === "MAINTENANCE_REQUIRED";

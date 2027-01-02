@@ -158,7 +158,35 @@ const REVIEWED_SOURCE_PIN_SETS: readonly (readonly SourcePin[])[] = [
 		["mnemopi", "src/core/binary-vectors.ts", "e153448eb784e9d7ded5ee6107c790831011cbe50563eb5d133c3506502b220f"],
 		["mnemopi", "src/core/cost-log.ts", "8de00ca9309093999f6ec733140c255660de94b16af93d5bbb90af4d6061606e"],
 	],
+	[
+		// OMP and pi-mnemopi 19.8.15 source tuple (the Tern-managed fleet version on 2026-12-27), hand-reviewed
+		// from the npm packs against 18.11.3 by TernRestore (ompkit-52vsdu). Store layout: every CREATE TABLE in
+		// pi-mnemopi was listed for both releases. Added: embedding_refusals (memory_id, model, content_digest) and
+		// graph_meta (key, value); neither holds memory text. No longer created: cost_entries (cost-log.ts is
+		// gone, pinned below as absent), harmonic_beliefs and memory_resonance_log (shmr.ts is a 3-line stub),
+		// and the binary-vector table (binary-vectors.ts is a 12-line stub). The working_memory and
+		// episodic_memory CREATE TABLE text is byte-identical; the wm_ai/wm_au triggers keep their bodies and are
+		// now replaced only when their stored SQL differs. db.ts adds PRAGMA synchronous=NORMAL and drops unused
+		// transaction helpers; banks.ts drops setBank/getBank. agent mnemopi/config.ts trims a configured dbPath
+		// and expands a leading ~ (memory-readiness.ts follows), resolves API-key settings that name an env var,
+		// and reopens a legacy bank read-write only when its WAL sidecars are missing. mnemopi/state.ts moves
+		// banks behind a store worker (MnemopiBank); episodic-graph.ts and veracity-consolidation.ts change
+		// queries, not the content columns. query-cache.ts is byte-equal to 18.11.3.
+		["agent", "src/mnemopi/config.ts", "c6530da2299bb80750caaf988859d4738fcfe695c17cbbf38e3eeed1ecfe451f"],
+		["agent", "src/mnemopi/state.ts", "c135eeb265cfa83d60bdeb4a8d2ef0ef62b0faf794ffa4936ab8193a1adbb172"],
+		["mnemopi", "src/core/banks.ts", "8582b82a366564a79716bcea70dffc6059dfb7bbf6ab82e326573f915b6b9c52"],
+		["mnemopi", "src/core/beam/schema.ts", "8718ae3c6840d3150a722724018c7f0be84d3c7d3a9fb3a777076c758694947d"],
+		["mnemopi", "src/db.ts", "69173179fe4b53b8218457c9fe5861ada7f9b2737b17659e57324ff38f45f8d3"],
+		["mnemopi", "src/core/episodic-graph.ts", "a7476f06f2782d20cd9dde0e52fc0cf0e83e6fbee55e19b806d135f42c7e36ac"],
+		["mnemopi", "src/core/query-cache.ts", "df46d468b2ba5dca9fe475702baf2d9511f9e9e2a5f86e108eb291261e091c22"],
+		["mnemopi", "src/core/shmr.ts", "468a07439c419ce438089b7d1ba960c4db4b69c692162baab5f32ce578e97dcc"],
+		["mnemopi", "src/core/veracity-consolidation.ts", "0037ecac80bc7bdd65623f203780ef482fce25e730c46aa3deb35f85d8fa7ef8"],
+		["mnemopi", "src/core/binary-vectors.ts", "51f839e7a058d6bab06067b2ac1542a24645dcd4336af7d877df066c75154707"],
+		["mnemopi", "src/core/cost-log.ts", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+	],
 ];
+/** sha256 of no bytes: the pin of a source file that a reviewed release no longer ships. */
+export const ABSENT_SOURCE_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 const CONTENT_FIELDS = ["working_memory.content", "episodic_memory.content"] as const;
 const SQLITE_HEADER = Buffer.from("SQLite format 3\0");
 const NOFOLLOW = constants.O_RDONLY | constants.O_NOFOLLOW;
@@ -174,6 +202,8 @@ const STANDARD_TABLES: Record<string, true> = {
 	gists: true, graph_edges: true, query_cache: true, harmonic_beliefs: true,
 	memory_resonance_log: true, consolidated_facts: true, conflicts: true,
 	binary_vectors: true, cost_entries: true,
+	// OMP 19: embedding refusal digests and episodic-graph metadata; neither holds memory text.
+	embedding_refusals: true, graph_meta: true,
 };
 const FTS_SHADOW = /^fts_(?:episodes|working|facts)_(?:data|idx|content|docsize|config)$/;
 
@@ -230,7 +260,10 @@ function matchesReviewedSourcePins(agent: string, mnemopi: string): boolean {
 	if (!referencePins) return false;
 	const hashes = new Map<string, string>();
 	for (const [pkg, source] of referencePins) {
-		const bytes = safeFile(join(pkg === "agent" ? agent : mnemopi, source));
+		// A pinned file the release does not ship hashes as no bytes (ABSENT_SOURCE_SHA256); only a tuple reviewed
+		// with that file absent lists that hash.
+		const file = join(pkg === "agent" ? agent : mnemopi, source);
+		const bytes = lstatSync(file, { throwIfNoEntry: false }) === undefined ? Buffer.alloc(0) : safeFile(file);
 		hashes.set(pkg + ":" + source, createHash("sha256").update(bytes).digest("hex"));
 	}
 	if (hashes.size !== referencePins.length) return false;
