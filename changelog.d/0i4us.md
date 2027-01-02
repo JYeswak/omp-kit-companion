@@ -1,0 +1,1 @@
+- The conveyor reviewer prompt now carries an advisory notice: a finding must carry the command that reproduces it; a review point without a rerun command is a question, not a finding. No schema refusal yet; starts as a notice after 0.2.256 (PSTACKADOPT1 ompkit-0i4us).
