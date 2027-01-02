@@ -4,7 +4,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { check as checkGit, commandFromEvent, executedShellCommands, privateCheckout, repositoryRoot } from "../src/fleet-guard/git.ts";
 import { check as checkReservations } from "../src/fleet-guard/reservations.ts";
 import { runSync } from "../src/kitlib/run.ts";
-import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, check as checkScratch, checkSystemTemp, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
+import { adoptOwnerlessDir, applyScratchEnv, autoCompletedLine, createdScratchTops, hostAgentName, resolveFilesystemWriteTarget, rewriteShellCommand, rewriteToolInput, toolTargetPaths } from "../src/fleet-guard/scratch.ts";
 import type { FleetGuardBlock, FleetGuardContext, FleetGuardEvent, RewriteMapping } from "../src/fleet-guard/scratch.ts";
 import { createSeatScratch, endSeat, liveSeatEndDeps, settleSeatCheckouts } from "../src/fleet-guard/seat-end.ts";
 import { listExistingOvnfsCheckouts, listOvnfsCheckouts } from "../src/ovnfs-checkouts.ts";
@@ -110,11 +110,11 @@ export function checkContention(event: FleetGuardEvent, ncpu = cpus().length): F
 	return { block: true, reason: `fleet-guard CONTENTION1: ${why}; ${CONTENTION_REMEDY}` };
 }
 
-/** Ordered chain: lexical scratch, Git, repository facts, canonical write, write ownership, then reservations. First block wins. */
+/** Ordered chain: Git, repository facts, canonical write, write ownership, then reservations. First block wins. */
 export async function handleToolCall(event: FleetGuardEvent, context: FleetGuardContext & { childAgentName?: string }): Promise<FleetGuardBlock | undefined> {
 	const reservations = { cwd: context.cwd, agentName: context.agentName,
 		isTrackedPath: context.isTrackedPath, lookupReservations: context.lookupReservations, warn: context.warn };
-	const early = checkScratch(event, context) ?? checkGit(event, context) ?? await checkDurability(event, context) ??
+	const early = checkGit(event, context) ?? await checkDurability(event, context) ??
 		await checkCanonicalWrite(event, context) ?? await checkWriteOwnership(event, { ...context,
 			fleetPolicy: (directory) => fleetPolicyState(directory, [], context.onPolicyProbe) });
 	if (early) return early;
@@ -456,10 +456,8 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 		? redactBashTraceResult({ toolName: event.toolName, details: event.details }) : undefined);
 	const initial = await fleetPolicyState(cwd, [], deps?.policyProbe);
 	// PLUTILINPLACE1 (ompkit-ffb85): the plists it protects live outside every repository, so no opt-in scopes it.
-	// TMPWRITE1 (ompkit-fp72.120.16.158): system-temp writes are refused in every session, seat or subagent alike.
 	if (initial.kind === "off") {
-		pi.on("tool_call", async (event, context) => checkPlutilInPlace(event) ?? checkContention(event) ?? checkSystemTemp(event, { cwd: context?.cwd ?? cwd,
-			localRoot: localRootOf(context) }));
+		pi.on("tool_call", async (event, context) => checkPlutilInPlace(event) ?? checkContention(event));
 		return;
 	}
 	let seat: (SeatEndSeat & { repo: string }) | null = null;
@@ -544,10 +542,7 @@ export default async function fleetGuard(pi: ExtensionApi, deps?: GuardDeps): Pr
 			? (cachedPolicies.get(callingCwd) ?? { kind: "off" } as FleetPolicyState)
 			: await fleetPolicyState(callingCwd, [], deps?.policyProbe);
 		if (!isReadOnlyToolName(event.toolName)) cachedPolicies.set(callingCwd, policy);
-		if (policy.kind === "off") {
-			const refusal = checkSystemTemp(event, { cwd: callingCwd, localRoot: localRootOf(context) });
-			return withSessionHint(refusal, hintDir) ?? admitCheckout();
-		}
+		if (policy.kind === "off") return admitCheckout();
 		if (policy.kind === "unavailable") {
 			// FLEETAPPLIC1 (ompkit-1ra0d.223): the blanket applicability refusal locked the repo —
 			// one bad field refused reads and the repair edit too. Fall through to the on-path
