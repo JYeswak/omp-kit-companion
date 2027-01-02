@@ -109,6 +109,54 @@ test("read-only work scope classifies clean dirty ahead no-upstream stash detach
 	expect(riskScores).toEqual([...riskScores].sort((a, b) => b - a));
 }, 30_000);
 
+test("work scope marks remote-reachable commits saved and keeps ahead/behind and dirty separate", async () => {
+	const root = ownedTmp("omp-kit-work-reachability", { root: runtimeTempRoot() }).path;
+	fixtures.push(root);
+	const makeUpstream = (name: string) => {
+		const path = repo(root, name);
+		const remote = join(root, `${name}.remote.git`);
+		git(root, "init", "--bare", "--quiet", remote);
+		git(path, "branch", "-M", "main");
+		git(path, "remote", "add", "origin", remote);
+		git(path, "push", "--quiet", "--set-upstream", "origin", "main");
+		return path;
+	};
+	const backup = makeUpstream("backup");
+	writeFileSync(join(backup, "backup.txt"), "backup\n");
+	git(backup, "add", "backup.txt");
+	git(backup, "commit", "--quiet", "-m", "backup [test]");
+	const backupHead = git(backup, "rev-parse", "HEAD").trim();
+	git(backup, "push", "--quiet", "origin", `${backupHead}:refs/heads/backup`);
+	git(backup, "fetch", "--quiet", "origin");
+	const fresh = makeUpstream("fresh");
+	writeFileSync(join(fresh, "fresh.txt"), "fresh\n");
+	git(fresh, "add", "fresh.txt");
+	git(fresh, "commit", "--quiet", "-m", "fresh [test]");
+	const dirty = makeUpstream("dirty");
+	writeFileSync(join(dirty, "untracked.txt"), "dirty\n");
+	const report = await inspectWorkFleet({ roots: [root], concurrency: 3, perRepoTimeoutMs: 5_000 });
+	const row = (name: string) => report.repos.find((entry) => entry.name === name)!;
+	const backupRow = row("backup");
+	expect(backupRow.commits_ahead).toBe(1);
+	expect(backupRow.commits_behind).toBe(0);
+	expect(backupRow.unpushed_commits).toBe(0);
+	expect(backupRow.conditions).not.toContain("unpushed");
+	expect(backupRow.stranded).toBe(false);
+	expect(backupRow.dirty_file_count).toBe(0);
+	const freshRow = row("fresh");
+	expect(freshRow.commits_ahead).toBe(1);
+	expect(freshRow.unpushed_commits).toBe(1);
+	expect(freshRow.conditions).toContain("unpushed");
+	expect(freshRow.stranded).toBe(true);
+	const dirtyRow = row("dirty");
+	expect(dirtyRow.commits_ahead).toBe(0);
+	expect(dirtyRow.commits_behind).toBe(0);
+	expect(dirtyRow.unpushed_commits).toBe(0);
+	expect(dirtyRow.conditions).toContain("dirty");
+	expect(dirtyRow.conditions).not.toContain("unpushed");
+	expect(dirtyRow.stranded).toBe(true);
+}, 30_000);
+
 test("work scope marks a missing root as unavailable without changing exit semantics", async () => {
 	const report = await inspectWorkFleet({ roots: [join(runtimeTempRoot(), "does-not-exist-work-root")], concurrency: 1, perRepoTimeoutMs: 100 });
 	expect(report.scope).toBe("work");
