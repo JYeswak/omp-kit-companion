@@ -109,25 +109,24 @@ test("TMPREDIRECT1: literal simple system-temp writes complete into the owned se
 	expect(quiet?.input?.path).toBe(join(seat, "r1.json"));
 });
 
-test("TMPREDIRECT1: computed, nested, quoted and allocation shapes keep today's refusal", async () => {
+test("TMPREDIRECT1: computed, nested, quoted and allocation shapes are admitted, never spliced", async () => {
 	const cwd = fixture();
 	const pi = await seated(cwd);
 	const handler = pi.handlers[0]!;
 	const ctx = { cwd, sessionManager: { getSessionId: () => SESSION } };
-	const refused = async (event: FleetGuardEvent): Promise<string | undefined> => {
-		const verdict = await handler(event, ctx) as { block?: boolean; reason?: string; additionalContext?: string } | undefined;
-		expect(verdict?.block).toBe(true);
-		expect(verdict?.additionalContext).toBeUndefined();
-		return verdict?.reason;
+	// The removed scratch-write/system-temp hook refusals no longer block these shapes; none is rewritten, completed or hinted.
+	const admitted = async (event: FleetGuardEvent): Promise<void> => {
+		const verdict = await handler(event, ctx) as { block?: boolean; reason?: string; additionalContext?: string; input?: unknown } | undefined;
+		expect(verdict, JSON.stringify(event)).toBeUndefined();
 	};
 	// variable-built, subdirectory, quoted and nested-execution targets are never spliced.
-	expect(await refused({ toolName: "write", input: { path: "/tmp/$name", content: "{}\n" } })).toContain("scratch-write"); // tempsafe: fake guard input path, never touched on disk
-	expect(await refused({ toolName: "write", input: { path: "/tmp/sub/x.json", content: "{}\n" } })).toContain("scratch-write"); // tempsafe: fake guard input path, never touched on disk
-	expect(await refused({ toolName: "bash", input: { command: "echo hi > \"/tmp/q.json\"" } })).toContain("scratch-write");
-	expect(await refused({ toolName: "bash", input: { command: "cp out.json /tmp/b.json" } })).toContain("scratch-write");
-	expect(await refused({ toolName: "bash", input: { command: "mktemp /tmp/x.XXXXXX" } })).toContain("scratch-alloc");
-	// a remote execution context is never spliced, and today it is allowed: the rewrite refuses, the guard admits.
-	expect(await handler({ toolName: "bash", input: { command: "ssh deploy \"echo hi > /tmp/x.json\"" } }, ctx)).toBeUndefined();
+	await admitted({ toolName: "write", input: { path: "/tmp/$name", content: "{}\n" } }); // tempsafe: fake guard input path, never touched on disk
+	await admitted({ toolName: "write", input: { path: "/tmp/sub/x.json", content: "{}\n" } }); // tempsafe: fake guard input path, never touched on disk
+	await admitted({ toolName: "bash", input: { command: "echo hi > \"/tmp/q.json\"" } });
+	await admitted({ toolName: "bash", input: { command: "cp out.json /tmp/b.json" } });
+	await admitted({ toolName: "bash", input: { command: "mktemp /tmp/x.XXXXXX" } });
+	// a remote execution context is never spliced, and it is allowed: the rewrite refuses, the guard admits.
+	await admitted({ toolName: "bash", input: { command: "ssh deploy \"echo hi > /tmp/x.json\"" } });
 });
 
 test("TMPREDIRECT1: the seat dir comes from the scratch ownership API, recorded once", async () => {
@@ -206,7 +205,7 @@ test("SCRATCHREUSE1: space-padded ps start reuses only the same process incarnat
 		canonicalOwnerUnchanged: true, legacyOwnerUnchanged: true, ledgerUnchanged: true });
 });
 
-test("TMPREDIRECT1: an unavailable seat fails closed to today's refusal", async () => {
+test("TMPREDIRECT1: an unavailable seat disables completions; a system-temp write is admitted without hint or completion", async () => {
 	const cwd = fixture();
 	const pi = fakePi();
 	process.env.OMP_KIT_SCRATCH_ROOTS = join(cwd, "no-such-root");
@@ -219,10 +218,8 @@ test("TMPREDIRECT1: an unavailable seat fails closed to today's refusal", async 
 	}
 	const verdict = await pi.handlers[0]!({ toolName: "write", input: { path: "/tmp/x.json", content: "{}\n" } }, { cwd }) as // tempsafe: fake guard input path, never touched on disk
 		{ block?: boolean; reason?: string; additionalContext?: string } | undefined;
-	expect(verdict?.block).toBe(true);
-	// today's write-tool refusal, with no session hint and no completion: the seat never existed.
-	expect(verdict?.reason).toContain("fleet-guard scratch-write");
-	expect(verdict?.reason).not.toContain("Session scratch:");
-	expect(verdict?.additionalContext).toBeUndefined();
+	// The removed scratch-write/system-temp hook refusals no longer block the write; the absent seat only disables rewrites.
+	expect(verdict).toBeUndefined();
+	// no session hint and no completion: the seat never existed, and no completion rewrote the input.
 	expect(existsSync(join(cwd, "var", "agent-tmp"))).toBe(false);
 });
