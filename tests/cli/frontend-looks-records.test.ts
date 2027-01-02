@@ -26,7 +26,7 @@ function repoTemplate(dir: string, surface: "client" | "private" = "client"): vo
 	fs.writeFileSync(path.join(dir, "apps", "one", "public", "screenshots", "shot.png"),
 		Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aJj0AAAAASUVORK5CYII=", "base64"));
 }
-function record(dir: string, options: { buildDigest?: string; extraDir?: string } = {}): void {
+function record(dir: string, options: { buildDigest?: string; extraDir?: string; firstJudge?: boolean } = {}): void {
 	const target = options.extraDir ?? path.join("apps", "one");
 	const recordDir = path.join(dir, target);
 	fs.mkdirSync(recordDir, { recursive: true });
@@ -35,7 +35,11 @@ function record(dir: string, options: { buildDigest?: string; extraDir?: string 
 	})) };
 	const foundations = {
 		story, buildDir: "public", questionsNotAsked: [{ question: "Who uses it?", answer: "staff" }],
-		foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`F${i}`, { choice: "default", verifier: { argv: ["sh", "-c", "exit 0"] } }])),
+		foundations: Object.fromEntries(Array.from({ length: 30 }, (_, i) => [
+			`F${i}`, options.firstJudge === true && i === 0
+				? { choice: "default", judge: "Owner judges whether a first-time staff member can identify the clock." }
+				: { choice: "default", verifier: { argv: ["sh", "-c", "exit 0"] } },
+		])),
 	};
 	const foundationsText = JSON.stringify(foundations, null, 2) + "\n";
 	fs.writeFileSync(path.join(recordDir, "frontend.foundations.json"), foundationsText);
@@ -90,6 +94,43 @@ test("nested receipt replay reads the receipt beside the record and resolves its
 		});
 		expect(checked.rc, text(checked.stderr)).toBe(0);
 		expect(fs.existsSync(path.join(repo.dir, "apps", "one", "frontend.receipt.json"))).toBe(true);
+		const result = await readPassingFrontend(repo.dir, run, sha, []);
+		expect("refusal" in result ? result.refusal : "").toBe("");
+		expect(result.screenshots.get("<default>")?.size).toBe(1);
+	} finally { repo.cleanup(); }
+});
+
+test("nested judge receipt calibration resolves approval image and build from the record dir", async () => {
+	const repo = await makeRepo("private");
+	try {
+		fs.writeFileSync(path.join(repo.dir, ".gitignore"), "apps/one/frontend.approval.json\napps/one/broken.png\n");
+		fs.writeFileSync(path.join(repo.dir, "apps", "one", "public", "index.html"), "<h1>Staff checked each shift: the clock shipped with one tap saved</h1><button>judge</button>\n");
+		record(repo.dir, { firstJudge: true });
+		const sha = await commit(repo.dir, "nested judge page");
+		const recordDir = path.join(repo.dir, "apps", "one");
+		const current = digestBuildDir(path.join(recordDir, "public"), true);
+		expect("error" in current ? current.error : "").toBe("");
+		if ("error" in current) throw new Error(current.error);
+		const foundationsPath = path.join(recordDir, "frontend.foundations.json");
+		const criteriaDigest = "sha256:" + createHash("sha256").update(fs.readFileSync(foundationsPath)).digest("hex");
+		const brokenImage = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+		const brokenDigest = "sha256:" + createHash("sha256").update(brokenImage).digest("hex");
+		fs.writeFileSync(path.join(recordDir, "broken.png"), brokenImage);
+		fs.writeFileSync(path.join(recordDir, "frontend.approval.json"), JSON.stringify({
+			decision: "approve", approver: "DesignReviewer", buildDigest: current.digest, criteriaDigest,
+			calibration: {
+				sourceCommit: sha,
+				good: { digest: current.screenshots[0], verdict: "pass" },
+				broken: { image: "broken.png", digest: brokenDigest, verdict: "fail" },
+			},
+		}, null, 2) + "\n");
+		const cli = path.join(import.meta.dir, "..", "..", "src", "cli.ts");
+		const checked = await run([process.execPath, cli, "frontend", "check", "--require-approval",
+			"--approval", "apps/one/frontend.approval.json", "--in", "apps/one/frontend.foundations.json"], {
+			cwd: repo.dir, deadline_s: fixtureDeadlineS(30),
+		});
+		expect(checked.rc, text(checked.stderr)).toBe(0);
+		expect(fs.existsSync(path.join(recordDir, "frontend.receipt.json"))).toBe(true);
 		const result = await readPassingFrontend(repo.dir, run, sha, []);
 		expect("refusal" in result ? result.refusal : "").toBe("");
 		expect(result.screenshots.get("<default>")?.size).toBe(1);

@@ -380,8 +380,7 @@ async function replayLook(context: CheckContext, name: string, reference: string
 
 	const flags = new Map<string, string | true>([["--in", criteriaPath], ["--evidence", receiptPath]]);
 	if (Object.values(receipt.results).some(row => row.kind === "judge")) {
-		const approvalFile = receipt.approvalFile === undefined ? undefined : relative(project, resolve(recordDir, receipt.approvalFile));
-		const approval = await judgeApproval(context, approvalFile, {
+		const approval = await judgeApproval({ ...context, project: recordDir }, receipt.approvalFile, {
 			buildDir: doc.buildDir, buildDigest: current.digest, criteriaDigest: receipt.criteriaDigest, screenshotDigests: current.screenshots,
 		});
 		if ("refusal" in approval) return approval;
