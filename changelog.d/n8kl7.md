@@ -1,0 +1,1 @@
+- `omp-kit pipeline` now recognizes a run's base builder label after a rework rotates the builder label to `-rN`, so a terminal rework releases a claim held under the earlier label instead of stranding it; foreign assignees remain kept.

@@ -983,6 +983,13 @@ export function builderClaimLabels(ledger: Pick<PipelineLedger, "labels"> & { pr
 		if (typeof label !== "string" || label === "" || seen.has(label)) continue;
 		seen.add(label);
 		out.push(label);
+		// CLAIMROTATE1: a rework rotates the builder label to -rN while the tracker
+		// assignee may still be this run's base label; both names are the same run.
+		const base = label.replace(/-r\d+$/, "");
+		if (base !== label && !seen.has(base)) {
+			seen.add(base);
+			out.push(base);
+		}
 	}
 	return out;
 }
