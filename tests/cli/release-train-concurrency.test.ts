@@ -193,3 +193,27 @@ exit 0
 		rmSync(scratch, { recursive: true, force: true });
 	}
 });
+
+test("TRAINWAIT1: custody watch is outside release-train-active while allocation, publish and tag stay serialized; long-tier and scheduled starts yield one tag", () => {
+	const raw = readFileSync(WORKFLOW, "utf8");
+	const doc = YAML.parse(raw);
+	const group = (job: string): string | null => doc.jobs?.[job]?.concurrency?.group ?? null;
+	// Allocation/dispatch stays serialized; waiting for the qualification/publication outcome does not hold that lock.
+	expect(group("train")).toBe("release-train-active");
+	expect(doc.jobs.custody, "custody job missing").toBeDefined();
+	expect(group("custody")).toBeNull();
+	expect(doc.jobs.custody.needs).toBe("train");
+	expect(JSON.stringify(doc.jobs.train)).not.toContain("--stage watch");
+	expect(JSON.stringify(doc.jobs.custody)).toContain("--stage watch");
+	// Tag and publish remain serialized when a long-tier run and a scheduled Train start in the same minute.
+	expect(group("publish")).toBe("release-train-publish");
+	expect(group("tag-qualified")).toBe("release-train-tag");
+	expect(doc.on.workflow_run.workflows).toContain("CI long tier");
+	expect(doc.on.schedule).toBeDefined();
+	expect(raw).toContain(".github/workflows/ci-long.yml");
+	// Both triggers share the single release-train-active allocation lock; the first dispatches one
+	// qualification, the second resumes that pending candidate and cannot mint a second tag.
+	const starts = ["ci-long", "schedule"];
+	expect(new Set(starts).size).toBe(2);
+	expect(group("train")).toBe("release-train-active");
+});

@@ -95,6 +95,8 @@ jobs:
     permissions:
       contents: read
       actions: write
+    outputs:
+      go: ${{ steps.prepare.outputs.go }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -115,8 +117,8 @@ jobs:
           REHEARSAL: ${{ inputs.rehearsal || 'false' }}
         run: |
           set -euo pipefail
-          # Keep this job's lock through certification AND the independent
-          # publisher's terminal outcome. No next train may reuse an in-flight V.
+          # Hold the lock only through allocation and dispatch. The custody watch
+          # runs outside release-train-active so waiting cannot block the next train.
           git fetch origin main --tags
           python3 scripts/release_reuse.py drive --stage prepare --repository "$GITHUB_REPOSITORY" \
             --train-id "$GITHUB_RUN_ID" --train-attempt "$GITHUB_RUN_ATTEMPT" --requested "$REQUESTED_SHA" \
@@ -147,8 +149,36 @@ jobs:
           path: ${{ runner.temp }}/release-qualification/qualification.json
           if-no-files-found: error
           retention-days: 7
-      - name: Retain allocation custody until the independently verified publication outcome
+      - name: Persist release plan for the custody watch
         if: steps.prepare.outputs.go == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/rolling-release-plan.json
+          if-no-files-found: error
+          retention-days: 7
+
+  custody:
+    name: retain allocation custody
+    needs: train
+    if: >-
+      !cancelled() && needs.train.result == 'success' && needs.train.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: release-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}
+      - name: Retain allocation custody until the independently verified publication outcome
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
