@@ -3,6 +3,21 @@
   "schema_version": 1,
   "entries": [
     {
+      "test": "tests/cli/converge.test.ts::CONVERGELOCK2-release: packed-refs contention preserves stale authority and the overlap refusal",
+      "category": "FLAKE-TIMING",
+      "owner": "JadeOwl",
+      "bead": "ompkit-dmgvgc",
+      "quarantined": "2027-01-02",
+      "expires": "2027-01-09",
+      "evidence": [
+        "52379719388",
+        "53228787912"
+      ],
+      "repro": "bun test tests/cli/converge.test.ts -t 'CONVERGELOCK2-release: packed-refs contention preserves stale authority and the overlap refusal'",
+      "reason": "On ci-long.yml runs 52379719388 (2026-12-28) and 53228787912 (2027-01-02) the test wrote an empty packed-refs.lock fixture without backdating it; judgeStaleRefLock treats a lock stale only when its mtimeNs strictly predates the custody file's mtimeNs, so when both writes land in the same filesystem clock tick it correctly returns held. The test expects CONVERGE_STALE_REF_LOCK at line 604 and receives CONVERGE_REF_LOCKED; this is a test-timing fixture, not a lock regression (equal or newer is documented held).",
+      "remove_when": "the test fixture backdates packed-refs.lock older than custody with utimesSync (as preflightRefStore does) or otherwise removes the mtime-order assumption, and 50 consecutive runs on a worker pass; then delete this entry"
+    },
+    {
       "test": "tests/cli/private-index-land-3c.test.ts::refuses a patch whose exact full suite is red before origin advances",
       "category": "FLAKE-RACE",
       "owner": "RoseSquirrel-w1",
