@@ -13,7 +13,7 @@
 # the change is committed (shared mode, where HEAD is already the parent) exports
 # PLANT_PARENT=<parent sha>.
 #
-# Outcomes, so a vacuous pass is impossible:
+# Five distinct outcomes, so a vacuous pass is impossible:
 #   1. the parent ref does not resolve (shallow clone, no history) or its tree
 #      cannot be read: exit 3 with PLANT_HISTORY_UNREADABLE on stderr. CMD never runs.
 #   2. FILE exists at the parent: its content is written beside FILE as
@@ -21,11 +21,6 @@
 #      as a file asset, not a module), CMD runs with ENVVAR=$PWD/dir/stem.plant-parent.ext
 #      (absolute: a dynamic import() resolves a relative value against the importing
 #      test file), the copy is removed, and CMD's exit status is returned.
-#      When the parent's blob is byte-identical to the working-tree FILE, the
-#      planted copy cannot fail for the guarded reason, so CMD never runs and
-#      the helper refuses with PLANT_IDENTICAL on stderr, naming the commit to
-#      pass as PLANT_PARENT instead: exit 2 for the default HEAD~1 ref, exit 3
-#      when PLANT_PARENT was given explicitly.
 #   3. FILE is absent at the parent (a new module): CMD runs with
 #      ENVVAR=$PWD/dir/stem.plant-absent.ext, a path that does not exist, and CMD's
 #      exit status is returned (the test fails because the module does not exist).
@@ -38,6 +33,11 @@
 #      follows relative import specifiers up to 200 files; a test that names
 #      ENVVAR only through a runtime-built path, or names it but still falls
 #      back to the live module, stays undetected.
+#   5. The planted copy is byte-identical to the working-tree FILE: the witness
+#      cannot fail for the guarded reason. With no PLANT_PARENT set, exit 2
+#      with PLANT_IDENTICAL naming PLANT_PARENT and the commit to pass; with
+#      PLANT_PARENT explicit, exit 3 with PLANT_IDENTICAL. CMD never runs and
+#      the copy is removed.
 # Exit 2 is also a usage error. The copy is removed on exit, SIGINT, SIGTERM and SIGHUP;
 # on a signal CMD is sent SIGTERM first and the status is 128+signal.
 
