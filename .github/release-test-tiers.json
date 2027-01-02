@@ -547,6 +547,7 @@
     "tests/cli/fresh-gate-unjudged.test.ts": 4765,
     "tests/cli/fresh-gate.test.ts": 3653,
     "tests/cli/frontend-gate.test.ts": 6333,
+    "tests/cli/frontend-looks-records.test.ts": 715,
     "tests/cli/frontend-headline.test.ts": 27,
     "tests/cli/frontend-needs-env.test.ts": 184,
     "tests/cli/frontend-story.test.ts": 59,
