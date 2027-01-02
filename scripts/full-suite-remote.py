@@ -40,7 +40,7 @@ import time
 from threading import Lock
 from typing import Callable, Iterator, Literal, TypedDict
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent)); import full_suite_remote_k as release_k
 from kitlib_run import DEFAULT_GRACE_S, RunResult, run  # noqa: E402
 from kitlib_tmp import owned_tmp  # noqa: E402
 import pysafe  # noqa: E402
@@ -1203,7 +1203,6 @@ def run_shard(shard: dict, plan_doc: dict, payload: bytes, run_id: str, identity
     return {"summary": summary, "rows": rows, "status": result_doc["status"], "log": log}
 
 
-
 def failing_rows(log: bytes, limit: int = 80) -> list[str]:
     """The lines of a shard log that name a failing test or suite, capped; everything else stays in the worker's log."""
     rows = [line[:400] for line in log.decode("utf-8", "replace").splitlines()
@@ -1454,6 +1453,7 @@ def main(argv: list[str] | None = None) -> int:
     merge_cmd = actions.add_parser("merge")
     for name in ("--out", "--rows", "--declared"):
         merge_cmd.add_argument(name, required=True)
+    release_k.add_cli(actions)
     args = parser.parse_args(argv)
     try:
         if args.action == "pins":
@@ -1492,7 +1492,7 @@ def main(argv: list[str] | None = None) -> int:
             return release_priorities(args)
         if args.action == "run":
             return run_plan(args)
-        return merge(args)
+        return release_k.krun(args, sys.modules[__name__]) if args.action == "k-run" else merge(args)
     except (OSError, ValueError, KeyError, TypeError, UnicodeError) as error:
         print(f"FULL-SUITE: REMOTE: {args.action} failed: {error}", file=sys.stderr)
         return 1

@@ -73,6 +73,7 @@ resolve_head() {
 	git -C "$ROOT" rev-parse --verify refs/remotes/origin/main
 }
 sha=$(resolve_head) || { printf 'release-verdict: cannot resolve the commit\n' >&2; exit 2; }
+rv_parent=$(git -C "$ROOT" rev-parse --verify --quiet "$sha^1" 2>/dev/null || :)
 # shellcheck source=scripts/kitlib-tmp.sh
 . "$ROOT/scripts/kitlib-tmp.sh"
 kitlib_tmp WORK release-verdict || exit 1
@@ -116,6 +117,14 @@ git -C "$ROOT" archive --format=tar -o "$WORK/source.tar" "$sha"
 tar -xf "$WORK/source.tar" -C "$tree"
 substep_end verdict.archive-export "$rv_substep_t0"
 rv_tree=$(git -C "$ROOT" rev-parse "$sha^{tree}") || exit 2
+# Historical trees carry a verdict store without the enrolled K reader arguments. Probe the
+# exported reader's CLI so historical --readback and cached-verdict reuse keep their legacy call
+# shape while current trees stay fail-closed through the enrolled arguments.
+rv_store_k=0
+if [ -f "$tree/scripts/full-suite-verdict-store.py" ] && \
+	python3 -B "$tree/scripts/full-suite-verdict-store.py" require-pass --help 2>/dev/null | grep -q -- '--require-k'; then
+	rv_store_k=1
+fi
 # A producer rc is never a verdict. Use the same exact-key lookup and record
 # validator as require-pass, and describe only the evidence that lookup accepted.
 if [ "$READBACK" = 1 ]; then
@@ -124,7 +133,7 @@ if [ "$READBACK" = 1 ]; then
 		exit 0
 	fi
 	env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u BEADS_DB -u BEADS_DIR TMPDIR="$WORK" \
-		python3 -B - "$ROOT" "$tree" "$rv_tree" <<'PY'
+		python3 -B - "$ROOT" "$tree" "$rv_tree" "$sha" "$rv_parent" "$rv_store_k" <<'PY'
 from importlib import import_module
 import json
 from pathlib import Path
@@ -132,13 +141,21 @@ import sys
 
 repo, judge_root = map(Path, sys.argv[1:3])
 tree = sys.argv[3]
+commit = sys.argv[4]
+parent = sys.argv[5] or None
+store_k = sys.argv[6] == "1"
 sys.path.insert(0, str(judge_root / "scripts"))
 store = import_module("full-suite-verdict-store")
 store.load_metrics(judge_root).pin_runtime()
 checks = store.judge_identity(judge_root)
 runtime = store.runtime_identity(judge_root)
-entry, _ = store.lookup(repo, tree, "main", checks, runtime, judge_root=judge_root,
-                        cache_dir=None, suite_root=judge_root, commit=None)
+if store_k:
+    entry, reason = store.lookup(repo, tree, "main", checks, runtime, judge_root=judge_root,
+                                 cache_dir=None, suite_root=judge_root, commit=commit,
+                                 parent=parent, require_k=True)
+else:
+    entry, reason = store.lookup(repo, tree, "main", checks, runtime, judge_root=judge_root,
+                                 cache_dir=None, suite_root=judge_root, commit=None)
 result = None
 if entry is not None:
     result = {"result": entry["verdict"]}
@@ -150,6 +167,8 @@ if entry is not None:
         result["file"] = next((row["path"] for row in entry["evidence"]["files"]
                                if row["rc"] != 0 and row["path"] not in flakes), None)
         result["log"] = str(store.cache_directory(repo, None) / (store.record_key(tree, "main", checks, runtime) + ".log"))
+elif reason.startswith("K_EVIDENCE_"):
+    result = {"result": None, "reason": reason}
 print(json.dumps(result))
 PY
 	exit
@@ -158,9 +177,23 @@ fi
 main_result=''
 substep_start verdict.store-lookup
 if [ -f "$tree/scripts/full-suite-verdict-store.py" ]; then
-	main_result=$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u BEADS_DB -u BEADS_DIR TMPDIR="$WORK" \
-		python3 -B "$tree/scripts/full-suite-verdict-store.py" require-pass --repo "$ROOT" \
-		--tree "$rv_tree" --role main --judge-root "$tree" --suite-root "$tree" 2>/dev/null) || :
+	if [ "$rv_store_k" = 1 ]; then
+		if [ -n "$rv_parent" ]; then
+			main_result=$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u BEADS_DB -u BEADS_DIR TMPDIR="$WORK" \
+				python3 -B "$tree/scripts/full-suite-verdict-store.py" require-pass --repo "$ROOT" \
+				--tree "$rv_tree" --role main --judge-root "$tree" --suite-root "$tree" \
+				--commit "$sha" --parent "$rv_parent" 2>/dev/null) || :
+		else
+			main_result=$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u BEADS_DB -u BEADS_DIR TMPDIR="$WORK" \
+				python3 -B "$tree/scripts/full-suite-verdict-store.py" require-pass --repo "$ROOT" \
+				--tree "$rv_tree" --role main --judge-root "$tree" --suite-root "$tree" \
+				--commit "$sha" 2>/dev/null) || :
+		fi
+	else
+		main_result=$(env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u BEADS_DB -u BEADS_DIR TMPDIR="$WORK" \
+			python3 -B "$tree/scripts/full-suite-verdict-store.py" require-pass --repo "$ROOT" \
+			--tree "$rv_tree" --role main --judge-root "$tree" --suite-root "$tree" 2>/dev/null) || :
+	fi
 fi
 substep_end verdict.store-lookup "$rv_substep_t0"
 case "$main_result" in
@@ -186,7 +219,7 @@ printf 'release-verdict: judging %s with its own runner\n' "$sha"
 rc=0
 substep_start verdict.main-judge
 env -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u BEADS_DB -u BEADS_DIR TMPDIR="$WORK" \
-	FULL_SUITE_REMOTE="${FULL_SUITE_REMOTE:-1}" \
+	FULL_SUITE_REMOTE="${FULL_SUITE_REMOTE:-1}" OMP_KIT_RELEASE_K="${OMP_KIT_RELEASE_K:-1}" \
 	sh "$tree/scripts/full-suite-verdict.sh" --repo "$ROOT" --commit "$sha" --judge-role main </dev/null || rc=$?
 substep_end verdict.main-judge "$rv_substep_t0"
 printf 'release-verdict: %s producer_rc=%s\n' "$sha" "$rc"

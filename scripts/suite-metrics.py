@@ -30,7 +30,7 @@ from kitlib_tmp import local_scratch_root, owned_tmp
 import pysafe
 JUDGE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 JUDGING_FILES = (
-    "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py",
+    "scripts/full-suite-verdict.sh", "scripts/full-suite-verdict-store.py", "scripts/full_suite_verdict_store_k.py", "scripts/release-k-producer.sh", "scripts/full_suite_remote_k.py",
     "scripts/fresh-gate.sh", "scripts/suite-metrics.py",
     "scripts/full-suite-remote.py", "scripts/full_suite_sweep.py", "scripts/remote-run-sweep.sh", "scripts/suite_role_shellcheck.py", "scripts/disk_admission.py",
     "scripts/test-role.json",

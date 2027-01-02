@@ -13,7 +13,7 @@ import { cleanupAllOwnedTmp, ownedTmp } from "../../src/kitlib/tmp.ts";
 import { fixtureDeadlineS, fixtureDiskObservation, runFixtureAsync } from "./fixture-process.ts";
 import { atomicDarwinFailureNotice, localFailureBeforeDrain, preflightShortCircuit, remoteFailureBeforeDrain } from "./full-suite-first-failure-fixture.ts";
 import { installFixtureRole } from "./full-suite-role-fixture.ts";
-import "./full-suite-likely-first-fixture.ts";
+import "./full-suite-likely-first-fixture.ts"; import "./release-k-exact.test.ts";
 
 const repoRoot = resolve(import.meta.dir, "../..");
 const verdict = join(repoRoot, "scripts", "full-suite-verdict.sh");

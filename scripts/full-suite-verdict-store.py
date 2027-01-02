@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kitlib_run import run
 from pinned_python import default_producer, historical_producer
 import pysafe
+import full_suite_verdict_store_k as release_k_proof
 
 # RELFLAKE1 (J-2026-11-10-04): four red files indicate a broad failure, not a flake.
 MAX_FLAKE_FILES = 3
@@ -957,7 +958,8 @@ def validate_record(path: Path, *, judge_root: Path, tree: str | None = None, ro
 
 def lookup(repo: Path, tree: str, role: str, checks: str, runtime: str, *,
            judge_root: Path, cache_dir: str | None, suite_root: Path | None,
-           commit: str | None) -> tuple[dict | None, str]:
+           commit: str | None, parent: str | None = None,
+           require_k: bool = False) -> tuple[dict | None, str]:
     tree, role, checks, runtime = normalized_identity(tree, role, checks, runtime)
     directory = cache_directory(repo, cache_dir)
     check = lambda path, stored: validate_record(path, judge_root=judge_root, tree=tree, role=role, checks=checks, runtime=stored,  # noqa: E731
@@ -965,7 +967,9 @@ def lookup(repo: Path, tree: str, role: str, checks: str, runtime: str, *,
     found = check(directory / (record_key(tree, role, checks, runtime) + ".json"), runtime)
     legacy = [entry for entry in ([] if found[0] else other_runtime_records(directory.glob(f"{tree}.{role}.*.json"), runtime, check))
               if LEGACY_OMP.sub("", entry["runtime"]) == runtime]
-    return (legacy[0], "") if legacy else found
+    entry = legacy[0] if legacy else found[0]
+    return release_k_proof.checked_lookup(sys.modules[__name__], entry, repo, commit, parent, tree, role,
+                                          judge_root, require_k)
 
 
 # RUNTIMEMISS1 (ompkit-fp72.120.16.242): a PASS judged under another PATH read back as MISS and release-local re-ran a
@@ -1158,6 +1162,7 @@ def main() -> int:
     pass_cmd.add_argument("--role", choices=ROLES, required=True)
     pass_cmd.add_argument("--judge-root", required=True)
     pass_cmd.add_argument("--suite-root", required=True)
+    release_k_proof.add_cli(sys.modules[__name__], actions, lookup_cmd, pass_cmd)
     list_cmd = actions.add_parser("list")
     add_store_options(list_cmd)
     list_cmd.add_argument("--tree")
@@ -1270,19 +1275,8 @@ def main() -> int:
         if args.action == "timings":
             print(directory / "timings")
             return 0
-        if args.action == "lookup":
-            entry, _reason = lookup(repo, args.tree, args.role, args.checks, args.runtime,
-                                   judge_root=judge_root, cache_dir=args.cache_dir,
-                                   suite_root=Path(args.suite_root).resolve() if args.suite_root else None,
-                                   commit=args.commit)
-            if entry is None:
-                print("MISS")
-            elif entry["verdict"] == "PASS":
-                print("PASS")
-            else:
-                print(f"FAIL {entry['exit_code']}")
-            report_quarantine(entry)
-            return 0
+        if args.action in ("k-required", "lookup"):
+            return release_k_proof.lookup_action(sys.modules[__name__], args, repo, judge_root)
         if args.action == "quarantine-excuse":
             # FLAKEQUAR1: the land gate's affected-test rows. Exit 0 only when every failing row is a quarantined file
             # with validated evidence; a refused row exits 2 naming it; anything else exits 1.
@@ -1323,9 +1317,11 @@ def main() -> int:
         if args.action in ("require-pass", "flakes"):
             judge_root = Path(args.judge_root).expanduser().resolve()
             checks, runtime = command_identity(args, judge_root)
-            entry, _reason = lookup(repo, args.tree, args.role, checks, runtime,
-                                   judge_root=judge_root, cache_dir=args.cache_dir,
-                                   suite_root=Path(args.suite_root).expanduser().resolve(), commit=None)
+            entry, reason = release_k_proof.require_pass_lookup(sys.modules[__name__], args, repo,
+                                                                judge_root, checks, runtime)
+            if entry is None and reason.startswith("K_EVIDENCE_"):
+                print(reason)
+                return 1
             if args.action == "flakes":
                 if entry is None or entry["verdict"] != "PASS":
                     return 1
