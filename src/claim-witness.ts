@@ -15,6 +15,7 @@ import { bunModuleLoadFailure, parentShowsOnlyLoadFailure } from "./verify-witne
 import { commandOf, expectedOf, isPlantedWitness, judgeReplay, judgeWitness, mapRepoPaths, parseBoxes, replayExpectation, witnessRunsAgainstParent } from "./verify.ts";
 
 const CLAIM_WITNESS_DEADLINE_S = 30;
+const NOTICE_REMEDY = "Your test must fail by an assertion at the parent. If it imports a file that only your change creates, it can't be judged and the close will stop.";
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
 const ANSI = /\x1b\[[0-9;]*m/g;
 const HARD_LOAD = /\b(?:ERR_)?MODULE_NOT_FOUND\b|\bCould not find file\b|\bCannot find (?:module|package)\b|\bSyntaxError\b|#[ \t]*Unhandled error between tests\b/i;
@@ -47,38 +48,43 @@ function firstLine(out: string): string {
 	return out.replace(ANSI, "").split(/\r?\n/).map(line => line.trim()).find(line => line !== "") ?? "no output";
 }
 
-function finding(code: string, detail: string, remedy: string): Finding {
-	return { gate: "claim-witness", code, detail, remedy, fix: null, blocking: true };
+function finding(code: string, detail: string, remedy: string, blocking = true): Finding {
+	return { gate: "claim-witness", code, detail, remedy, fix: null, blocking };
 }
 
 export async function claimWitnessFindings(repo: string, acceptance: string, env: Record<string, string> = {}): Promise<Finding[]> {
 	const boxes: WitnessBox[] = [];
+	const malformed: Finding[] = [];
 	for (const box of parseBoxes(acceptance)) {
 		if (!isPlantedWitness(box)) continue;
-		if (replayExpectation(box).reason !== null) continue;
 		const command = commandOf(box.body);
 		const expected = expectedOf(box.body);
-		if (command === null || expected === null) continue;
+		const reason = replayExpectation(box).reason ?? (command === null ? "command missing" : expected === null ? "expected outcome missing" : null);
+		if (reason !== null || command === null || expected === null) {
+			malformed.push(finding("WITNESS_MALFORMED", `${boxName(box)} planted witness is malformed: ${reason ?? "command or expected outcome missing"}`, "make the planted [build] witness a replayable box with a command and expected outcome"));
+			continue;
+		}
 		// A bound plant-parent.sh box already runs its command against the parent copy at replay.
 		// At claim there is no candidate tree to judge, so it stays with the verify close receipt.
 		if (witnessRunsAgainstParent(command)) continue;
 		boxes.push({ letter: box.letter, index: box.index, command, expected });
 	}
-	if (boxes.length === 0) return [];
+	if (boxes.length === 0) return malformed;
 
-	const refuse = (code: string, box: WitnessBox, why: string): Finding => finding(code,
+	const refuse = (code: string, box: WitnessBox, why: string, blocking = true): Finding => finding(code,
 		`${boxName(box)} planted witness \`${box.command}\` ${why}`,
 		code === "VACUOUS_WITNESS"
 			? "make the planted [build] witness fail at the parent tree; a witness that passes there proves nothing"
-			: code === "WITNESS_LOAD_FAILURE"
-				? "make the planted witness fail by a real assertion at the parent, not at module load or build"
-				: "make the planted witness emit a recognized assertion failure at the parent (a test fail count, AssertionError, or failed TAP/runner row)");
+			: code === "WITNESS_LOAD_FAILURE" || code === "WITNESS_UNJUDGED"
+				? NOTICE_REMEDY
+				: "make the planted witness emit a recognized assertion failure at the parent (a test fail count, AssertionError, or failed TAP/runner row)",
+		blocking);
 
 	const head = await run(["git", "-C", repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}"], { deadline_s: 30, env, max_output_bytes: 65536 });
 	const parentSha = head.rc === 0 ? text(head.stdout).trim() : "";
 	if (!/^[a-fA-F0-9]{40,64}$/.test(parentSha)) {
-		return boxes.map(box => refuse("WITNESS_UNJUDGED", box,
-			`cannot resolve the current parent tree HEAD in ${repo}: ${text(head.stderr).trim() || `git exit ${head.rc ?? "null"}`}`));
+		return [...malformed, ...boxes.map(box => refuse("WITNESS_UNRUNNABLE", box,
+			`cannot resolve the current parent tree HEAD in ${repo}: ${text(head.stderr).trim() || `git exit ${head.rc ?? "null"}`}`, true))];
 	}
 
 	const scratch = ownedTmp("claim-witness");
@@ -89,8 +95,8 @@ export async function claimWitnessFindings(repo: string, acceptance: string, env
 		for (const args of [["read-tree", parentSha], ["checkout-index", "--all", `--prefix=${tree}/`]]) {
 			const exported = await run(["git", ...args], { cwd: repo, env: indexEnv, deadline_s: 60, max_output_bytes: 1024 * 1024 });
 			if (exported.rc !== 0 || exported.killed || exported.truncated || exported.total_truncated) {
-				return boxes.map(box => refuse("WITNESS_UNJUDGED", box,
-					`could not export the parent tree ${parentSha.slice(0, 12)}: ${text(exported.stderr).trim() || `git exit ${exported.rc ?? "null"}`}`));
+				return [...malformed, ...boxes.map(box => refuse("WITNESS_UNRUNNABLE", box,
+					`could not export the parent tree ${parentSha.slice(0, 12)}: ${text(exported.stderr).trim() || `git exit ${exported.rc ?? "null"}`}`, true))];
 			}
 		}
 		const childEnv: Record<string, string> = { ...process.env, ...env, GIT_CEILING_DIRECTORIES: scratch.path };
@@ -99,7 +105,7 @@ export async function claimWitnessFindings(repo: string, acceptance: string, env
 		for (const box of boxes) {
 			const mapped = mapRepoPaths(box.command, repo, tree, homedir());
 			if (mapped.unmapped.length > 0) {
-				findings.push(refuse("WITNESS_UNJUDGED", box, `names a path that cannot be mapped into the parent export: ${mapped.unmapped.join(", ")}`));
+				findings.push(refuse("WITNESS_UNRUNNABLE", box, `names a path that cannot be mapped into the parent export: ${mapped.unmapped.join(", ")}`, true));
 				continue;
 			}
 			const result = await run(["sh", "-c", 'eval "$1"', "sh-witness", mapped.command], { cwd: tree, deadline_s: CLAIM_WITNESS_DEADLINE_S, env: childEnv, max_output_bytes: 4 * 1024 * 1024 });
@@ -107,7 +113,9 @@ export async function claimWitnessFindings(repo: string, acceptance: string, env
 			const incomplete = result.rc === null || result.rc < 0 || result.timed_out || result.killed || result.truncated || result.total_truncated;
 			if (incomplete) {
 				const why = result.timed_out ? `timed out after ${CLAIM_WITNESS_DEADLINE_S}s` : result.killed ? "was killed" : result.truncated || result.total_truncated ? "exceeded the output limit" : `did not complete (rc ${result.rc ?? "null"})`;
-				findings.push(refuse("WITNESS_UNJUDGED", box, `on the parent tree ${parentSha.slice(0, 12)} ${why}; no recognized assertion output`));
+				findings.push(result.timed_out
+					? refuse("WITNESS_TIMEOUT", box, `on the parent tree ${parentSha.slice(0, 12)} ${why}; no recognized assertion output`, true)
+					: refuse("WITNESS_UNRUNNABLE", box, `on the parent tree ${parentSha.slice(0, 12)} ${why}; no recognized assertion output`, true));
 				continue;
 			}
 			const judged = judgeReplay(box.expected, result, out, box.command, tree);
@@ -122,13 +130,13 @@ export async function claimWitnessFindings(repo: string, acceptance: string, env
 			const loadFailure = bunModuleLoadFailure(out) || (parentShowsOnlyLoadFailure(out) && !fallbackFailRecognized(out));
 			if (loadFailure) {
 				findings.push(refuse("WITNESS_LOAD_FAILURE", box,
-					`fails at module load on the parent tree ${parentSha.slice(0, 12)}: ${firstLine(out)}; no assertion ran`));
+					`fails at module load on the parent tree ${parentSha.slice(0, 12)}: ${firstLine(out)}; no assertion ran`, false));
 				continue;
 			}
 			findings.push(refuse("WITNESS_UNJUDGED", box,
-				`emits no recognized assertion output on the parent tree ${parentSha.slice(0, 12)}: rc ${result.rc}, ${firstLine(out)}`));
+				`emits no recognized assertion output on the parent tree ${parentSha.slice(0, 12)}: rc ${result.rc}, ${firstLine(out)}`, false));
 		}
-		return findings;
+		return [...malformed, ...findings];
 	} finally {
 		scratch.cleanup();
 	}

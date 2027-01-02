@@ -54,7 +54,8 @@ async function claim(repo: string, acceptance: string, id = "kit-witness", label
 	return preflightBead("claim", repo, id, { actor: "Claimer", env, read });
 }
 
-const witnessGate = (envResult: { findings: { gate: string; code: string; detail: string }[] }) => envResult.findings.filter(finding => finding.gate === "claim-witness");
+const NOTICE_REMEDY = "Your test must fail by an assertion at the parent. If it imports a file that only your change creates, it can't be judged and the close will stop.";
+const witnessGate = (envResult: { findings: { gate: string; code: string; detail: string; remedy: string; blocking: boolean }[] }) => envResult.findings.filter(finding => finding.gate === "claim-witness");
 
 test("CLAIMWITNESS1 claim admits a planted witness that fails by assertion at the parent tree", async () => {
 	const repo = await repoWith("valid-assertion", {
@@ -73,7 +74,7 @@ test("CLAIMWITNESS1 claim admits a planted witness that fails by assertion at th
 	expect(witnessGate(envResult)).toEqual([]);
 }, fixtureDeadlineS(120) * 1000);
 
-test("CLAIMWITNESS1 claim refuses a module-load-only planted witness by name", async () => {
+test("CLAIMWITNESS1 claim admits a module-load-only planted witness as a non-blocking notice", async () => {
 	const repo = await repoWith("module-load", {
 		"tests/load.test.ts": [
 			'import { expect, test } from "bun:test";',
@@ -84,11 +85,13 @@ test("CLAIMWITNESS1 claim refuses a module-load-only planted witness by name", a
 	});
 	const acceptance = "- [ ] [a] [build] planted: candidate-only export works `bun test ./tests/load.test.ts` -> 0 fail\n";
 	const envResult = await claim(repo, acceptance);
-	expect(envResult.ok).toBe(false);
-	const refusals = witnessGate(envResult);
-	expect(refusals.map(finding => finding.code)).toEqual(["WITNESS_LOAD_FAILURE"]);
-	expect(refusals[0]!.detail).toContain("box [a]");
-	expect(refusals[0]!.detail).toContain("module load");
+	expect(envResult.ok).toBe(true);
+	const notices = witnessGate(envResult);
+	expect(notices.map(finding => finding.code)).toEqual(["WITNESS_LOAD_FAILURE"]);
+	expect(notices[0]!.blocking).toBe(false);
+	expect(notices[0]!.detail).toContain("box [a]");
+	expect(notices[0]!.detail).toContain("module load");
+	expect(notices[0]!.remedy).toBe(NOTICE_REMEDY);
 }, fixtureDeadlineS(120) * 1000);
 
 test("CLAIMWITNESS1 claim refuses a planted witness that passes identically at the parent tree", async () => {
@@ -108,19 +111,22 @@ test("CLAIMWITNESS1 claim refuses a planted witness that passes identically at t
 	expect(envResult.ok).toBe(false);
 	const refusals = witnessGate(envResult);
 	expect(refusals.map(finding => finding.code)).toEqual(["VACUOUS_WITNESS"]);
+	expect(refusals[0]!.blocking).toBe(true);
 	expect(refusals[0]!.detail).toContain("box [b]");
 	expect(refusals[0]!.detail).toContain("passes identically");
 }, fixtureDeadlineS(120) * 1000);
 
-test("CLAIMWITNESS1 claim refuses a silent planted witness with no recognized assertion output", async () => {
+test("CLAIMWITNESS1 claim notices a silent planted witness with no recognized assertion output", async () => {
 	const repo = await repoWith("silent-grep", { "src/feature.ts": "export const marker = 'OLD';\n" });
 	const acceptance = "- [ ] [a] [build] planted: marker is gone `grep -q 'NEW_MARKER' src/feature.ts` -> rc 0\n";
 	const envResult = await claim(repo, acceptance);
-	expect(envResult.ok).toBe(false);
-	const refusals = witnessGate(envResult);
-	expect(refusals.map(finding => finding.code)).toEqual(["WITNESS_UNJUDGED"]);
-	expect(refusals[0]!.detail).toContain("box [a]");
-	expect(refusals[0]!.detail).toContain("no recognized assertion output");
+	expect(envResult.ok).toBe(true);
+	const notices = witnessGate(envResult);
+	expect(notices.map(finding => finding.code)).toEqual(["WITNESS_UNJUDGED"]);
+	expect(notices[0]!.blocking).toBe(false);
+	expect(notices[0]!.detail).toContain("box [a]");
+	expect(notices[0]!.detail).toContain("no recognized assertion output");
+	expect(notices[0]!.remedy).toBe(NOTICE_REMEDY);
 }, fixtureDeadlineS(120) * 1000);
 
 test("CLAIMWITNESS1 claim recognizes a missing new test file's fallback 1 fail output", async () => {
@@ -130,6 +136,33 @@ test("CLAIMWITNESS1 claim recognizes a missing new test file's fallback 1 fail o
 	expect(envResult.findings.filter(finding => finding.blocking), JSON.stringify(envResult.findings)).toEqual([]);
 	expect(envResult.ok).toBe(true);
 	expect(witnessGate(envResult)).toEqual([]);
+}, fixtureDeadlineS(120) * 1000);
+
+test("CLAIMNOTICE1 missing new test file without fallback is a non-blocking load notice", async () => {
+	const repo = await repoWith("notice-missing-test", { "README.md": "fixture\n" });
+	const acceptance = "- [ ] [a] [build] planted: new test file exists `bun test ./tests/cli/absent.test.ts` -> 0 fail\n";
+	const envResult = await claim(repo, acceptance);
+	expect(envResult.ok).toBe(true);
+	const notices = witnessGate(envResult);
+	expect(notices.map(finding => finding.code)).toEqual(["WITNESS_LOAD_FAILURE"]);
+	expect(notices[0]!.blocking).toBe(false);
+	expect(notices[0]!.remedy).toBe(NOTICE_REMEDY);
+}, fixtureDeadlineS(120) * 1000);
+
+test("CLAIMNOTICE1 a planted witness already green at the parent still blocks VACUOUS_WITNESS", async () => {
+	const repo = await repoWith("notice-vacuous", {
+		"tests/passes.test.ts": [
+			'import { expect, test } from "bun:test";',
+			'test("already true", () => { expect(1).toBe(1); });',
+			"",
+		].join("\n"),
+	});
+	const acceptance = "- [ ] [a] [build] planted: behavior passes at parent `bun test ./tests/passes.test.ts` -> 0 fail\n";
+	const envResult = await claim(repo, acceptance);
+	expect(envResult.ok).toBe(false);
+	const refusals = witnessGate(envResult);
+	expect(refusals.map(finding => finding.code)).toEqual(["VACUOUS_WITNESS"]);
+	expect(refusals[0]!.blocking).toBe(true);
 }, fixtureDeadlineS(120) * 1000);
 
 test("CLAIMWITNESS1 existing claim behavior is unchanged without a planted witness", async () => {
