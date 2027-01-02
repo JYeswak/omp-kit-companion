@@ -13,7 +13,7 @@ import type { CheckoutOwnerStampV1 } from "../src/checkout-owners.ts";
 import type { SettleDeps } from "../src/checkout-settle.ts";
 import { defaultPreserveCheckout, needsCheckoutCommitPreservation, recordCreatedCheckout, type ToolResultLike } from "../src/fleet-guard/checkout-hooks.ts";
 import type { SeatCheckoutSettlement, SeatEndDeps, SeatEndSeat, SeatScratchOpts } from "../src/fleet-guard/seat-end.ts";
-import { check as checkDurability, REPO_WRITER_WARNING_PREFIX, targets as durableTargets } from "../src/fleet-guard/durability.ts";
+import { REPO_WRITER_WARNING_PREFIX, targets as durableTargets } from "../src/fleet-guard/durability.ts";
 import { check as checkWriteOwnership } from "../src/fleet-guard/write-own.ts";
 import { checkPlutilInPlace } from "../src/fleet-guard/plutil.ts";
 import { redactBashTraceResult } from "../src/fleet-guard/trace-redaction.ts";
@@ -110,11 +110,11 @@ export function checkContention(event: FleetGuardEvent, ncpu = cpus().length): F
 	return { block: true, reason: `fleet-guard CONTENTION1: ${why}; ${CONTENTION_REMEDY}` };
 }
 
-/** Ordered chain: Git, repository facts, canonical write, write ownership, then reservations. First block wins. */
+/** Ordered chain: Git, canonical write, write ownership, then reservations. First block wins. */
 export async function handleToolCall(event: FleetGuardEvent, context: FleetGuardContext & { childAgentName?: string }): Promise<FleetGuardBlock | undefined> {
 	const reservations = { cwd: context.cwd, agentName: context.agentName,
 		isTrackedPath: context.isTrackedPath, lookupReservations: context.lookupReservations, warn: context.warn };
-	const early = checkGit(event, context) ?? await checkDurability(event, context) ??
+	const early = checkGit(event, context) ??
 		await checkCanonicalWrite(event, context) ?? await checkWriteOwnership(event, { ...context,
 			fleetPolicy: (directory) => fleetPolicyState(directory, [], context.onPolicyProbe) });
 	if (early) return early;
