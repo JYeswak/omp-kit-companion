@@ -1,0 +1,1 @@
+- `omp-kit doctor --scope work` now counts `unpushed_commits` by true remote reachability (`git rev-list --count HEAD --not --remotes`) instead of upstream divergence. A commit on a non-upstream origin backup branch is saved; `commits_ahead`, `commits_behind`, and `dirty_file_count` stay separate.

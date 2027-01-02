@@ -157,24 +157,25 @@ function unreadableRepo(repo: string): WorkRepoReport {
  async function inspectRepo(repo: string, timeoutMs: number, staleEditLimitMinutes: number, nowMs: number): Promise<WorkRepoReport> {
  	const metadata = gitMetadata(repo);
 	if (!metadata.readable) return unreadableRepo(repo);
-	const [status, lastCommit, untracked] = await Promise.all([
+	const [status, lastCommit, untracked, reachability] = await Promise.all([
 		runGit(repo, ["status", "--porcelain=v2", "--branch", "--untracked-files=no"], timeoutMs),
 		runGit(repo, ["log", "-1", "--format=%ct"], timeoutMs),
 		runGit(repo, ["ls-files", "--others", "--exclude-standard", "-z"], timeoutMs),
+		runGit(repo, ["rev-list", "--count", "HEAD", "--not", "--remotes"], timeoutMs),
 	]);
-	const initialTimeouts = [status.timed_out ? "status" : null, lastCommit.timed_out ? "log" : null, untracked.timed_out ? "untracked" : null].filter((source): source is string => source !== null);
+	const initialTimeouts = [status.timed_out ? "status" : null, lastCommit.timed_out ? "log" : null, untracked.timed_out ? "untracked" : null, reachability.timed_out ? "remote-reachability" : null].filter((source): source is string => source !== null);
 	if (initialTimeouts.length) return timedOutRepo(repo, initialTimeouts, timeoutMs);
 	const statusLines = lines(status.stdout);
 	const branchHead = statusLines.find((line) => line.startsWith("# branch.head "))?.slice("# branch.head ".length).trim() ?? null;
 	const upstreamName = statusLines.find((line) => line.startsWith("# branch.upstream "))?.slice("# branch.upstream ".length).trim() ?? null;
 	const upstreamCount = upstreamName ? await runGit(repo, ["rev-list", "--left-right", "--count", "@{u}...HEAD"], timeoutMs) : null;
-	const localCount = upstreamName ? null : await runGit(repo, ["rev-list", "--count", "HEAD"], timeoutMs);
-	const countTimeouts = [upstreamCount?.timed_out ? "upstream-count" : null, localCount?.timed_out ? "local-count" : null].filter((source): source is string => source !== null);
+	const countTimeouts = upstreamCount?.timed_out ? ["upstream-count"] : [];
 	if (countTimeouts.length) return timedOutRepo(repo, countTimeouts, timeoutMs);
 	const aheadBehind = upstreamCount?.code === 0 ? upstreamCount.stdout.trim().match(/^(\d+)\s+(\d+)$/) : null;
 	const behind = aheadBehind ? Number.parseInt(aheadBehind[1]!, 10) : null;
 	const ahead = aheadBehind ? Number.parseInt(aheadBehind[2]!, 10) : null;
-	const coreResults = [status, lastCommit, ...(upstreamCount ? [upstreamCount] : []), ...(localCount ? [localCount] : [])];
+	const remoteUnpushed = reachability.code === 0 ? parseInteger(reachability.stdout) : null;
+	const coreResults = [status, lastCommit, reachability, ...(upstreamCount ? [upstreamCount] : [])];
 	const errors = coreResults.filter((result) => result.code !== 0 && result.code !== 1);
 	const coreIncomplete = errors.length > 0 || !metadata.readable;
 	const trackedDirtyFiles = statusLines.filter((line) => !line.startsWith("#")).length;
@@ -187,7 +188,7 @@ function unreadableRepo(repo: string): WorkRepoReport {
 	const reservationScanReason = reservationScan.reason;
 	const lastEpoch = lastCommit.code === 0 ? parseInteger(lastCommit.stdout) : null;
 	const ageDays = lastEpoch === null ? null : Math.max(0, (Date.now() / 1000 - lastEpoch) / 86_400);
-	const unpushed = ahead ?? (localCount?.code === 0 ? parseInteger(localCount.stdout) ?? 0 : 0);
+	const unpushed = remoteUnpushed ?? ahead ?? 0;
 	const findings: string[] = [];
 	const conditions: string[] = [];
 	if (dirtyFiles) { findings.push("dirty"); conditions.push("dirty"); }
