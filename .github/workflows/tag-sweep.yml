@@ -9,6 +9,9 @@ permissions:
 jobs:
   sweep:
     runs-on: ubuntu-latest
+    concurrency:
+      group: release-train-watch
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -37,10 +40,9 @@ jobs:
           }
           while IFS= read -r run_id; do
             [ -n "$run_id" ] || continue
-            title="Promote run $run_id"
             active=$(gh run list --workflow release-train.yml --repo "$GITHUB_REPOSITORY" \
               --limit 100 --json displayTitle,status |
-              jq -r --arg title "$title" 'any(.[]; .displayTitle == $title and .status != "completed")')
+              jq -r 'any(.[]; .status != "completed")')
             if [ "$active" = true ]; then
               echo "Recovery already active for certified run $run_id."
             else

@@ -34,8 +34,6 @@ BASE_VERSION = "0.2.20"
 REPOSITORY = "JYeswak/omp-kit-companion"
 OMP_VERSIONS = {"minimum": "18.4.2", "certified": "18.8.6"}
 EXPECTED_VERSION = f"{BASE_VERSION}-rehearsal.{RUN_ID}.1"
-
-
 def green_ci_runs(source_sha: str = SOURCE_SHA, workflow: str = release_reuse.CI_WORKFLOW) -> dict[str, Any]:
     return {
         "workflow_runs": [
@@ -49,8 +47,6 @@ def green_ci_runs(source_sha: str = SOURCE_SHA, workflow: str = release_reuse.CI
             }
         ]
     }
-
-
 def candidate_run(source_sha: str = SOURCE_SHA) -> dict[str, Any]:
     return {
         "id": int(RUN_ID),
@@ -66,8 +62,6 @@ def candidate_run(source_sha: str = SOURCE_SHA) -> dict[str, Any]:
         "run_started_at": "2026-10-17T01:00:00Z",
         "updated_at": "2026-10-17T01:10:00Z",
     }
-
-
 def candidate_artifacts(source_sha: str = SOURCE_SHA, attempt: int = 1) -> dict[str, Any]:
     names = release_reuse.required_candidate_artifacts(attempt)
     return {
@@ -82,8 +76,6 @@ def candidate_artifacts(source_sha: str = SOURCE_SHA, attempt: int = 1) -> dict[
             for number, name in enumerate(sorted(names))
         ]
     }
-
-
 def candidate_proof_and_index(source_sha: str = SOURCE_SHA) -> tuple[dict[str, Any], dict[str, Any]]:
     assets = {
         platform: {
@@ -111,8 +103,6 @@ def candidate_proof_and_index(source_sha: str = SOURCE_SHA) -> tuple[dict[str, A
         "assets": assets,
     }
     return proof, index
-
-
 def owner_fixture() -> tuple[dict[str, Any], dict[str, Any], bytes]:
     notes = b"### Fixed\n\n- Actual source-range fixture note.\n"
     allocation = {"schema_version": 1, "protocol": release_reuse.ALLOCATION_PROTOCOL, "repository": REPOSITORY,
@@ -125,14 +115,10 @@ def owner_fixture() -> tuple[dict[str, Any], dict[str, Any], bytes]:
              "allocation_artifact_id": "900", "allocation_sha256": hashlib.sha256(encoded).hexdigest(),
              "qualification_run_id": RUN_ID, "qualification_minimum_attempt": 1, "qualification_head_sha": "f" * 40}
     return allocation, bound, notes
-
-
 def selected_owner(attempt: int = 1) -> dict[str, Any]:
     allocation, bound, _ = owner_fixture()
     return dict(allocation, qualification_run_id=RUN_ID, qualification_attempt=attempt,
                 allocation_artifact_id=bound["allocation_artifact_id"], allocation_sha256=bound["allocation_sha256"])
-
-
 @contextlib.contextmanager
 def final_authority(values: dict[str, Any], latest: dict[str, Any] | None = None, qualified: dict[str, Any] | None = None):
     allocation, bound, notes = owner_fixture()
@@ -170,8 +156,6 @@ def final_authority(values: dict[str, Any], latest: dict[str, Any] | None = None
           patch.object(release_reuse, "_api", side_effect=api), patch.object(release_reuse, "_artifact_files", side_effect=artifacts),
           patch.object(release_reuse, "darwin_signing", return_value="adhoc")):
         yield
-
-
 class ReleaseReuseTest(unittest.TestCase):
     def select(self, ci_runs: dict[str, Any], run: dict[str, Any] | None = None, artifacts: dict[str, Any] | None = None) -> dict[str, str]:
         return release_reuse.select_reuse(
@@ -348,8 +332,6 @@ class ReleaseReuseTest(unittest.TestCase):
                 )
         self.assertEqual(result, 1)
         self.assertEqual(stdout.getvalue().splitlines(), ["run_id=", "version="])
-
-
 class RollingReleaseTest(unittest.TestCase):
     @contextlib.contextmanager
     def native_tag_repo(self) -> Iterator[tuple[Path, str, str]]:
@@ -929,14 +911,15 @@ class RollingReleaseTest(unittest.TestCase):
                 self.assertEqual(calls["publisher"], 2)
                 published.assert_called_once()
 
-    def _watch_qualification(self, *, qualified_overrides: dict[str, Any] | None = None,
-                             publisher_rows: list[dict[str, Any]] | None = None,
-                             sign_rows: list[dict[str, Any]] | None = None,
-                             devid: bool = False, tag: str | None = None) -> tuple[Any, Exception | None, str]:
+    def _watch_qualification(self, *, qualified_overrides: dict[str, Any] | None = None, publisher_rows: list[dict[str, Any]] | None = None,
+                             sign_rows: list[dict[str, Any]] | None = None, devid: bool = False, tag: str | None = None,
+                             recovery_ids: list[str] | None = None, publisher_runs: dict[str, str] | None = None,
+                             publisher_outcome: dict[str, Any] | None = None, dispatch_id: str = "9001") -> tuple[Any, Exception | None, str]:
         """Drive the real watch loop for a finished qualification; returns the dispatch mock, the terminal error and stdout."""
         with owned_tmp("release-reuse-test") as directory:
             plan = {"kind": "resume", "source_sha": SOURCE_SHA, "version": BASE_VERSION, "train_id": "810", "train_attempt": "1",
-                    "qualification_run_id": RUN_ID, "rehearsal": "false", "publisher_floor": 0, "recovery_ids": []}
+                    "qualification_run_id": RUN_ID, "rehearsal": "false", "publisher_floor": 0, "recovery_ids": list(recovery_ids or []),
+                    **({"publisher_runs": dict(publisher_runs)} if publisher_runs is not None else {})}
             path = Path(directory) / "plan.json"
             path.write_text(json.dumps(plan))
             qualified = dict(candidate_run("f" * 40), display_title=release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810"), **(qualified_overrides or {}))
@@ -948,7 +931,9 @@ class RollingReleaseTest(unittest.TestCase):
                 if endpoint == f"actions/runs/{RUN_ID}":
                     return qualified
                 if endpoint == "actions/runs/9001":
-                    return dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW, status="in_progress", conclusion=None)
+                    return dict(publisher_outcome) if publisher_outcome is not None else dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW, status="in_progress", conclusion=None)
+                if endpoint == f"actions/runs/{dispatch_id}": return dict(candidate_run(), id=int(dispatch_id), path=release_reuse.OWNER_WORKFLOW, status="in_progress", conclusion=None)
+                if "/attempts/" in endpoint and endpoint.endswith("/jobs?per_page=100"): return [{"jobs": []}]
                 if endpoint == f"git/ref/tags/v{BASE_VERSION}":
                     if tag is None:
                         raise ValueError("command failed (1): gh api: Not Found (HTTP 404)")
@@ -961,7 +946,7 @@ class RollingReleaseTest(unittest.TestCase):
             with patch.object(release_reuse, "_load_owner_authority", return_value=owner_fixture()), \
                  patch.object(release_reuse, "_run_rows", side_effect=rows), \
                  patch.object(release_reuse, "_api", side_effect=api), \
-                 patch.object(release_reuse, "_native_dispatch", return_value="9001") as dispatch, \
+                 patch.object(release_reuse, "_native_dispatch", return_value=dispatch_id) as dispatch, \
                  patch.object(release_reuse, "devid_protocol", return_value=devid), \
                  patch.object(release_reuse.time, "monotonic", side_effect=lambda: next(clock)), \
                  patch.object(release_reuse.time, "sleep"), contextlib.redirect_stdout(output):
@@ -1047,6 +1032,20 @@ class RollingReleaseTest(unittest.TestCase):
                     release_reuse._drive(args)
                 published.assert_not_called()
 
+    def test_watch_handoff_recovery_sign_workflow_run_skip_and_tag_sweep_lock(self) -> None:
+        title = release_reuse.release_title("sign", BASE_VERSION, SOURCE_SHA, "810")
+        completed = dict(candidate_run(), id=777, head_branch=f"v{BASE_VERSION}", display_title=title, status="completed", conclusion="success", run_started_at="2026-10-17T01:11:00Z")
+        dispatch, error, _ = self._watch_qualification(sign_rows=[completed], recovery_ids=["777"])
+        dispatch.assert_called_once_with(REPOSITORY, "release-train.yml", "main", {"candidate_run_id": "777"}); self.assertRegex(str(error), "deadline expired")
+        qtitle = release_reuse.release_title("qualify", BASE_VERSION, SOURCE_SHA, "810")
+        running = dict(candidate_run(), id=9001, path=release_reuse.OWNER_WORKFLOW, event="workflow_run", display_title=f"Publish {qtitle}", status="in_progress", conclusion=None)
+        dispatch, error, _ = self._watch_qualification(publisher_runs={"9001": "qualify"}, publisher_outcome=running)
+        dispatch.assert_not_called(); self.assertRegex(str(error), "deadline expired"); self.assertNotIn("different native producer", str(error))
+        skipped = dict(running, status="completed", conclusion="skipped")
+        dispatch, error, _ = self._watch_qualification(publisher_runs={"9001": "qualify"}, publisher_outcome=skipped, dispatch_id="9002")
+        dispatch.assert_called_once_with(REPOSITORY, "release-train.yml", "main", {"candidate_run_id": RUN_ID}); self.assertRegex(str(error), "deadline expired")
+        workflow = (Path(__file__).resolve().parents[2] / ".github/workflows/tag-sweep.yml").read_text(encoding="utf-8")
+        self.assertIn("  sweep:\n    runs-on: ubuntu-latest\n    concurrency:\n      group: release-train-watch\n      cancel-in-progress: false\n", workflow); self.assertIn('jq -r \'any(.[]; .status != "completed")\'', workflow)
     def test_qualification_cannot_borrow_owner_for_different_source_version_base_or_run(self) -> None:
         with owned_tmp("release-reuse-test") as directory:
             allocation, bound, notes = owner_fixture()
@@ -1280,8 +1279,6 @@ class RollingReleaseTest(unittest.TestCase):
 
 
 
-
-
     def test_replayed_rehearsal_without_intel_is_an_explicit_nonshipping_skip(self) -> None:
         with owned_tmp("release-reuse-test") as directory:
             root = Path(directory)
@@ -1449,8 +1446,6 @@ class RollingReleaseTest(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         release_reuse._artifact_files(REPOSITORY, {"id": 900}, {"allocation.json", "release-notes.md"})
-
-
     def test_failed_unowned_dispatch_cannot_poison_a_qualified_source(self) -> None:
         failed = dict(candidate_run("f" * 40), conclusion="failure")
         with patch.object(release_reuse, "_api", return_value=[{"artifacts": []}]):
@@ -1472,8 +1467,6 @@ class RollingReleaseTest(unittest.TestCase):
         self.assertIs(max([later_id_old_attempt, old_id_retry], key=release_reuse._attempt_order), old_id_retry)
         latest_failed = dict(later_id_old_attempt, run_attempt=2, run_started_at="2026-10-17T03:00:00Z", conclusion="failure")
         self.assertIs(max([old_id_retry, latest_failed], key=release_reuse._attempt_order), latest_failed)
-
-
     def test_allocation_version_floor_reads_immutable_admission_main_not_stale_tools_checkout(self) -> None:
         with owned_tmp("release-reuse-test") as directory:
             root = Path(directory)
@@ -1506,8 +1499,6 @@ class RollingReleaseTest(unittest.TestCase):
             self.assertEqual(result.stdout.strip(), "0.2.41")
             self.assertIn("max_changelog=0.2.40", result.stderr)
             self.assertEqual((root / "CHANGELOG.md").read_text(), old)
-
-
     def test_acknowledged_child_metadata_read_retries_only_with_a_bounded_unknown_window(self) -> None:
         producer = candidate_run("f" * 40)
         with patch.object(release_reuse, "_api", side_effect=[ValueError("HTTP 404"), {"id": int(RUN_ID), "head_sha": None}, producer]) as lookup, \
@@ -1625,8 +1616,6 @@ class RollingReleaseTest(unittest.TestCase):
             with patch.object(release_reuse, "_api", side_effect=api), \
                  patch.object(release_reuse, "_artifact_files", return_value={"selection.json": json.dumps(selected_owner()).encode(), "release-notes.md": notes}):
                 self.assertFalse(release_reuse._owned_failure(REPOSITORY, failed, SOURCE_SHA))
-
-
     @contextlib.contextmanager
     def published_floor_case(self, *, orphan=False, with_published_tag=False,
                              unpublished_tag: str | None = None, tag_on_source=False, published_off_main=False,
@@ -1752,7 +1741,7 @@ class RollingReleaseTest(unittest.TestCase):
         assert plan is not None
         self.assertEqual((plan["kind"], plan["version"]), ("resume", BASE_VERSION))
         self.assertEqual(plan["recovery_ids"], ["777"])
-        dispatch.assert_called_once()
+        dispatch.assert_not_called()
 
     def test_new_allocation_waits_for_native_idle_then_refreshes_reserved_versions(self) -> None:
         with self.published_floor_case(with_remote=True) as (args, root, source, dispatch):
@@ -1901,8 +1890,8 @@ class RollingReleaseTest(unittest.TestCase):
     def test_unrelated_publisher_does_not_discharge_recovery(self) -> None:
         plan, error, _, dispatch = self._drive_publisher(self._publisher(status="in_progress", conclusion=None, title="Promote run 999999"))
         self.assertIsNone(error)
-        self.assertEqual(plan["publisher_runs"], {"9001": "qualify"})
-        dispatch.assert_called_once()
+        self.assertEqual(plan["publisher_runs"], {})
+        dispatch.assert_not_called()
 
     def test_matching_publisher_with_unknown_or_foreign_identity_refuses_new_effects(self) -> None:
         for change in ({"path": ".github/workflows/foreign.yml"},
@@ -1949,7 +1938,7 @@ class RollingReleaseTest(unittest.TestCase):
             extra_release={"tag_name": f"v{BASE_VERSION}", "draft": True, "prerelease": True})
         self.assertIsNone(error)
         self.assertEqual((plan["kind"], plan["version"]), ("resume", BASE_VERSION))
-        dispatch.assert_called_once()
+        dispatch.assert_not_called()
 
     def test_actual_all_skipped_authority_groups_do_not_trap_recovery_on_the_old_cut(self) -> None:
         plan, error, source, dispatch = self._drive_prior_cut(lambda _s: self._prior_cut(sign={"conclusion": "success"}))
@@ -1980,7 +1969,7 @@ class RollingReleaseTest(unittest.TestCase):
                 self.assertIsNone(error)
                 self.assertEqual(plan["kind"], "resume", "an unproven cut must keep its normal recovery, never be abandoned")
                 self.assertEqual(plan["version"], BASE_VERSION)
-                dispatch.assert_called_once()
+                dispatch.assert_not_called()
         with self.subTest("an in-flight qualification is never touched"):
             plan, error, _, dispatch = self._drive_prior_cut(
                 lambda _s: self._prior_cut(qualification={"status": "in_progress", "conclusion": None}))
@@ -2247,8 +2236,6 @@ class RollingReleaseTest(unittest.TestCase):
                 self.assertEqual(release_reuse._latest_flag(args), 0)
             self.assertEqual(output.getvalue().strip(), "--latest=false")
             dispatch.assert_not_called()
-
-
 class ExecutionCodeTrustTest(unittest.TestCase):
     @contextlib.contextmanager
     def authority_case(self, *, owner_off=False, qualification_off=False, source_later=False):
@@ -2374,8 +2361,6 @@ class ExecutionCodeTrustTest(unittest.TestCase):
             self.assertTrue(fetches)
             self.assertTrue(all(any(value.startswith("refs/heads/main:") for value in call) for call in fetches))
             self.assertNotEqual(tip, off_main)
-
-
 class PublishedAssetsTest(unittest.TestCase):
     @contextlib.contextmanager
     def release_fixture(self, *, only_index=False, corrupt=None, race=None, deny_signature=False, consumer_failure=None):

@@ -193,3 +193,31 @@ exit 0
 		rmSync(scratch, { recursive: true, force: true });
 	}
 });
+
+test("TRAINWAIT1: custody watch is outside release-train-active while allocation, publish and tag stay serialized; long-tier and scheduled starts yield one tag", () => {
+	const raw = readFileSync(WORKFLOW, "utf8");
+	const doc = YAML.parse(raw);
+	const group = (job: string): string | null => doc.jobs?.[job]?.concurrency?.group ?? null;
+	// Allocation/dispatch stays serialized; waiting for the qualification/publication outcome does not hold that lock.
+	expect(doc.concurrency, "workflow-level concurrency would serialize unrelated jobs").toBeUndefined();
+	expect(group("train")).toBe("release-train-active");
+	expect(doc.jobs.custody, "custody job missing").toBeDefined();
+	expect(doc.jobs.custody.concurrency).toMatchObject({ group: "release-train-watch", "cancel-in-progress": false });
+	expect(group("custody")).toBe("release-train-watch");
+	expect(group("custody")).not.toBe(group("train"));
+	expect(doc.jobs.custody.needs).toBe("train");
+	expect(JSON.stringify(doc.jobs.train)).not.toContain("--stage watch");
+	expect(JSON.stringify(doc.jobs.custody)).toContain("--stage watch");
+	// Tag and publish remain serialized when a long-tier run and a scheduled Train start in the same minute.
+	expect(group("publish")).toBe("release-train-publish");
+	expect(group("tag-qualified")).toBe("release-train-tag");
+	expect(doc.jobs.admit.if).toContain("github.event_name == 'schedule'");
+	expect(doc.jobs.admit.if).toContain(".github/workflows/ci-long.yml");
+	expect(doc.on.workflow_run.workflows).toContain("CI long tier");
+	expect(doc.on.schedule).toBeDefined();
+	expect(raw).toContain(".github/workflows/ci-long.yml");
+	// Same-minute starts share one release-train-active allocation lock, and every custody watcher
+	// shares one release-train-watch lock, so a scheduled start cannot race a long-tier watcher for
+	// the same qualification; tag-qualified holds the single tag lock.
+	expect(new Set(["train", "custody", "publish", "tag-qualified"].map(group)).size).toBe(4);
+});
