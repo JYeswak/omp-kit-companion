@@ -247,7 +247,7 @@ Q14 is enforced, not just asked: `omp-kit site render` and `omp-kit site check -
 ## F18 — Voice and copy
 - **Decides:** how the surface sounds.
 - **Questions:** Tone? Label rules? Microcopy? Empty/error copy? Jargon rules? Claim rules?
-- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."); sentences where persuasion is needed, fragments where scanning wins; banned words + approved claims enforced; empty states name the cause, error states name the next step; no jargon without a first-use gloss.
+- **Default:** calm, plain, verdict-first ("9 of 10 services working. Next release due in 21 h."); sentences where persuasion is needed, fragments where scanning wins; banned words + approved claims enforced; empty states name the cause, error states name the next step; no jargon without a first-use gloss. The page never comments on itself (Joshua, 2027-01-01, J-2027-01-01-41: "we let the ease of use tell the story we don't have to have little agent driven comments like that in our frontend"). Keep a line only if the person needs it to decide or do something: a price, a date, a limit, a consent, the next step. Delete lines that explain how the form works or praise it. Deleted that day: "Nothing here is asked again.", "Phone and email stay masked.", "Pick each space once."
 - **Verifies:** voice score gate (banned words + approved claims, CI).
 - **Reference:** GOV.UK voice/content: https://www.gov.uk/guidance/content-design ; Shopify Polaris voice: https://polaris.shopify.com/content/voice-and-tone
 - **Layer:** doctrine (voice).
