@@ -56,9 +56,9 @@ export { LANDPIPE_EMPTY_DIFF, landpipeDiff, landpipeTouched };
 function gitEnvironment(reflogAction?: string): Record<string, string> {
 	return gitEnvFrom(process.env, reflogAction);
 }
-export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000, extraEnv?: Record<string, string>): GitResult {
+export function git(repo: string, args: string[], reflogAction?: string, timeoutMs = 30_000): GitResult {
 	let skip = 0; while (args[skip] === "-c") skip += 2;
-	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: { ...gitEnvironment(reflogAction), ...extraEnv }, deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
+	const run = kitlibRunSync(["git", ...args], { cwd: repo, env: gitEnvironment(reflogAction), deadline_s: timeoutMs / 1000, max_output_bytes: 8 * 1024 * 1024 });
 	return { code: run.rc ?? 1, out: new TextDecoder().decode(run.stdout), err: new TextDecoder().decode(run.stderr), interrupted: run.timed_out || run.killed, timedOut: run.timed_out, subcommand: args[skip] ?? "", deadlineMs: timeoutMs };
 }
 /** LANDCHECKOUTSILENT1: land's own bookkeeping switch in its private exact-parent checkout runs with hooks disabled. */
