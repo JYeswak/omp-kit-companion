@@ -1,0 +1,1 @@
+- The installer's legacy tag lookup now falls back to the anonymous exact `git ls-remote --tags refs/tags/vX refs/tags/vX^{}` lookup when the public GitHub commit API fails (for example an anonymous 403 rate limit). It keeps the same 40-hex, exact-ref and ambiguity checks, and `gh attestation verify` still binds the resolved source digest to the signed bundle.
