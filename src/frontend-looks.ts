@@ -17,8 +17,10 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { checkFrontend } from "../skills/frontend-foundations/scripts/check.mjs";
+import { DEFAULT_FRONTEND_GLOBS, FRONTEND_CONFIG_PATH, assessFrontend, snapshotFrontend } from "./frontend-gate.ts";
+import { dirTree, frontendPaths, groupFrontendRecords, parseFrontendToml } from "./frontend-gate-tree.ts";
 import { relativePathWithinRoot, releaseRoot } from "./paths.ts";
 import { atomicReplaceBytes } from "./kitlib/io.ts";
 import { run } from "./kitlib/run.ts";
@@ -351,7 +353,9 @@ async function replayLook(context: CheckContext, name: string, reference: string
 	build: string; digest: string; screenshots: string[];
 } | { refusal: string }> {
 	const { project, commit, run } = context;
-	const criteriaPath = join(project, name), receiptPath = join(project, receiptName(name));
+	const base = basename(name);
+	const recordDir = resolve(project, dirname(name));
+	const criteriaPath = join(project, name), receiptPath = join(recordDir, receiptName(base));
 	if (!existsSync(receiptPath)) return { refusal: "missing passing frontend receipt" };
 	if ([lstatSync(criteriaPath), lstatSync(receiptPath)].some(info => !info.isFile() || info.size > MAX_RECEIPT_BYTES)) {
 		return { refusal: "non-regular or oversized decisions or receipt" };
@@ -361,11 +365,11 @@ async function replayLook(context: CheckContext, name: string, reference: string
 	const receiptBytes = readFileSync(receiptPath);
 	const receipt = JSON.parse(receiptBytes.toString("utf8")) as Partial<FrontendReceipt>;
 	if (receipt.version !== 1 || receipt.check !== CHECK_ID || receipt.overall !== "VERIFIED" ||
-		receipt.decisionsFile !== name || receipt.look !== lookOf(name) || receipt.projectDir !== project ||
+		receipt.decisionsFile !== base || receipt.look !== lookOf(base) || receipt.projectDir !== recordDir ||
 		receipt.sourceCommit !== commit || receipt.criteriaDigest !== sha256Hex(bytes) ||
 		typeof doc.buildDir !== "string" || receipt.buildDir !== doc.buildDir ||
 		!isComplete(receipt.results)) return { refusal: "no passing exact-export receipt" };
-	const build = realpathSync(resolve(project, doc.buildDir));
+	const build = realpathSync(resolve(recordDir, doc.buildDir));
 	if (relativePathWithinRoot(project, build) === null) return { refusal: "unbound build directory" };
 	const current = digestBuildDir(build, true);
 	if ("error" in current || current.digest !== receipt.buildDigest || current.files !== receipt.buildFiles ||
@@ -376,7 +380,7 @@ async function replayLook(context: CheckContext, name: string, reference: string
 
 	const flags = new Map<string, string | true>([["--in", criteriaPath], ["--evidence", receiptPath]]);
 	if (Object.values(receipt.results).some(row => row.kind === "judge")) {
-		const approval = await judgeApproval(context, receipt.approvalFile, {
+		const approval = await judgeApproval({ ...context, project: recordDir }, receipt.approvalFile, {
 			buildDir: doc.buildDir, buildDigest: current.digest, criteriaDigest: receipt.criteriaDigest, screenshotDigests: current.screenshots,
 		});
 		if ("refusal" in approval) return approval;
@@ -385,13 +389,76 @@ async function replayLook(context: CheckContext, name: string, reference: string
 		flags.set("--approval", approval.path);
 	}
 	const findings: string[] = [];
-	const result = await checkFrontend(flags, { cwd: project, reference, run, out: () => {}, err: (text: string) => findings.push(text) });
+	const result = await checkFrontend(flags, { cwd: recordDir, reference, run, out: () => {}, err: (text: string) => findings.push(text) });
 	if (result !== 0) return { refusal: `replay refused: ${findings[0] ?? "frontend checker failed"}` };
 	if (!readFileSync(receiptPath).equals(receiptBytes)) return { refusal: "receipt changed during verification" };
 	return { build, ...current };
 }
 
 /** Re-run the installed checker in the exact project; replay cannot write a new evidence file. */
+const RECORD_FILE = /^(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63}\.)?frontend\.(?:foundations|evidence|approval)\.json$/;
+
+type ScopedRecord = { dir: string; paths: string[]; looks: string[] };
+
+async function scopedRecords(project: string, commit: string, run: FrontendRun): Promise<{ records: ScopedRecord[] } | { refusal: string } | null> {
+	const changedText = await frontendGit(project, run, "diff", "--name-only", "--no-renames", `${commit}^`, commit, "--");
+	if (changedText === null) return null;
+	const changed = changedText.split("\n").map((line) => line.trim()).filter((line) => line.length > 0);
+	if (changed.length === 0) return null;
+	let globs: readonly string[] = DEFAULT_FRONTEND_GLOBS;
+	const configPath = join(project, FRONTEND_CONFIG_PATH);
+	if (existsSync(configPath)) {
+		const parsed = parseFrontendToml(readFileSync(configPath, "utf8"));
+		if (parsed.globs !== null && parsed.globs.length > 0) globs = parsed.globs;
+	}
+	const candidates = [...new Set([
+		...frontendPaths(changed, globs),
+		...changed.filter((path) => RECORD_FILE.test(basename(path))),
+	])];
+	if (candidates.length === 0) return null;
+	const grouped = await groupFrontendRecords(dirTree(project), candidates);
+	const groups = grouped.map((group) => {
+		if (group.present || !group.paths.every((path) => RECORD_FILE.test(basename(path)))) return group;
+		const dir = dirname(group.paths[0] ?? "").replace(/^\.$/, "");
+		return foundLooks(join(project, dir)).length > 0 ? { ...group, dir, present: true } : group;
+	});
+	const missing = groups.filter((group) => !group.present);
+	if (missing.length > 0) {
+		return { refusal: `no frontend record belongs to ${missing.flatMap((group) => group.paths).join(", ")}` };
+	}
+	const records: ScopedRecord[] = [];
+	for (const group of groups) {
+		const looks = foundLooks(join(project, group.dir));
+		if (looks.length === 0) return { refusal: `missing frontend decisions in ${group.dir.length === 0 ? "the repo root" : group.dir}` };
+		records.push({ dir: group.dir, paths: group.paths, looks: looks.map((name) => group.dir.length === 0 ? name : `${group.dir}/${name}`) });
+	}
+	return { records };
+}
+
+async function sealedRecordScreenshots(project: string, record: ScopedRecord): Promise<{ screenshots: string[] } | { refusal: string }> {
+	const snapshot = await snapshotFrontend(dirTree(project));
+	const verdict = await assessFrontend(snapshot, record.paths, {
+		code: "DESIGNGATE1", where: "the candidate close", requireApproval: snapshot.config.surface !== "private",
+	});
+	if (!verdict.ok) return { refusal: verdict.detail };
+	if (!verdict.applies) return { refusal: "no frontend path from this ticket belongs to the record" };
+	const criteriaPath = join(project, record.dir, FRONTEND_CRITERIA);
+	const evidencePath = join(project, record.dir, "frontend.evidence.json");
+	if (!existsSync(criteriaPath) || !existsSync(evidencePath)) return { refusal: "missing passing frontend record" };
+	const doc = JSON.parse(readFileSync(criteriaPath, "utf8")) as { buildDir?: unknown };
+	const evidence = JSON.parse(readFileSync(evidencePath, "utf8")) as { buildDigest?: unknown; buildFiles?: unknown; criteriaDigest?: unknown };
+	if (typeof doc.buildDir !== "string") return { refusal: "record names no build directory" };
+	const build = realpathSync(resolve(project, record.dir, doc.buildDir));
+	if (relativePathWithinRoot(project, build) === null) return { refusal: "unbound build directory" };
+	const current = digestBuildDir(build, true);
+	if ("error" in current) return { refusal: "stale or unreadable build" };
+	if (evidence.buildDigest !== current.digest || evidence.buildFiles !== current.files ||
+		evidence.criteriaDigest !== sha256Hex(readFileSync(criteriaPath))) {
+		return { refusal: "record evidence does not match this build and decisions file" };
+	}
+	return { screenshots: current.screenshots };
+}
+
 export async function readPassingFrontend(cwd: string, run: FrontendRun, exportSha: string | null = null,
 	authors: readonly string[] = []): Promise<{ screenshots: FrontendScreenshots } | { refusal: string }> {
 	const commit = await cleanCommit(cwd, run, exportSha);
@@ -399,21 +466,50 @@ export async function readPassingFrontend(cwd: string, run: FrontendRun, exportS
 		return { refusal: "source tree is not clean at the recorded export commit" };
 	}
 	try {
-		const looks = foundLooks(cwd);
-		if (looks.length === 0) return { refusal: "no frontend decisions files found in " + cwd };
 		const project = realpathSync(cwd);
+		const scoped = await scopedRecords(project, commit, run);
+		if (scoped !== null && "refusal" in scoped) return { refusal: scoped.refusal };
+		const looks = scoped === null ? foundLooks(cwd) : scoped.records.flatMap((record) => record.looks);
+		if (looks.length === 0) return { refusal: "no frontend decisions files found in " + cwd };
 		const screenshots: FrontendScreenshots = new Map();
 		const checkedBuilds = new Map<string, string>();
 		const referencePath = "skills/frontend-foundations/references/foundations.md";
 		const fromSource = join(import.meta.dir, "..", referencePath);
 		const reference = existsSync(fromSource) ? fromSource : join(releaseRoot(process.execPath), referencePath);
-		for (const name of looks) {
-			const current = await replayLook({ project, commit, run, authors }, name, reference);
-			if ("refusal" in current) return { refusal: `${current.refusal} for ${name}` };
-			const previous = checkedBuilds.get(current.build);
-			if (previous !== undefined && previous !== current.digest) return { refusal: `${name}: a previously checked build changed` };
-			if (looks.length > 1) checkedBuilds.set(current.build, current.digest);
-			screenshots.set(lookOf(name), new Set(current.screenshots));
+		if (scoped === null) {
+			for (const name of looks) {
+				const current = await replayLook({ project, commit, run, authors }, name, reference);
+				if ("refusal" in current) return { refusal: `${current.refusal} for ${name}` };
+				const previous = checkedBuilds.get(current.build);
+				if (previous !== undefined && previous !== current.digest) return { refusal: `${name}: a previously checked build changed` };
+				if (looks.length > 1) checkedBuilds.set(current.build, current.digest);
+				screenshots.set(lookOf(name), new Set(current.screenshots));
+			}
+		} else {
+			for (const record of scoped.records) {
+				let sealed: { screenshots: string[] } | null = null;
+				for (const name of record.looks) {
+					const receiptPath = join(project, dirname(name), receiptName(basename(name)));
+					const look = lookOf(basename(name));
+					if (existsSync(receiptPath)) {
+						const current = await replayLook({ project, commit, run, authors }, name, reference);
+						if ("refusal" in current) return { refusal: `${current.refusal} for ${name}` };
+						const previous = checkedBuilds.get(current.build);
+						if (previous !== undefined && previous !== current.digest) return { refusal: `${name}: a previously checked build changed` };
+						checkedBuilds.set(current.build, current.digest);
+						screenshots.set(look, new Set(current.screenshots));
+						continue;
+					}
+					if (sealed === null) {
+						const checked = await sealedRecordScreenshots(project, record);
+						if ("refusal" in checked) return { refusal: `${checked.refusal} for ${name}` };
+						sealed = checked;
+					}
+					const existing = screenshots.get(look) ?? new Set<string>();
+					for (const screenshot of sealed.screenshots) existing.add(screenshot);
+					screenshots.set(look, existing);
+				}
+			}
 		}
 		// One look's verifier can touch another look's build. The checker only
 		// observes the look it was given; retain every previously checked binding.
@@ -586,8 +682,9 @@ export async function checkFrontendLooks(args: {
 			one.delete("--look");
 			one.delete("--all");
 			one.set("--in", file);
+			const fileDir = dirname(resolve(args.cwd, file));
 			if (selection.files.length > 1 && args.flags.has("--require-approval") && !args.flags.has("--approval")) {
-				one.set("--approval", file === FRONTEND_CRITERIA ? "frontend.approval.json" : lookOf(file) + ".frontend.approval.json");
+				one.set("--approval", relative(args.cwd, join(fileDir, file === FRONTEND_CRITERIA ? "frontend.approval.json" : lookOf(file) + ".frontend.approval.json")));
 			}
 			const prefix = selection.files.length > 1 ? file + ": " : "";
 			const sealedPath = scratch === null ? null : join(scratch.path, "evidence-" + index + ".json");
@@ -617,7 +714,7 @@ export async function checkFrontendLooks(args: {
 				status = 1;
 				continue;
 			}
-			const path = join(args.cwd, receiptName(file));
+			const path = join(fileDir, receiptName(basename(file)));
 			try {
 				writeFrontendReceipt(path, sealedReceipt);
 			} catch {
