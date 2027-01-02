@@ -597,6 +597,7 @@ test("CONVERGELOCK2-release: packed-refs contention preserves stale authority an
 	const request = { command, flags: new Map<string, string | true>([["--repo", w.a], ["--apply", true], ["--no-fetch", true]]), json: true, robot: false };
 	// The files backend must lock packed-refs even to delete an exclusively loose ref.
 	writeFileSync(packedLock, "", { flag: "wx" });
+	utimesSync(packedLock, 946684800, 946684800); // explicitly older than custody; equal/newer is held
 	try {
 		const blocked = await convergeCommand(request);
 		expect(blocked.code, blocked.errors?.[0]?.message).toBe(1);
