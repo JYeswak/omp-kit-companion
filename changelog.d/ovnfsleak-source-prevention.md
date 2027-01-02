@@ -1,2 +1,4 @@
 - Fleet guard shutdown now settles the ending seat session's stamped checkouts through the settlement contract: dirty or unlanded work is preserved before disposal, foreign owners stay untouched, and an active respawn keeps the checkout and seat.
 - Raw managed checkout creation admission now enforces the per-seat owner-stamp cap of eight and refuses a ninth with the oldest stamp and its exact cleanup command.
+- The per-seat cap counts only occupied checkouts: stamps whose checkout is gone no longer block a ninth, the refusal names the stale-stamp removal remedy, and the broker prunes stale stamps on admission.
+- Seat shutdown distinguishes a running child that inherited the session (matching process start keeps its clean checkout) from the ending process's own stamps.

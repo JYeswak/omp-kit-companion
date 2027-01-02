@@ -11,7 +11,7 @@ import {
 	checkoutReceiptId, checkoutSettleArgv, ensureOwnerDirectory, instanceId, isoAt, isCheckoutPurpose,
 	isValidOwnerStampName, nameSuffix, OWNER_BEAD_PATTERN, OWNER_REV_PATTERN, OWNER_SEAT_PATTERN,
 	ownerLockStateDir, ownerNameFor, ownerRefusal, ownerStampForName, ownerStampPath, ownerStampsDir,
-	parseLeaseMs, readOwnerStamps, writeOwnerStamp, type CheckoutOwnerReceipt, type OwnerCreateResult, type OwnerRefusal,
+	parseLeaseMs, pruneStaleOwnerStamps, readOwnerStamps, writeOwnerStamp, type CheckoutOwnerReceipt, type OwnerCreateResult, type OwnerRefusal,
 } from "./checkout-owners.ts";
 import type { CliResult, ParsedCommand } from "./cli.ts";
 
@@ -179,18 +179,21 @@ export async function createOwnerCheckout(context: BrokerContext, input: BrokerC
 		if (stampRead.invalid.length > 0)
 			return ownerRefusal("CHECKOUT_STATE_UNREADABLE", `owner stamps are unreadable or invalid: ${stampRead.invalid.slice(0, 4).join(", ")}`,
 				"Restore the named stamp file or reconcile it before creating another checkout; no checkout was created.", 1);
+		let occupied: ReadonlySet<string> | undefined;
 		if (!__testing.allowUnstamped) {
 			const rows = listedRows(context, source);
 			if (rows === null)
 				return ownerRefusal("CHECKOUT_STATE_UNREADABLE", "The managed checkout list could not be read for the stamp check",
 					"Repair the ovnfs state/list reply, then retry; no checkout was created.", 1);
+			occupied = new Set(rows.map((row) => row.name));
+			pruneStaleOwnerStamps(context.root, occupied, seat.seat);
 		}
-		const active = activeStampsForSeat(stampRead.stamps, seat.seat);
+		const active = activeStampsForSeat(stampRead.stamps, seat.seat, occupied);
 		if (active.length >= CHECKOUT_OWNER_CAP) {
 			const oldest = active[0]!;
 			const settle = checkoutSettleArgv(oldest.name);
 			return ownerRefusal("CHECKOUT_CAP", `Seat ${seat.seat} already has ${active.length} active checkouts (cap ${CHECKOUT_OWNER_CAP}); oldest is ${oldest.name}`,
-				`Remove the oldest instance first (settle is added in ompkit-4ssfue.4): ${settle.join(" ")}; then retry checkout new --bead ${bead} --purpose ${purpose}.`, 10,
+				`Remove the oldest instance first (settle is added in ompkit-4ssfue.4): ${settle.join(" ")} (if its checkout is already gone, prune the stale stamp with: rm -f ${ownerStampPath(context.root, oldest.instance)}); then retry checkout new --bead ${bead} --purpose ${purpose}.`, 10,
 				{ cap: CHECKOUT_OWNER_CAP, active: active.length, seat: seat.seat, oldest: {
 					instance: oldest.instance, name: oldest.name, bead: oldest.bead, created_at: oldest.created_at,
 					expires_at: oldest.expires_at, lease_until: oldest.expires_at, settle_argv: settle,
