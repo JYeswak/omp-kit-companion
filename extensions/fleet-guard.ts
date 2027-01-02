@@ -110,11 +110,12 @@ export function checkContention(event: FleetGuardEvent, ncpu = cpus().length): F
 	return { block: true, reason: `fleet-guard CONTENTION1: ${why}; ${CONTENTION_REMEDY}` };
 }
 
-/** Ordered chain: Git, repository facts, canonical write, write ownership, then reservations. First block wins. */
+/** Ordered chain: Git, bash repo-root redirect advisory, canonical write, write ownership, then reservations. First block wins. */
 export async function handleToolCall(event: FleetGuardEvent, context: FleetGuardContext & { childAgentName?: string }): Promise<FleetGuardBlock | undefined> {
 	const reservations = { cwd: context.cwd, agentName: context.agentName,
 		isTrackedPath: context.isTrackedPath, lookupReservations: context.lookupReservations, warn: context.warn };
-	const early = checkGit(event, context) ?? await checkDurability(event, context) ??
+	const early = checkGit(event, context) ??
+		(event.toolName === "bash" ? await checkDurability(event, context) : undefined) ??
 		await checkCanonicalWrite(event, context) ?? await checkWriteOwnership(event, { ...context,
 			fleetPolicy: (directory) => fleetPolicyState(directory, [], context.onPolicyProbe) });
 	if (early) return early;

@@ -279,8 +279,8 @@ test("registered handler uses the actual calling context's local mapping", async
 	const event = { toolName: "write", input: { path: "local://notes/out" } };
 	expect(await handler(event, { cwd: callingCwd, localProtocolOptions: { getArtifactsDir: () => join(cwd, "artifacts") } })).toBeUndefined();
 	expect(await handler(event, { cwd, localProtocolOptions: { getArtifactsDir: () => "/tmp/foreign-artifacts" } })).toBeUndefined(); // tempsafe: fake tool-input path the guard only judges, never touched on disk
-	expect((await handler(event, { cwd, localProtocolOptions: { getArtifactsDir: () => null } }))?.reason).toContain("backing root");
-	expect((await handler(event, { cwd }))?.reason).toContain("backing root");
+	expect(await handler(event, { cwd, localProtocolOptions: { getArtifactsDir: () => null } })).toBeUndefined();
+	expect(await handler(event, { cwd })).toBeUndefined();
 	expect(await handler({ toolName: "write", input: { path: "proc://owned-job/kill" } }, { cwd: callingCwd })).toBeUndefined();
 });
 

@@ -70,13 +70,13 @@ test("DONEGUARD1: empty queue sentinels are not copies of indexed empty files", 
 	const f = fixture();
 	f.index("src/__init__.py", "");
 	const path = join(f.scratch, "omp-workers", "queue", "worker", "DONE");
-	expect(await handleToolCall({ toolName: "write", input: { path, content: "" } }, f.context)).toBeUndefined();
+	expect(await check({ toolName: "write", input: { path, content: "" } }, f.context)).toBeUndefined();
 	// A sentinel name is not a bypass for real source bytes.
 	const source = "export const canonical = 1;\n";
 	f.index("src/canonical.ts", source);
-	expect((await handleToolCall({ toolName: "write", input: { path, content: source } }, f.context))?.reason)
+	expect((await check({ toolName: "write", input: { path, content: source } }, f.context))?.reason)
 		.toContain("tracked-source-copy content");
-	expect((await handleToolCall({ toolName: "write", input: { path } }, f.context))?.reason)
+	expect((await check({ toolName: "write", input: { path } }, f.context))?.reason)
 		.toContain("content cannot be established");
 }, fixtureDeadlineS(60) * 1_000);
 
@@ -86,12 +86,12 @@ test("DONEGUARD1: materialized empty files do not turn empty writes into source 
 	f.index("canonical.ts", source);
 	writeFileSync(join(f.repo, "canonical.ts"), "");
 	const path = join(f.scratch, "queue", "complete");
-	expect(await handleToolCall({ toolName: "write", input: { path, content: "" } }, f.context)).toBeUndefined();
+	expect(await check({ toolName: "write", input: { path, content: "" } }, f.context)).toBeUndefined();
 	// Path identity still proves a copy even when the payload is empty.
-	expect((await handleToolCall({ toolName: "write", input: { path: join(f.scratch, "canonical.ts"), content: "" } }, f.context))?.reason)
+	expect((await check({ toolName: "write", input: { path: join(f.scratch, "canonical.ts"), content: "" } }, f.context))?.reason)
 		.toContain("tracked-source-copy path");
 	writeFileSync(join(f.repo, "canonical.ts"), "modified canonical source\n");
-	expect((await handleToolCall({ toolName: "write", input: { path, content: "modified canonical source\n" } }, f.context))?.reason)
+	expect((await check({ toolName: "write", input: { path, content: "modified canonical source\n" } }, f.context))?.reason)
 		.toContain("materialized canonical source");
 }, fixtureDeadlineS(60) * 1_000);
 test("SCRATCHFP1: nested synthetic src fixture stays quiet while byte-equal shadow copy fires", async () => {

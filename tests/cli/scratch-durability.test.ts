@@ -44,7 +44,8 @@ test("identical owned-scratch input is quiet until its canonical source is actua
 	if (blob.exitCode !== 0) throw new Error(blob.stderr.toString());
 	const indexed = git(["update-index", "--add", "--cacheinfo", `100644,${blob.stdout.toString().trim()},src/specimen.ts`]);
 	if (indexed.exitCode !== 0) throw new Error(indexed.stderr.toString());
-	const denied = await handleToolCall(event, context);
+	expect(await handleToolCall(event, context)).toBeUndefined();
+	const denied = await durabilityCheck(event, context);
 	expect(denied?.block).toBe(true);
 	expect(denied?.reason).toContain("scratch-is-not-a-home");
 });
